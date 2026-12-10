@@ -600,6 +600,12 @@ The 1.6.0 row of the table above, with these differences from the design:
   terminal program connects for each call, so the window can open or close between calls.
 - `--no-window` serves the agent without the window even when it is open; `--demo` implies it,
   so that an agent on the simulated reader stays off the window's readers.
+- Four task prompts, added to the design: explore a card, write a library, write a test script,
+  explain an exchange. MCP serves them (`prompts/list`, `prompts/get`, their arguments
+  optional, each with a default), and the help's Agents (MCP) topic shows them filled with
+  their defaults, each with a Copy button, for clients that don't list prompts. They give the
+  task's method only: the rules stay in the server's instructions and the tools' descriptions,
+  one text to keep up to date, and the server enforces them whatever a prompt says.
 
 ## Decided
 

@@ -14,8 +14,10 @@ pub(super) enum Block {
     List(&'static [&'static str]),
     /// Two columns: a name (shown in monospace) and what it means.
     Rows(&'static [(&'static str, &'static str)]),
-    /// An example, in monospace.
+    /// An example, in monospace, with a Copy button.
     Code(&'static str),
+    /// The MCP server's task prompts, filled with their defaults, each with a Copy button.
+    Prompts,
 }
 
 pub(super) struct Topic {
@@ -55,6 +57,14 @@ impl Topic {
                         s.push('\n');
                     }
                 }
+                Block::Prompts => {
+                    for p in PROMPTS {
+                        s.push_str(p.title);
+                        s.push('\n');
+                        s.push_str(&p.shown());
+                        s.push('\n');
+                    }
+                }
             }
         }
         s
@@ -62,10 +72,11 @@ impl Topic {
 }
 
 use super::dialogs::Dialog;
-use super::widgets::{app_icon, Palette};
+use super::widgets::{app_icon, copy_button, Palette};
 use super::{build_label, ApduStudio, APP_NAME, APP_VERSION};
+use crate::mcp::prompts::PROMPTS;
 use egui::{Align, Layout, RichText, Sense, Stroke, Ui, Vec2};
-use Block::{Code, List, Rows, H, P};
+use Block::{Code, List, Prompts, Rows, H, P};
 
 /// The help window's state: open on a topic, with the search text.
 #[derive(Default)]
@@ -177,7 +188,7 @@ fn help_ui(ui: &mut Ui, help: &mut HelpState) -> bool {
     about
 }
 
-fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
+pub(super) fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
     match b {
         P(text) => {
             ui.add(egui::Label::new(*text).wrap());
@@ -214,17 +225,42 @@ fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
             ui.add_space(4.0);
         }
         Code(text) => {
-            egui::Frame::new()
-                .fill(p.field)
-                .stroke(Stroke::new(1.0, p.border))
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(*text).monospace()).selectable(true));
-                });
+            copyable(ui, p, text, RichText::new(*text).monospace());
             ui.add_space(4.0);
         }
+        Prompts => {
+            for prompt in PROMPTS {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(prompt.title).strong());
+                    ui.label(RichText::new(prompt.description).color(p.weak));
+                });
+                let text = prompt.shown();
+                copyable(ui, p, &text, RichText::new(&text));
+                ui.add_space(4.0);
+            }
+        }
     }
+}
+
+/// Text in a frame, selectable, with a Copy button at its right that copies `text`.
+fn copyable(ui: &mut Ui, p: &Palette, text: &str, shown: RichText) {
+    egui::Frame::new()
+        .fill(p.field)
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                const BUTTON: f32 = 64.0;
+                let w = (ui.available_width() - BUTTON - ui.spacing().item_spacing.x).max(80.0);
+                ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.add(egui::Label::new(shown).selectable(true).wrap());
+                });
+                copy_button(ui, text, egui::Id::new(("help_copy", text)));
+            });
+        });
 }
 
 pub(super) const TOPICS: &[Topic] = &[
@@ -572,7 +608,9 @@ pub(super) const TOPICS: &[Topic] = &[
                through apdustudio-cli mcp, which it starts: its tools list the readers, connect, \
                send a command, run a script, evaluate JavaScript and read the exchanges, in a \
                session that stays open between its calls."),
-            Code("claude mcp add apdustudio -- C:\\Tools\\ApduStudio\\apdustudio-cli.exe mcp"),
+            Code("claude mcp add -s user apdustudio -- C:\\Tools\\ApduStudio\\apdustudio-cli.exe mcp"),
+            P("The README shows the setup of other clients: Gemini CLI, Antigravity CLI, Codex \
+               CLI, VS Code, Claude Desktop."),
             P("While this window is open, the agent works here, with its connection, library \
                folders and decoders: its calls and their exchanges show in the exchanges, the \
                status bar names it, and Esc or Stop stops its call. A call waits while a run, a \
@@ -587,6 +625,11 @@ pub(super) const TOPICS: &[Topic] = &[
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
                commands only, unless --allow-all-commands. Test cards only: the commands, the \
                answers and what a script prints reach the agent's model."),
+            H("Task prompts"),
+            P("A prompt starts a task with its method. Copy one into the agent, changed as you \
+               need. A client that lists a server's prompts also offers them as commands, and \
+               asks for the words in their place (in Claude Code, /mcp__apdustudio__explore_card)."),
+            Prompts,
         ],
     },
     Topic {

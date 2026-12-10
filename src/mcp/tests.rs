@@ -117,6 +117,7 @@ fn initialize_lists_and_calls_the_tools() {
     assert_eq!(init["serverInfo"]["name"], "apdustudio");
     assert_eq!(init["serverInfo"]["version"], crate::app::APP_VERSION);
     assert!(init["capabilities"]["tools"].is_object());
+    assert!(init["capabilities"]["prompts"].is_object());
     assert!(init["instructions"]
         .as_str()
         .unwrap()
@@ -167,6 +168,96 @@ fn initialize_lists_and_calls_the_tools() {
         "readers {} by claude-code"
     );
     assert_eq!(m[4]["result"]["isError"], true);
+}
+
+#[test]
+fn the_prompts_are_listed_and_filled_with_the_arguments_given_or_their_defaults() {
+    let m = exchange(&[
+        r#"{"jsonrpc":"2.0","id":1,"method":"prompts/list"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"explore_card","arguments":{"reader":"Identive 0"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"write_library","arguments":{"card":"  ","folder":null}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"explain_exchange"}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"haiku"}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"explore_card","arguments":{"card":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"explore_card","arguments":{"reader":1}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"prompts/get","params":{}}"#,
+    ]);
+    let by_id = |id: i64| m.iter().find(|x| x["id"] == id).unwrap();
+    let list = by_id(1)["result"]["prompts"].as_array().unwrap();
+    let names: Vec<&str> = list.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "explore_card",
+            "write_library",
+            "test_script",
+            "explain_exchange"
+        ]
+    );
+    for p in list {
+        assert!(
+            p["title"].is_string() && p["description"].is_string(),
+            "{p}"
+        );
+        for a in p["arguments"].as_array().unwrap() {
+            assert_eq!(a["required"], false, "{p}");
+        }
+    }
+    let text = |id: i64| {
+        let r = &by_id(id)["result"];
+        assert_eq!(r["messages"][0]["role"], "user", "{r}");
+        assert_eq!(r["messages"][0]["content"]["type"], "text", "{r}");
+        r["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(text(2).starts_with("With ApduStudio's tools, explore the card in Identive 0, with"));
+    // Blank or null: the default.
+    let library = text(3);
+    assert!(library
+        .starts_with("Write an ApduStudio library for the card in the reader, in a new subfolder"));
+    assert!(text(4).starts_with("Explain the last exchange of"));
+    for id in 2..=4 {
+        assert!(
+            !text(id).contains('{'),
+            "every argument replaced: {}",
+            text(id)
+        );
+    }
+    let error = |id: i64| {
+        let e = &by_id(id)["error"];
+        assert_eq!(e["code"], INVALID_PARAMS, "{e}");
+        e["message"].as_str().unwrap().to_string()
+    };
+    assert_eq!(error(5), "unknown prompt: haiku");
+    assert_eq!(
+        error(6),
+        "unknown argument of explore_card: card (its arguments: reader)"
+    );
+    assert_eq!(error(7), "reader is text");
+    assert_eq!(error(8), "prompts/get needs a prompt's name");
+}
+
+#[test]
+fn every_prompt_names_its_arguments_in_its_text_and_shows_without_braces() {
+    for p in prompts::PROMPTS {
+        for a in p.args {
+            assert!(
+                p.text.contains(&format!("{{{}}}", a.name)),
+                "{}: {{{}}} in its text",
+                p.name,
+                a.name
+            );
+        }
+        let shown = p.shown();
+        assert!(
+            !shown.contains('{') && !shown.contains('}'),
+            "{}: {shown}",
+            p.name
+        );
+        assert!(!shown.contains("  "), "{}: a double space", p.name);
+    }
 }
 
 #[test]

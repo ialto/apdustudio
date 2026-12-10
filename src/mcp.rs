@@ -4,11 +4,13 @@
 //! The MCP server (Model Context Protocol): an agent works with the card in a reader through
 //! ApduStudio's tools, in a session that stays open between its calls. JSON-RPC 2.0, one
 //! message per line on standard input and output (`apdustudio-cli mcp`). This module speaks
-//! the protocol and lists the tools; `cli` serves them, or hands them to the window when it is
-//! open (`channel`), and `guard` says which commands go without the person's approval.
+//! the protocol, lists the tools and serves the prompts (`prompts`); `cli` serves the tools,
+//! or hands them to the window when it is open (`channel`), and `guard` says which commands go
+//! without the person's approval.
 
 pub mod channel;
 pub mod guard;
+pub mod prompts;
 
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -312,7 +314,10 @@ fn handle(msg: &Value, out: &Output, current: &Current, tools: &mut dyn Tools) {
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "prompts": { "listChanged": false },
+                    },
                     "serverInfo": {
                         "name": "apdustudio",
                         "title": "ApduStudio",
@@ -352,12 +357,17 @@ fn handle(msg: &Value, out: &Output, current: &Current, tools: &mut dyn Tools) {
                 answer(out, id, reply.to_json());
             }
         }
+        "prompts/list" => answer(out, id, json!({ "prompts": prompts::list() })),
+        "prompts/get" => match prompts::get(params) {
+            Ok(r) => answer(out, id, r),
+            Err(e) => failure(out, id, INVALID_PARAMS, &e),
+        },
         "ping" => answer(out, id, json!({})),
         _ => failure(
             out,
             id,
             METHOD_NOT_FOUND,
-            &format!("ApduStudio serves tools only, not {method}"),
+            &format!("ApduStudio serves tools and prompts, not {method}"),
         ),
     }
 }

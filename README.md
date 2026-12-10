@@ -326,11 +326,36 @@ An agent (Claude Code, Claude Desktop, any MCP client) works with the card in a 
 between the agent's calls: the selected application and the card's state are kept, so the agent
 can explore a card in a dialogue, or write a library against it.
 
-For Claude Code:
+The client starts `apdustudio-cli mcp` itself; register it once, for every folder:
 
-```sh
-claude mcp add apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp
+| Client | Setup |
+|---|---|
+| Claude Code | `claude mcp add -s user apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| Gemini CLI | `gemini mcp add -s user apdustudio C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| Antigravity CLI | `agy mcp add apdustudio C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| Codex CLI | `codex mcp add apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| VS Code | **MCP: Add Server...** in the command palette, a command (stdio): `C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+
+Claude Desktop and most other clients take this entry in their MCP settings file (for Claude
+Desktop, `%APPDATA%\Claude\claude_desktop_config.json`, then restart it):
+
+```json
+{
+  "mcpServers": {
+    "apdustudio": {
+      "command": "C:\\Tools\\ApduStudio\\apdustudio-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
+
+Some clients stop a tool's call sooner than ApduStudio does: Codex CLI after 60 seconds, unless
+`tool_timeout_sec` says otherwise in its `[mcp_servers.apdustudio]` table (300 lets a long
+script finish). Antigravity CLI asks before the first use of a server's tools, except with `-p`,
+where it can't ask: allow them first with the rule `mcp(apdustudio/*)` in `permissions.allow`
+of its settings. The window names the agent as its client introduces itself (Claude Code,
+antigravity-client...).
 
 | Tool | Does |
 |---|---|
@@ -341,6 +366,15 @@ claude mcp add apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp
 | `run` | A `.apdu` or `.js` script with its parameters: the exchanges and the summary, as `--json` writes them |
 | `eval` | JavaScript in the session's engine, with the API and the libraries; its variables last from one call to the next |
 | `exchanges` | The session's exchanges, from a given number |
+
+**Task prompts.** Four prompts start a task with its method: `explore_card` (find what a card
+holds, with reading commands, and report it in a table), `write_library` (a JavaScript library
+and a decoder for a card, tried on it, with a test script), `test_script` (a session's
+exchanges as a `.apdu` or `.js` test script, run until it passes) and `explain_exchange` (a
+command and its answer, field by field). A client that lists a server's prompts offers them as
+commands, their arguments optional (in Claude Code, `/mcp__apdustudio__explore_card`); for
+the others, the help's Agents (MCP) topic shows each one with a Copy button, to paste into the
+agent.
 
 **With the window open**, `apdustudio-cli mcp` passes the agent's calls to it through a local
 channel (a named pipe on Windows, a Unix socket elsewhere; never the network). The agent then

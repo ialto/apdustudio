@@ -1159,6 +1159,31 @@ struct Driven {
     last: Option<egui::FullOutput>,
 }
 
+/// Where widgets show exactly `text` in a frame's output (a label's text or a button's): each
+/// place once (a label's text may have a node of its own, at the same place).
+fn places(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
+    let Some(update) = out.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.value().or(n.label()) == Some(text))
+        .filter_map(|(_, n)| n.bounds())
+        .map(|b| {
+            egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            )
+        })
+        .fold(Vec::new(), |mut places, p| {
+            if !places.contains(&p) {
+                places.push(p);
+            }
+            places
+        })
+}
+
 impl Driven {
     /// Taller than the default, so the whole detail shows without scrolling.
     const SIZE: [f32; 2] = [1400.0, 1000.0];
@@ -1200,30 +1225,10 @@ impl Driven {
     /// Where widgets show exactly `text` on the last frame (a label's text or a button's): each
     /// place once (a label's text may have a node of its own, at the same place).
     fn find(&self, text: &str) -> Vec<egui::Rect> {
-        let Some(update) = self
-            .last
+        self.last
             .as_ref()
-            .and_then(|o| o.platform_output.accesskit_update.as_ref())
-        else {
-            return Vec::new();
-        };
-        update
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.value().or(n.label()) == Some(text))
-            .filter_map(|(_, n)| n.bounds())
-            .map(|b| {
-                egui::Rect::from_min_max(
-                    egui::pos2(b.x0 as f32, b.y0 as f32),
-                    egui::pos2(b.x1 as f32, b.y1 as f32),
-                )
-            })
-            .fold(Vec::new(), |mut places, p| {
-                if !places.contains(&p) {
-                    places.push(p);
-                }
-                places
-            })
+            .map(|o| places(o, text))
+            .unwrap_or_default()
     }
 
     fn move_to(&mut self, a: &mut ApduStudio, pos: egui::Pos2) {
@@ -1632,6 +1637,68 @@ fn the_help_search_picks_a_matching_topic() {
     a.help.query = "no such words anywhere".into();
     draw(&mut a, true, 2);
     assert!(a.help.open);
+}
+
+/// The help's task prompts show filled with their defaults, each with a Copy button that
+/// copies it whole.
+#[test]
+fn the_help_s_prompts_show_filled_and_copy_whole() {
+    let ctx = egui::Context::default();
+    widgets::apply_style(&ctx);
+    ctx.enable_accesskit();
+    let mut time = 0.0;
+    let mut copied = Vec::new();
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 1200.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default_margins().show(ui, |ui| {
+                let p = widgets::Palette::of_ui(ui);
+                help::block_ui(ui, &help::Block::Prompts, &p);
+            });
+        });
+        out.textures_delta.clear();
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                copied.push(t.clone());
+            }
+        }
+        out
+    };
+    let out = frame(Vec::new());
+    let prompts = crate::mcp::prompts::PROMPTS;
+    let mut copy = places(&out, "Copy");
+    copy.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    assert_eq!(copy.len(), prompts.len(), "a Copy button for each prompt");
+    for p in prompts {
+        assert_eq!(places(&out, &p.shown()).len(), 1, "{} shown filled", p.name);
+    }
+    let at = copy[2].center();
+    frame(vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        frame(vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    let out = frame(Vec::new());
+    assert_eq!(
+        places(&out, "Copied"),
+        vec![copy[2]],
+        "the third says Copied"
+    );
+    drop(frame);
+    assert_eq!(copied, [prompts[2].shown()]);
 }
 
 // ----------------------------------------------------------------- version

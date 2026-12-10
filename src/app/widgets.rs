@@ -6,8 +6,12 @@
 //! everything else is neutral.
 
 use egui::{
-    Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, TextStyle, Theme, Ui, Visuals,
+    Color32, CornerRadius, FontId, Id, Pos2, Rect, RichText, Stroke, TextStyle, TextWrapMode,
+    Theme, Ui, Visuals,
 };
+
+/// How long a Copy button says "Copied" after a click, in seconds.
+const COPIED_FOR: f64 = 1.5;
 
 /// The colours the views draw with. Contrast against `bg`/`panel`/`field` is at least 4.5:1 for
 /// text and marks (tested below).
@@ -285,6 +289,46 @@ pub(super) fn ialto_credit(ui: &mut Ui, weak: Color32) {
         ui.hyperlink_to(site, crate::IALTO_URL)
             .on_hover_text(crate::IALTO_URL);
     });
+}
+
+/// A Copy button that puts `text` on the clipboard and says "Copied" for a moment; `id` keeps
+/// when it was clicked. As wide as its longer word from the start: a tooltip takes its width
+/// from its first frame, so a button that grew would wrap its word.
+pub(super) fn copy_button(ui: &mut Ui, text: &str, id: Id) -> egui::Response {
+    let now = ui.input(|i| i.time);
+    let since = ui
+        .data(|d| d.get_temp::<f64>(id))
+        .map(|t| now - t)
+        .filter(|s| (0.0..COPIED_FOR).contains(s));
+    let width = ["Copy", "Copied"]
+        .map(|w| {
+            egui::WidgetText::from(w)
+                .into_galley(
+                    ui,
+                    Some(TextWrapMode::Extend),
+                    f32::INFINITY,
+                    TextStyle::Button,
+                )
+                .size()
+                .x
+        })
+        .into_iter()
+        .fold(0.0, f32::max)
+        + 2.0 * ui.spacing().button_padding.x;
+    let label = if since.is_some() { "Copied" } else { "Copy" };
+    let button = egui::Button::new(label)
+        .wrap_mode(TextWrapMode::Extend)
+        .min_size(egui::vec2(width, 0.0));
+    let r = ui.add(button);
+    if r.clicked() {
+        ui.ctx().copy_text(text.to_string());
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint_after_secs(COPIED_FOR as f32);
+    } else if let Some(s) = since {
+        // Back to "Copy" when the time is up, even if nothing else moves.
+        ui.ctx().request_repaint_after_secs((COPIED_FOR - s) as f32);
+    }
+    r
 }
 
 #[cfg(test)]

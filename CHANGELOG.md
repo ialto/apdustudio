@@ -24,6 +24,12 @@ major number.
     others: this command, its CLA and INS for the session, or none. Without the window,
     `--allow-all-commands` lets every command go.
   - `--no-window` serves the agent without the window, as `--demo` does.
+  - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
+    card, write a library, write a test script, explain an exchange. They give the agent the
+    task's method; the rules stay the server's.
+  - The README shows the setup of Claude Code, Gemini CLI, Antigravity CLI, Codex CLI, VS Code
+    and Claude Desktop.
+- The help's examples have a Copy button.
 
 ## [1.5.0] - 2026-12-10
 
