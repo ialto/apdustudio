@@ -258,8 +258,16 @@ export default function ({ key }) {
   script: a JavaScript module that exports `decode(exchange, context)`, added with
   **Decoders** above the exchanges (or `--decoder` in a terminal). It gets the application
   and the file last selected, and the SFI, record or offset a command reads.
+- The cryptography covers DES, TDES and AES, CMAC and the ISO/IEC 9797-1 MACs, SHA-1 to
+  SHA-512 and HMAC, RSA (the raw operation for EMV's certificates, PKCS#1 v1.5 and PSS, OAEP)
+  and elliptic curves (NIST P-256 to P-521 and Brainpool: ECDH, ECDSA, the points' arithmetic
+  for PACE), with keys in SPKI and PKCS#8.
+- The command line's **JS** mode is a console, as in a browser's developer tools: it evaluates
+  JavaScript with the connected card (`reader().send("00 84 00 00 08")`), the API's functions
+  as globals and its variables kept from one entry to the next. The entries, their values and
+  their commands show together in the exchanges.
 - `apdustudio-cli init` writes `apdustudio.d.ts` and `jsconfig.json`, so VS Code completes and
-  checks scripts.
+  checks scripts; `apdustudio-cli run --watch` runs a script again each time it is saved.
 - The engine is [QuickJS](https://github.com/quickjs-ng/quickjs), through
   [`rquickjs`](https://crates.io/crates/rquickjs): ES2023 modules, synchronous calls, 256 MB of
   memory per run.
@@ -301,6 +309,7 @@ apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json
 | `--out DIR` | A JavaScript script's output folder (default `out/` beside it) |
 | `--allow-read PATH`, `--allow-write PATH` | Let a JavaScript script read or write beyond its folders |
 | `--no-input` | Never ask: what isn't given takes its default, else stops the run |
+| `--watch` | Run again each time the script, or a module it imports, is saved; Ctrl+C ends |
 
 It prints the report as it goes, and its exit code says how it went: **0** no command or check
 failed (warnings don't fail a run), **1** a command or a check failed, **2** the run couldn't

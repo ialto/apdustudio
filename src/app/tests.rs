@@ -2171,3 +2171,135 @@ export default function () {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// Evaluates `code` in the console, frames going as in the window; `stop_after` frames, Esc.
+fn console_eval(a: &mut ApduStudio, code: &str, stop_after: Option<usize>) {
+    a.console.text = code.into();
+    a.eval_console();
+    for frame in 0..2000 {
+        if !a.running {
+            return;
+        }
+        a.pump();
+        a.step_js(stop_after == Some(frame));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the entry never ended: {code}");
+}
+
+#[test]
+fn the_javascript_console_uses_the_card_and_keeps_its_variables() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut a = connected(&f);
+    let before = transmits(&f);
+    console_eval(&mut a, "let c = reader().send('0084000008')", None);
+    console_eval(&mut a, "c.data", None);
+    assert_eq!(transmits(&f) - before, 1);
+    assert_eq!(
+        last_reply(&a).map(|(r, _)| r),
+        Some(Ok(vec![1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]))
+    );
+    assert_eq!(
+        a.transcript.notes(Level::Console),
+        ["let c = reader().send('0084000008')", "c.data"]
+    );
+    assert_eq!(last_note(&a), "← 01 02 03 04 05 06 07 08");
+    console_eval(&mut a, "console.log('twice', 2 * c.data.length)", None);
+    assert_eq!(last_note(&a), "twice 16");
+    console_eval(&mut a, "c.nothing.at.all", None);
+    let errors = a.transcript.notes(Level::Error);
+    assert!(
+        errors.last().is_some_and(|e| e.starts_with("TypeError")),
+        "{errors:?}"
+    );
+    // Esc stops an entry; the console goes on.
+    console_eval(&mut a, "for (;;) {}", Some(20));
+    assert_eq!(
+        a.transcript
+            .notes(Level::Warning)
+            .last()
+            .map(String::as_str),
+        Some("Stopped")
+    );
+    console_eval(&mut a, "c.data.length", None);
+    assert_eq!(last_note(&a), "← 8");
+    // Reset forgets the variables.
+    a.reset_console();
+    console_eval(&mut a, "typeof c", None);
+    assert_eq!(last_note(&a), "← \"undefined\"");
+    // An entry with no card connected says so, as a script does.
+    a.do_disconnect(Disp::Leave);
+    a.settle();
+    console_eval(&mut a, "reader().send('0084000008')", None);
+    let errors = a.transcript.notes(Level::Error);
+    assert!(
+        errors
+            .last()
+            .is_some_and(|e| e.contains(card::NO_CONNECTION)),
+        "{errors:?}"
+    );
+    assert!(!a.running);
+}
+
+#[test]
+fn the_command_line_switches_to_javascript_and_evaluates() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let mut d = Driven::new();
+    d.frame(&mut a, 0.05, Vec::new());
+    let js = d.find("JS");
+    assert_eq!(js.len(), 1, "the JS switch");
+    d.click(&mut a, js[0].center());
+    assert!(a.console.on);
+    assert!(d.find("Transmit").is_empty());
+    a.console.text = "1 + 2".into();
+    d.frame(&mut a, 0.05, Vec::new());
+    let eval = d.find("Evaluate");
+    assert_eq!(eval.len(), 1, "the Evaluate button");
+    d.click(&mut a, eval[0].center());
+    for _ in 0..200 {
+        if !a.running {
+            break;
+        }
+        d.frame(&mut a, 0.02, Vec::new());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(last_note(&a), "← 3");
+    assert!(a.console.text.is_empty());
+    let focused = |d: &Driven| d.ctx.memory(|m| m.has_focus(main_view::js_line_id()));
+    assert!(focused(&d), "the line keeps the focus");
+
+    // Esc stops an entry, and takes the focus from text fields: the line takes it back, so
+    // the next entry can be typed at once.
+    a.console.text = "for (;;) {}".into();
+    d.frame(&mut a, 0.05, Vec::new());
+    d.click(&mut a, d.find("Evaluate")[0].center());
+    assert!(a.running);
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    d.frame(&mut a, 0.05, vec![esc]);
+    for _ in 0..200 {
+        if !a.running {
+            break;
+        }
+        d.frame(&mut a, 0.02, Vec::new());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!a.running);
+    assert_eq!(
+        a.transcript
+            .notes(Level::Warning)
+            .last()
+            .map(String::as_str),
+        Some("Stopped")
+    );
+    d.frame(&mut a, 0.05, Vec::new());
+    d.frame(&mut a, 0.05, Vec::new());
+    assert!(focused(&d), "the line takes the focus back after Esc");
+}

@@ -59,6 +59,8 @@ pub(super) enum Level {
     Info,
     Warning,
     Error,
+    /// An entry of the JavaScript console, as typed.
+    Console,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -423,7 +425,7 @@ fn squeeze(s: &str) -> String {
 /// with a status word other than 9000 or 61xx; a note of a warning or an error.
 pub(super) fn is_problem(b: &Body) -> bool {
     match b {
-        Body::Note { level, .. } => *level != Level::Info,
+        Body::Note { level, .. } => matches!(level, Level::Warning | Level::Error),
         Body::Exchange { reply: Err(_), .. }
         | Body::Exchange {
             verdict: Verdict::Failed(_),
@@ -491,6 +493,12 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
                 Level::Info => "",
                 Level::Warning => "! ",
                 Level::Error => "!! ",
+                Level::Console => "js> ",
+            };
+            let text = if *level == Level::Console {
+                text.replace('\n', "\n    ")
+            } else {
+                text.clone()
             };
             format!("{t}{mark}{text}")
         }

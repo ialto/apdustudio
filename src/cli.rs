@@ -10,7 +10,8 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::card;
 use crate::decode;
@@ -75,6 +76,8 @@ Options of run:
   --no-decoders        Not the decoders set in the window
   --lib DIR            A library folder, for imports such as \"calypso/intercode.js\";
                        those set in the window follow
+  --watch              Run again each time the script, or a module it imports, is
+                       saved; Ctrl+C ends (the log holds the last run)
 
 Options of run for JavaScript scripts (.js):
   --param NAME=VALUE   A parameter's value, or a question's answer
@@ -117,6 +120,8 @@ struct RunArgs {
     decoders: Vec<String>,
     /// `--no-decoders`: not those of the settings.
     no_decoders: bool,
+    /// `--watch`: runs again each time the script or a module it imports changes.
+    watch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +186,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
         no_input: false,
         decoders: Vec::new(),
         no_decoders: false,
+        watch: false,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
@@ -257,6 +263,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             "--lib" => a.libs.push(PathBuf::from(value("--lib")?)),
             "--decoder" => a.decoders.push(value("--decoder")?.to_string()),
             "--no-decoders" => a.no_decoders = true,
+            "--watch" => a.watch = true,
             "--out" => a.out = Some(PathBuf::from(value("--out")?)),
             "--allow-read" => a.allow_read.push(PathBuf::from(value("--allow-read")?)),
             "--allow-write" => a.allow_write.push(PathBuf::from(value("--allow-write")?)),
@@ -340,7 +347,7 @@ pub fn main(
             );
             PASSED
         }
-        Command::Readers => list_readers(open, out, err),
+        Command::Readers => list_readers(&open, out, err),
         Command::Init(dir) => match init(&dir) {
             Ok(written) => {
                 for f in written {
@@ -353,28 +360,117 @@ pub fn main(
                 NOT_RUN
             }
         },
-        Command::Run(a) => {
-            let ran = if is_js(&a.file) {
-                run_js(&a, open, input, out, err)
-            } else {
-                run(&a, open, out)
-            };
-            match ran {
-                Ok(code) => code,
-                Err(e) => {
-                    if a.json {
-                        let line = json(&[
-                            ("type", J::s("error")),
-                            ("message", J::s(&e)),
-                            ("exit", J::I(NOT_RUN as i64)),
-                        ]);
-                        let _ = writeln!(out, "{line}");
-                    }
-                    let _ = writeln!(err, "apdustudio-cli: {e}");
-                    NOT_RUN
-                }
+        Command::Run(a) if a.watch => watch(&a, &open, input, out, err, &mut wait_for_change),
+        Command::Run(a) => run_once(&a, &open, input, out, err, &mut Vec::new()),
+    }
+}
+
+/// Runs the script once and returns its exit code; `files` gets the files of the modules it
+/// imports.
+fn run_once(
+    a: &RunArgs,
+    open: &SystemOpener,
+    input: Option<&mut (dyn BufRead + '_)>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    files: &mut Vec<PathBuf>,
+) -> u8 {
+    let ran = if is_js(&a.file) {
+        run_js(a, open, input, out, err, files)
+    } else {
+        run(a, open, out)
+    };
+    match ran {
+        Ok(code) => code,
+        Err(e) => {
+            if a.json {
+                let line = json(&[
+                    ("type", J::s("error")),
+                    ("message", J::s(&e)),
+                    ("exit", J::I(NOT_RUN as i64)),
+                ]);
+                let _ = writeln!(out, "{line}");
             }
+            let _ = writeln!(err, "apdustudio-cli: {e}");
+            NOT_RUN
         }
+    }
+}
+
+/// `--watch`: runs the script, then again each time `wait` gives a file of it that changed,
+/// until it gives none (in a terminal, never: Ctrl+C ends). Returns the last run's exit code.
+fn watch(
+    a: &RunArgs,
+    open: &SystemOpener,
+    mut input: Option<&mut (dyn BufRead + '_)>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    wait: &mut dyn FnMut(&[PathBuf]) -> Option<PathBuf>,
+) -> u8 {
+    loop {
+        let mut files = vec![a.file.clone()];
+        let code = run_once(a, open, input.as_deref_mut(), out, err, &mut files);
+        files[1..].sort();
+        files.dedup();
+        let modules = match files.len() - 1 {
+            0 => String::new(),
+            1 => " or the module it imports".to_string(),
+            n => format!(" or the {n} modules it imports"),
+        };
+        let name = a.file.file_name().unwrap_or_default().to_string_lossy();
+        let _ = out.flush();
+        let _ = writeln!(
+            err,
+            "apdustudio-cli: exit code {code}; waiting for a change to {name}{modules} (Ctrl+C ends)"
+        );
+        let Some(changed) = wait(&files) else {
+            return code;
+        };
+        let shown = changed.display().to_string();
+        if a.json {
+            let line = json(&[("type", J::s("watch")), ("changed", J::s(&shown))]);
+            let _ = writeln!(out, "{line}");
+        } else {
+            let _ = writeln!(out, "=== {shown} changed: the run starts again\n");
+        }
+    }
+}
+
+/// How often `--watch` looks at the files, and how long a change must last.
+const POLL: Duration = Duration::from_millis(250);
+const SETTLE: Duration = Duration::from_millis(150);
+
+/// Each file's time and size; None when it is missing.
+fn stamps(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+    files
+        .iter()
+        .map(|f| {
+            let m = std::fs::metadata(f).ok()?;
+            Some((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
+        })
+        .collect()
+}
+
+/// Waits for one of `files` to change, and to stay so for a moment with the script there (an
+/// editor may write in several steps, or replace the file); returns it.
+fn wait_for_change(files: &[PathBuf]) -> Option<PathBuf> {
+    let before = stamps(files);
+    loop {
+        std::thread::sleep(POLL);
+        let mut now = stamps(files);
+        if now == before {
+            continue;
+        }
+        loop {
+            std::thread::sleep(SETTLE);
+            let again = stamps(files);
+            if again == now && again.first().is_some_and(Option::is_some) {
+                break;
+            }
+            now = again;
+        }
+        let i = before.iter().zip(&now).position(|(b, n)| b != n);
+        return Some(files[i.unwrap_or(0)].clone());
     }
 }
 
@@ -410,7 +506,7 @@ fn init(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(written)
 }
 
-fn list_readers(open: SystemOpener, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+fn list_readers(open: &SystemOpener, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mut system = match open() {
         Ok(s) => s,
         Err(e) => {
@@ -629,7 +725,7 @@ struct Connected {
 }
 
 /// Connects to the card in the reader `wanted` names (None: the first reader).
-fn connect(a: &RunArgs, wanted: Option<&str>, open: SystemOpener) -> Result<Connected, String> {
+fn connect(a: &RunArgs, wanted: Option<&str>, open: &SystemOpener) -> Result<Connected, String> {
     let mut system = open().map_err(card::error_text)?;
     let readers = system.readers().map_err(card::error_text)?;
     let name = pick_reader(&readers, wanted)?;
@@ -853,7 +949,7 @@ fn log_head(name: &str) -> String {
 const TIMED_OUT: &str = "Stopped: the run passed its time limit (--timeout).";
 
 /// Runs a `.apdu` script; Err when it couldn't start.
-fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, String> {
+fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Result<u8, String> {
     let sc =
         scenario::load(&a.file).map_err(|e| format!("can't read {}: {e}", a.file.display()))?;
     if sc.commands.is_empty() {
@@ -1405,10 +1501,11 @@ impl Host for Terminal<'_, '_> {
 /// Runs a JavaScript script; Err when it couldn't start.
 fn run_js<'a, 'i>(
     a: &'a RunArgs,
-    open: SystemOpener,
+    open: &SystemOpener,
     input: Option<&'a mut (dyn BufRead + 'i)>,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
+    files: &mut Vec<PathBuf>,
 ) -> Result<u8, String> {
     if !a.file.is_file() {
         return Err(format!("can't read {}: no such file", a.file.display()));
@@ -1426,6 +1523,11 @@ fn run_js<'a, 'i>(
         ..Options::default()
     };
     let wanted = first_reader(a, &opts)?;
+    let loaded = Arc::new(Mutex::new(Vec::new()));
+    let opts = Options {
+        loaded: Some(loaded.clone()),
+        ..opts
+    };
     let c = connect(a, wanted.as_deref(), open)?;
     announce(a, &c, out);
     let file = a.file.display().to_string();
@@ -1460,6 +1562,9 @@ fn run_js<'a, 'i>(
     let handle = engine::start(&a.file, opts);
     let end = host::serve(&handle.requests, &mut t);
     drop(handle);
+    if let Ok(f) = loaded.lock() {
+        files.extend(f.iter().cloned());
+    }
     let summary = t.session.finish(&end, &mut logger(&mut t.journal));
     let code = match &end {
         End::Done if summary.failed == 0 && summary.checks_failed == 0 => PASSED,
@@ -2106,6 +2211,80 @@ export function decode(exchange, context) {
                 let _ = std::fs::remove_dir_all(d);
             }
         }
+    }
+
+    #[test]
+    fn watch_runs_again_when_the_script_or_a_module_changes() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        let p = js_file(
+            "watch",
+            "import { word } from \"./word.js\";\nexport default function () { console.log(word); }\n",
+        );
+        let module = p.with_file_name("word.js");
+        std::fs::write(&module, "export const word = \"first\";\n").unwrap();
+        let line = vec![
+            "run".to_string(),
+            p.display().to_string(),
+            "--watch".to_string(),
+        ];
+        let Ok(Command::Run(a)) = parse(&line) else {
+            panic!("--watch is read");
+        };
+        assert!(a.watch);
+        let mut seen = Vec::new();
+        let mut wait = |files: &[PathBuf]| {
+            seen.push(files.to_vec());
+            match seen.len() {
+                1 => {
+                    std::fs::write(&module, "export const word = \"second\";\n").unwrap();
+                    Some(module.clone())
+                }
+                _ => None,
+            }
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = watch(&a, &f.opener(), None, &mut out, &mut err, &mut wait);
+        let (out, err) = (
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        );
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].len(), 2, "{:?}", seen[0]);
+        assert!(seen[0][1].ends_with("word.js"), "{:?}", seen[0]);
+        let first = out.find("log     first").expect(&out);
+        let again = out
+            .find("word.js changed: the run starts again")
+            .expect(&out);
+        let second = out.find("log     second").expect(&out);
+        assert!(first < again && again < second, "{out}");
+        assert!(
+            err.contains("waiting for a change to t.js or the module it imports (Ctrl+C ends)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_change_is_seen_once_it_settles() {
+        let dir = std::env::temp_dir().join(format!("apdu-studio-cli-poll-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("t.js");
+        let module = dir.join("m.js");
+        std::fs::write(&script, "a").unwrap();
+        std::fs::write(&module, "b").unwrap();
+        let files = vec![script.clone(), module.clone()];
+        let writer = {
+            let module = module.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                std::fs::write(&module, "bb").unwrap();
+            })
+        };
+        let start = Instant::now();
+        assert_eq!(wait_for_change(&files), Some(module));
+        assert!(start.elapsed() >= Duration::from_millis(400));
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

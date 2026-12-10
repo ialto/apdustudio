@@ -290,6 +290,18 @@ pub(super) const TOPICS: &[Topic] = &[
             ]),
             P("ApduStudio speaks PC/SC only: commands go to the card with SCardTransmit, and the \
                reader is reached through standard means alone (Reader info, the CCID escape)."),
+            H("The JavaScript console"),
+            P("JS, before the command line, turns it into a console, as in a browser's developer \
+               tools: it evaluates JavaScript with the connected card. APDU brings back the APDU \
+               line."),
+            Code("let r = reader().send(\"00 84 00 00 08\")\nr.data\nconst intercode = await import(\"calypso/intercode.js\")"),
+            List(&[
+                "Enter evaluates; Shift+Enter starts a new line; Up and Down go through the entries.",
+                "The functions of apdustudio, apdustudio/crypto and apdustudio/ui are at hand (reader, bytes, hex, tlv, apdu, expect, aes, rsa, ec, prompt...), and the modules by name: crypto, decode, ui, fs.",
+                "The entry, its value and its console lines show in the exchanges, between the commands it sent, and in the log.",
+                "Variables last from one entry to the next; Reset starts a new console. await works at the top level.",
+                "Esc stops an entry. Its questions and file permissions are asked as a script's.",
+            ]),
             P("The answer is read into a buffer of 65536 bytes (--response-buffer N changes it); \
                a command may be as long as the command buffer (--command-buffer N)."),
             H("Follow 61xx / 6Cxx"),
@@ -389,7 +401,8 @@ pub(super) const TOPICS: &[Topic] = &[
                 "An error names its file, line and column; Open in goes there with Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the JetBrains IDEs.",
             ]),
             P("Modules: apdustudio (bytes, TLV, bits, the card, checks), apdustudio/crypto \
-               (random, DES, TDES, AES, CMAC, retail MAC, SHA, HMAC), apdustudio/decode \
+               (random, DES, TDES, AES, CMAC, retail MAC, SHA, HMAC, RSA, elliptic curves: ECDH, \
+               ECDSA, points), apdustudio/decode \
                (decoded trees, ApduStudio's own decoders, tag dictionaries), apdustudio/ui (questions, forms, \
                progress, views), apdustudio/fs (files). The reference is docs/js-api.md in ApduStudio's \
                repository; apdustudio-cli init writes apdustudio.d.ts for your editor."),
@@ -540,6 +553,7 @@ pub(super) const TOPICS: &[Topic] = &[
                 ("--out DIR", "A JavaScript script's output folder (default: out/ beside it)."),
                 ("--allow-read, --allow-write", "Let a JavaScript script read or write a path beyond its folders."),
                 ("--no-input", "Never ask: what isn't given stops the run."),
+                ("--watch", "Run again each time the script, or a module it imports, is saved; Ctrl+C ends."),
                 ("--demo", "The simulated reader and card."),
             ]),
             P("It prints the report as it goes and ends with an exit code: 0 no command or check \
@@ -555,11 +569,12 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Keys",
         blocks: &[
             Rows(&[
-                ("Enter", "Transmit the command line."),
+                ("Enter", "Transmit the command line, or evaluate it in JS mode."),
+                ("Shift+Enter", "A new line in JS mode."),
                 ("Up, Down", "The command line's history."),
                 ("F5", "Run the script."),
                 ("F6", "Step: send the selected command."),
-                ("Esc", "Stop the run, stop waiting for a card, or close this help."),
+                ("Esc", "Stop the run or the console's entry, stop waiting for a card, or close this help."),
                 ("Ctrl+O, Ctrl+S", "Open, save the script."),
                 ("F1", "This help."),
             ]),

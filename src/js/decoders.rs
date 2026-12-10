@@ -307,7 +307,13 @@ fn serve(modules: &[String], libs: &[PathBuf], jobs: &Receiver<Job>, out: &Sende
         }
     }
     let libs = places.libs.clone();
-    rt.set_loader(Modules { libs: libs.clone() }, Modules { libs });
+    rt.set_loader(
+        Modules {
+            libs: libs.clone(),
+            loaded: None,
+        },
+        Modules { libs, loaded: None },
+    );
     let ctx = match Context::full(&rt) {
         Ok(c) => c,
         Err(e) => return all_failed(format!("the JavaScript engine can't start: {e}")),

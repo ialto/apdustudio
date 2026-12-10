@@ -436,6 +436,9 @@ pub enum Request {
     /// The script's function returned: the iteration ends. The reply says whether another
     /// one follows.
     IterationDone { reply: Sender<bool> },
+    /// An entry of the window's console was evaluated: its value as text (None for
+    /// `undefined`), or its error.
+    Evaluated(Result<Option<String>, String>),
     /// The script ended: its last request.
     Finished(End),
 }
@@ -465,6 +468,25 @@ pub trait Host {
 
 /// Serves the script's `requests` with `host` until it ends; returns how it ended.
 pub fn serve(requests: &Receiver<Request>, host: &mut dyn Host) -> End {
+    loop {
+        match serve_until(requests, host) {
+            Served::Evaluated(_) => {}
+            Served::Finished(end) => return end,
+        }
+    }
+}
+
+/// How `serve_until` stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Served {
+    /// A console's entry was evaluated: its value, or its error.
+    Evaluated(Result<Option<String>, String>),
+    /// The script, or the console, ended.
+    Finished(End),
+}
+
+/// Serves the requests until a console's entry is evaluated or the engine ends.
+pub fn serve_until(requests: &Receiver<Request>, host: &mut dyn Host) -> Served {
     // A reply nobody waits for any more (the script was stopped) is dropped.
     while let Ok(req) = requests.recv() {
         match req {
@@ -508,15 +530,16 @@ pub fn serve(requests: &Receiver<Request>, host: &mut dyn Host) -> End {
             Request::Allow { write, path, reply } => drop(reply.send(host.allow(write, &path))),
             Request::Progress { done, total, text } => host.progress(done, total, &text),
             Request::IterationDone { reply } => drop(reply.send(host.iteration_done())),
-            Request::Finished(end) => return end,
+            Request::Evaluated(v) => return Served::Evaluated(v),
+            Request::Finished(end) => return Served::Finished(end),
         }
     }
-    End::Failed {
+    Served::Finished(End::Failed {
         failure: Failure::Script,
         message: "the script's thread ended without a word".into(),
         stack: String::new(),
         at: None,
-    }
+    })
 }
 
 #[cfg(test)]

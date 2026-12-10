@@ -1065,7 +1065,10 @@ impl ApduStudio {
         let idle = self.idle();
         let connected = self.card_open;
         ui.horizontal(|ui| {
-            ui.label(mono(">").color(p.sent));
+            self.line_mode(ui);
+            if self.console.on {
+                self.js_line(ui, idle);
+            } else {
             let buttons_w = 290.0;
             let te = ui.add_enabled(
                 !self.running,
@@ -1099,6 +1102,7 @@ impl ApduStudio {
             if (enter && idle) || send {
                 self.send_command_line();
                 te.request_focus();
+            }
             }
             let mut follow = self.settings.follow_up;
             if ui
@@ -1165,6 +1169,84 @@ impl ApduStudio {
         });
     }
 
+    /// The command line's mode: an APDU, or JavaScript (the console).
+    fn line_mode(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(!self.running, |ui| {
+            let apdu = ui
+                .selectable_label(!self.console.on, mono("APDU"))
+                .on_hover_text("The command line sends an APDU to the card");
+            let js = ui
+                .selectable_label(self.console.on, mono("JS"))
+                .on_hover_text(
+                    "The command line evaluates JavaScript with the connected card: \
+                     reader().send(\"00 84 00 00 08\"), bytes, tlv, crypto, decode... \
+                     Its variables last from one entry to the next, until Reset.",
+                );
+            if apdu.clicked() {
+                self.console.on = false;
+            }
+            if js.clicked() {
+                self.console.on = true;
+            }
+        });
+    }
+
+    /// The command line in JavaScript mode: Enter evaluates (once the window is free),
+    /// Shift+Enter starts a new line, ↑/↓ go through the entries while it has one line.
+    fn js_line(&mut self, ui: &mut Ui, idle: bool) {
+        let buttons_w = 370.0;
+        let id = js_line_id();
+        let focused = ui.memory(|m| m.has_focus(id));
+        let single = !self.console.text.contains('\n');
+        let (enter, up, down) = if focused {
+            ui.input_mut(|i| {
+                let enter = !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter);
+                let up = single && i.consume_key(Modifiers::NONE, Key::ArrowUp);
+                let down = single && i.consume_key(Modifiers::NONE, Key::ArrowDown);
+                (enter, up, down)
+            })
+        } else {
+            (false, false, false)
+        };
+        if up {
+            self.console_history_back();
+        }
+        if down {
+            self.console_history_forward();
+        }
+        // Editable during an entry, so it keeps the focus and the next one can be typed:
+        // only evaluating waits.
+        let te = ui.add(
+            egui::TextEdit::multiline(&mut self.console.text)
+                .id(id)
+                .font(TextStyle::Monospace)
+                .desired_rows(1)
+                .hint_text("JavaScript, e.g. reader().send(\"00 84 00 00 08\").data")
+                .desired_width((ui.available_width() - buttons_w).max(200.0)),
+        );
+        let eval = ui
+            .add_enabled(idle, egui::Button::new("Evaluate"))
+            .on_hover_text("Enter; Shift+Enter starts a new line")
+            .clicked();
+        if (enter && idle) || eval {
+            self.eval_console();
+            te.request_focus();
+            self.console.refocus = true;
+        } else if self.console.refocus && !self.running {
+            self.console.refocus = false;
+            if ui.memory(|m| m.focused().is_none()) {
+                te.request_focus();
+            }
+        }
+        if ui
+            .add_enabled(idle, egui::Button::new("Reset"))
+            .on_hover_text("A new console: the variables of the earlier entries are forgotten")
+            .clicked()
+        {
+            self.reset_console();
+        }
+    }
+
     pub(super) fn history_back(&mut self) {
         if self.history.is_empty() {
             return;
@@ -1209,6 +1291,7 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
                 Level::Info => p.text,
                 Level::Warning => p.warn,
                 Level::Error => p.err,
+                Level::Console => p.sent,
             };
             for (k, l) in text.lines().enumerate() {
                 let lead = if k == 0 {
@@ -1216,7 +1299,12 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
                 } else {
                     indent.clone()
                 };
-                let job = line_job(&[(&lead, p.weak), (l, color)], font);
+                let prompt = match (level, k) {
+                    (Level::Console, 0) => "js> ",
+                    (Level::Console, _) => "    ",
+                    _ => "",
+                };
+                let job = line_job(&[(&lead, p.weak), (prompt, p.weak), (l, color)], font);
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 painter.galley(egui::pos2(x, y + k as f32 * line_h), g, p.text);
             }
@@ -1289,4 +1377,9 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
             painter.galley(egui::pos2(x, y + line_h), g, p.text);
         }
     }
+}
+
+/// The JavaScript line's id: one line in the window, so a fixed id.
+pub(super) fn js_line_id() -> egui::Id {
+    egui::Id::new("js_line")
 }

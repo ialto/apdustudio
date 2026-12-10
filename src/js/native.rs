@@ -16,12 +16,13 @@ use super::host::{Field, Kind, Note, Outgoing, Reconnect, Request, Value as Give
 use super::session::hex;
 use super::tree;
 use crate::crypto::{self, Cipher, Hash, Mode};
+use crate::pk;
 use crate::reader::{Disp, Proto, Share};
 use crate::scenario::{self, Target};
 
 pub struct Native;
 
-const NAMES: [&str; 38] = [
+const NAMES: [&str; 39] = [
     "version",
     "api",
     "send",
@@ -50,6 +51,7 @@ const NAMES: [&str; 38] = [
     "digest",
     "hmac",
     "random",
+    "pk",
     "readFile",
     "readText",
     "writeFile",
@@ -117,6 +119,51 @@ pub fn value_to_js<'js>(ctx: &Ctx<'js>, v: &Given) -> R<Value<'js>> {
                 full
             });
             rquickjs::String::from_str(ctx.clone(), &path.to_string_lossy())?.into_value()
+        }
+    })
+}
+
+/// The arguments of a `pk` operation: bytes, text, numbers and booleans by name; `undefined`
+/// and `null` are left out.
+fn pk_args(o: &Object) -> Result<pk::Args, String> {
+    let mut a = pk::Args::default();
+    for k in o.keys::<String>() {
+        let name = k.map_err(|e| e.to_string())?;
+        let v: Value = o.get(name.as_str()).map_err(|e| e.to_string())?;
+        let arg = if v.is_undefined() || v.is_null() {
+            continue;
+        } else if let Some(b) = v.as_bool() {
+            pk::Arg::Bool(b)
+        } else if let Some(n) = v.as_number() {
+            pk::Arg::Number(n)
+        } else if let Some(s) = v.as_string() {
+            pk::Arg::Text(s.to_string().map_err(|e| e.to_string())?)
+        } else if let Some(t) = v
+            .as_object()
+            .and_then(|x| TypedArray::<u8>::from_object(x.clone()).ok())
+        {
+            pk::Arg::Bytes(bytes_of(&t))
+        } else {
+            return Err(format!("{name} is bytes, text, a number or a boolean"));
+        };
+        a = a.with(&name, arg);
+    }
+    Ok(a)
+}
+
+fn pk_out<'js>(ctx: &Ctx<'js>, out: pk::Out) -> R<Value<'js>> {
+    Ok(match out {
+        pk::Out::Bytes(b) => new_bytes(ctx, b)?.into_value(),
+        pk::Out::Bool(b) => Value::new_bool(ctx.clone(), b),
+        pk::Out::Key(parts) => {
+            let o = Object::new(ctx.clone())?;
+            for (name, p) in parts {
+                match p {
+                    pk::Part::Bytes(b) => o.set(name, new_bytes(ctx, b)?)?,
+                    pk::Part::Text(t) => o.set(name, t)?,
+                }
+            }
+            o.into_value()
         }
     })
 }
@@ -644,6 +691,15 @@ impl ModuleDef for Native {
             }
             let b = crypto::random(n as usize).map_err(|e| throw(&ctx, e))?;
             new_bytes(&ctx, b)
+        });
+        // RSA and elliptic curves: an operation's name and its arguments by name (see pk).
+        export!("pk", |ctx: Ctx<'js>,
+                       op: String,
+                       args: Object<'js>|
+         -> R<Value<'js>> {
+            let a = pk_args(&args).map_err(|e| throw(&ctx, format!("{op}: {e}")))?;
+            let out = pk::call(&op, &a).map_err(|e| throw(&ctx, e))?;
+            pk_out(&ctx, out)
         });
 
         // ---------------------------------------------------------------- files
