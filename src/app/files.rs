@@ -26,6 +26,10 @@ impl ApduStudio {
 
     /// Save: the scenario as it is now, under a name the person picks.
     pub(super) fn save_current(&mut self) {
+        if self.js.is_some() {
+            self.message("A JavaScript script is edited in your editor: ApduStudio reads it again when it is saved.");
+            return;
+        }
         let sc = self.scenario.clone();
         if self.save_scenario(&sc) {
             self.scenario_modified = false;
@@ -35,7 +39,12 @@ impl ApduStudio {
     pub(super) fn pick_and_open(&mut self) {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Open a script")
+            .add_filter(
+                "Scripts (*.apdu, *.js)",
+                &[scenario::EXTENSION, "js", "mjs"],
+            )
             .add_filter("ApduStudio scripts (*.apdu)", &[scenario::EXTENSION])
+            .add_filter("JavaScript scripts (*.js)", &["js", "mjs"])
             .add_filter("All files", &["*"]);
         if let Some(dir) = self.file.as_ref().and_then(|f| f.parent()) {
             dlg = dlg.set_directory(dir);
@@ -45,8 +54,19 @@ impl ApduStudio {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf) {
+        // Windows' own separators: its dialogs don't take a folder written with "/".
+        let path = if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().replace('/', "\\"))
+        } else {
+            path
+        };
+        if super::script::is_js(&path) {
+            self.open_js(path);
+            return;
+        }
         match scenario::load(&path) {
             Ok(sc) => {
+                self.js = None;
                 let too_many = sc.too_many;
                 self.scenario = sc;
                 self.file = Some(path.clone());

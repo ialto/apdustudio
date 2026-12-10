@@ -1,0 +1,665 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ialto
+
+//! Scripts run on the fake reader, their requests served at once.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use super::engine::{self, Options};
+use super::host::{self, End, Exchange, Failure, Field, Host, Meta, Note, ReaderInfo, Value};
+use super::session::Session;
+use crate::reader::fake::FakeSystem;
+use crate::reader::{CardLink, CardSystem, Proto, Share};
+use crate::runner::Settings;
+use crate::scenario::Target;
+
+const READER: &str = "Test Reader 0";
+const ATR: [u8; 4] = [0x3B, 0x02, 0x14, 0x50];
+const SETTINGS: Settings = Settings {
+    response_buffer: 65536,
+    no_time: true,
+    follow_up: false,
+};
+
+struct TestHost {
+    session: Session,
+    link: Box<dyn CardLink>,
+    params: HashMap<String, String>,
+    /// Answers to questions, by name; none: the question fails.
+    answers: HashMap<String, String>,
+    allow: bool,
+    asked: Vec<String>,
+    progress: Vec<(f64, f64, String)>,
+    log: String,
+}
+
+impl Host for TestHost {
+    fn params(&mut self, _: &Meta, fields: &[Field]) -> Result<Vec<Value>, String> {
+        fields
+            .iter()
+            .map(|f| {
+                let text = self
+                    .params
+                    .get(&f.name)
+                    .or(f.default.as_ref())
+                    .ok_or_else(|| format!("parameter {} has no value", f.name))?;
+                f.parse(text).map_err(|e| format!("{}: {e}", f.name))
+            })
+            .collect()
+    }
+
+    fn send(
+        &mut self,
+        target: Target,
+        apdu: &[u8],
+        expected: Option<&str>,
+        follow_up: Option<bool>,
+    ) -> Result<Exchange, String> {
+        let log = &mut self.log;
+        let (ex, _) = self.session.send(
+            target,
+            apdu,
+            expected,
+            follow_up,
+            Some(self.link.as_mut()),
+            &mut |l| log.push_str(l),
+        );
+        Ok(ex)
+    }
+
+    fn amend(&mut self, number: u32, expected: &str) -> Result<Option<String>, String> {
+        let log = &mut self.log;
+        self.session
+            .amend(number, expected, &mut |l| log.push_str(l))
+            .map(|(why, _)| why)
+    }
+
+    fn reader(&mut self) -> Result<ReaderInfo, String> {
+        Ok(ReaderInfo {
+            name: READER.into(),
+            atr: self.link.status().map_err(|e| format!("{e:?}"))?.atr,
+        })
+    }
+
+    fn step(&mut self, text: &str) {
+        self.session.step(text);
+    }
+
+    fn note(&mut self, note: Note, text: &str) {
+        let log = &mut self.log;
+        self.session.note(note, text, &mut |l| log.push_str(l));
+    }
+
+    fn check(&mut self, passed: bool, text: &str) {
+        let log = &mut self.log;
+        self.session.check(passed, text, &mut |l| log.push_str(l));
+    }
+
+    fn ask(&mut self, field: &Field) -> Result<Value, String> {
+        self.asked.push(field.label.clone());
+        let a = self
+            .answers
+            .get(&field.name)
+            .ok_or_else(|| format!("no answer to \"{}\"", field.name))?;
+        field.parse(a)
+    }
+
+    fn allow(&mut self, _: bool, _: &Path) -> bool {
+        self.allow
+    }
+
+    fn progress(&mut self, done: f64, total: f64, text: &str) {
+        self.progress.push((done, total, text.into()));
+    }
+
+    fn iteration_done(&mut self) -> bool {
+        let log = &mut self.log;
+        self.session.iteration_done(&mut |l| log.push_str(l)).0
+    }
+}
+
+/// A folder of its own for a test's scripts.
+fn folder(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("apdustudio-js-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("a test folder");
+    d
+}
+
+struct Ran {
+    end: End,
+    report: String,
+    host: TestHost,
+}
+
+fn run_with(
+    f: &FakeSystem,
+    script: &Path,
+    iterations: u32,
+    opts: Options,
+    setup: impl FnOnce(&mut TestHost),
+) -> Ran {
+    let link = f
+        .clone()
+        .connect(READER, Share::Shared, Proto::Any)
+        .expect("fake connect");
+    let (session, first) = Session::start("t.js", iterations, SETTINGS);
+    let mut host = TestHost {
+        session,
+        link,
+        params: HashMap::new(),
+        answers: HashMap::new(),
+        allow: false,
+        asked: Vec::new(),
+        progress: Vec::new(),
+        log: first,
+    };
+    setup(&mut host);
+    let handle = engine::start(script, opts);
+    let end = host::serve(&handle.requests, &mut host);
+    let log = &mut host.log;
+    let summary = host.session.finish(&end, &mut |l| log.push_str(l));
+    Ran {
+        end,
+        report: summary.report,
+        host,
+    }
+}
+
+fn run(f: &FakeSystem, dir: &Path, source: &str) -> Ran {
+    let p = dir.join("t.js");
+    std::fs::write(&p, source).expect("write the script");
+    run_with(f, &p, 1, Options::default(), |_| {})
+}
+
+fn card() -> FakeSystem {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(
+        &[0x00, 0x84, 0x00, 0x00, 0x08],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+    );
+    f.answer(&[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00], &[0x90, 0x00]);
+    f.answer(&[0x00, 0xB0, 0x00, 0x00, 0x02], &[0x6A, 0x82]);
+    f
+}
+
+fn failed_message(end: &End) -> (Failure, String) {
+    match end {
+        End::Failed {
+            failure, message, ..
+        } => (*failure, message.clone()),
+        other => panic!("not a failure: {other:?}"),
+    }
+}
+
+#[test]
+fn a_script_sends_commands_and_checks_answers() {
+    let dir = folder("send");
+    let f = card();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { reader, apdu, step, expect, hex, bytes } from "apdustudio";
+export const meta = { description: "Reads a challenge", api: 1 };
+export default function () {
+  const card = reader();
+  step("Get a challenge");
+  const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00");
+  expect(r.data).toEqual(bytes("0102030405060708"));
+  expect(r.sw).toBe(0x9000);
+  expect(r.ok).toBeTruthy();
+  console.log("challenge", r.data, { n: 1 });
+  card.send("00 A4 0000 02 3F00", { step: "Select the MF", expect: "90 00" });
+  expect(hex(card.atr)).toBe("3B 02 14 50");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(r.report.contains("[1] Get a challenge\n"), "{}", r.report);
+    assert!(r.report.contains("card    00 84 00 00 08"), "{}", r.report);
+    assert!(r.report.contains("[2] Select the MF\n"), "{}", r.report);
+    assert!(
+        r.report
+            .contains("log     challenge 01 02 03 04 05 06 07 08 { n: 1 }"),
+        "{}",
+        r.report
+    );
+    assert!(r.report.contains("check   ok: toBe 36864"), "{}", r.report);
+    assert!(
+        r.report.contains("Result: 2 commands, 2 passed, 0 failed"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("Checks: 4, 4 passed, 0 failed"),
+        "{}",
+        r.report
+    );
+    assert_eq!(r.host.log, r.report, "the log is the report");
+}
+
+#[test]
+fn a_failed_expectation_stops_the_run_and_fails_it() {
+    let dir = folder("expect");
+    let f = card();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { reader } from "apdustudio";
+export default function () {
+  const card = reader();
+  const r = card.send("00B0000002");
+  if (r.sw === 0x6A82) r.check("6A 82");
+  card.send("00B0000002").expect("90 00");
+  console.log("not reached");
+}
+"#,
+    );
+    let (failure, message) = failed_message(&r.end);
+    assert_eq!(failure, Failure::Check);
+    assert!(
+        message.starts_with("ExpectationError: [2] expected 90 00"),
+        "{message}"
+    );
+    assert!(!r.report.contains("not reached"), "{}", r.report);
+    // The first command, an error status word, passes once 6A82 is what it expects.
+    assert!(
+        r.report.contains("Result: 2 commands, 1 passed, 1 failed"),
+        "{}",
+        r.report
+    );
+    assert!(r.report.contains("expect  6A 82"), "{}", r.report);
+    assert!(
+        r.report.contains("Stopped: ExpectationError"),
+        "{}",
+        r.report
+    );
+    // expect.soft counts and goes on.
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { expect } from "apdustudio";
+export default function () {
+  expect.soft(1).toBe(2);
+  expect.soft([1, 2]).not.toEqual([1, 2]);
+  expect.soft(0x6f).toBe(0x6e);
+  expect.soft([1, 2, 3]).toHaveLength(12);
+  console.log("reached");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done);
+    assert!(r.report.contains("reached"), "{}", r.report);
+    assert!(
+        r.report.contains("Checks: 4, 0 passed, 4 failed"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report
+            .contains("check   failed: toBe 2, received 1 (t.js:4:"),
+        "{}",
+        r.report
+    );
+    // Whole numbers from 10 on show their hex too; a length doesn't.
+    assert!(
+        r.report
+            .contains("check   failed: toBe 110 (0x6E), received 111 (0x6F) (t.js:6:"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report
+            .contains("check   failed: toHaveLength 12, received 3 (t.js:7:"),
+        "{}",
+        r.report
+    );
+}
+
+#[test]
+fn errors_name_the_file_and_line() {
+    let dir = folder("errors");
+    let f = card();
+    std::fs::write(
+        dir.join("helper.js"),
+        "export function boom() {\n  return undefined.x;\n}\n",
+    )
+    .unwrap();
+    let r = run(
+        &f,
+        &dir,
+        "import { boom } from \"./helper.js\";\nexport default function () {\n  boom();\n}\n",
+    );
+    let End::Failed {
+        failure,
+        message,
+        stack,
+        at,
+    } = &r.end
+    else {
+        panic!("{:?}", r.end);
+    };
+    assert_eq!(*failure, Failure::Script);
+    assert!(message.starts_with("TypeError:"), "{message}");
+    assert!(stack.contains("helper.js:2:"), "{stack}");
+    assert!(stack.contains("t.js:3:"), "{stack}");
+    let at = at.as_ref().expect("a place");
+    assert!(at.file.ends_with("helper.js") && at.line == 2, "{at:?}");
+    assert!(
+        r.report
+            .contains("Stopped by an error of the script: TypeError"),
+        "{}",
+        r.report
+    );
+    // A syntax error, an unknown import, no default function.
+    let r = run(&f, &dir, "export default function () {\n  let x = ;\n}\n");
+    let (failure, message) = failed_message(&r.end);
+    assert_eq!(failure, Failure::Script);
+    assert!(message.starts_with("SyntaxError"), "{message}");
+    let r = run(
+        &f,
+        &dir,
+        "import { x } from \"calypso\";\nexport default function () {}\n",
+    );
+    let (_, message) = failed_message(&r.end);
+    assert!(
+        message.contains("calypso") && message.contains("--lib"),
+        "{message}"
+    );
+    let r = run(
+        &f,
+        &dir,
+        "import * as n from \"apdustudio:native\";\nexport default function () {}\n",
+    );
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("ApduStudio's own"), "{message}");
+    let r = run(&f, &dir, "export const meta = { api: 99 };\n");
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("API 99"), "{message}");
+    let r = run(&f, &dir, "export const x = 1;\n");
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("no default function"), "{message}");
+    // The card can't be used while the script loads.
+    let r = run(
+        &f,
+        &dir,
+        "import { reader } from \"apdustudio\";\nreader().send(\"00A4000000\");\nexport default function () {}\n",
+    );
+    let (_, message) = failed_message(&r.end);
+    assert!(
+        message.contains("move it into the default function"),
+        "{message}"
+    );
+    // A wrong option is named.
+    let r = run(
+        &f,
+        &dir,
+        "import { reader } from \"apdustudio\";\nexport default function () { reader().send(\"00A4000000\", { expected: \"9000\" }); }\n",
+    );
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("unknown option \"expected\""), "{message}");
+}
+
+#[test]
+fn parameters_and_questions_reach_the_script() {
+    let dir = folder("params");
+    let f = card();
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        r#"
+import { hex } from "apdustudio";
+import { prompt, confirm, choose, progress } from "apdustudio/ui";
+export const params = {
+  aid: { label: "Application", type: "hex", minBytes: 5, maxBytes: 16, default: "A0 00 00 00 04" },
+  count: { label: "Count", default: 2 },
+  verbose: { default: false },
+};
+export default function ({ aid, count, verbose }) {
+  console.log(hex(aid), count + 1, verbose);
+  const pin = prompt("PIN", { name: "pin", type: "hex", bytes: 4 });
+  const go = confirm("Go on?", { name: "go" });
+  const app = choose("Application", ["Visa", "Mastercard"], { name: "app" });
+  progress(1, 3, "first");
+  console.log(hex(pin), go, app);
+}
+"#,
+    )
+    .unwrap();
+    let r = run_with(&f, &p, 1, Options::default(), |h| {
+        h.params.insert("count".into(), "41".into());
+        h.answers.insert("pin".into(), "31323334".into());
+        h.answers.insert("go".into(), "yes".into());
+        h.answers.insert("app".into(), "2".into());
+    });
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(
+        r.report.contains("log     A0 00 00 00 04 42 false"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("log     31 32 33 34 true Mastercard"),
+        "{}",
+        r.report
+    );
+    assert_eq!(r.host.asked, ["PIN", "Go on?", "Application"]);
+    assert_eq!(r.host.progress, [(1.0, 3.0, "first".to_string())]);
+    // A question nobody answers stops the run; a wrong parameter doesn't start it.
+    let r = run_with(&f, &p, 1, Options::default(), |_| {});
+    let (failure, message) = failed_message(&r.end);
+    assert_eq!(failure, Failure::Script);
+    assert!(message.contains("no answer to \"pin\""), "{message}");
+    let r = run_with(&f, &p, 1, Options::default(), |h| {
+        h.params.insert("aid".into(), "A0".into());
+    });
+    assert!(
+        matches!(&r.end, End::NotStarted(m) if m.contains("aid: from 5 to 16 bytes")),
+        "{:?}",
+        r.end
+    );
+}
+
+#[test]
+fn files_are_read_and_written_where_allowed() {
+    let dir = folder("files");
+    let f = card();
+    std::fs::write(dir.join("keys.json"), "{\"k\": \"00112233\"}").unwrap();
+    let outside = folder("files-outside");
+    std::fs::write(outside.join("secret.txt"), "s").unwrap();
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        format!(
+            r#"
+import {{ bytes }} from "apdustudio";
+import {{ readJson, writeJson, writeText, appendText, readText, output, exists, list, readFile }} from "apdustudio/fs";
+export default function () {{
+  const keys = readJson("keys.json");
+  writeJson(output("r.json"), {{ key: bytes(keys.k), n: 1n }});
+  appendText(output("r.json"), "end");
+  console.log(readText(output("r.json")).includes("00 11 22 33"), exists("nothing.txt"), list().map((e) => e.name).join(","));
+  let refused = "";
+  try {{ writeText("t.js", "x"); }} catch (e) {{ refused = e.message; }}
+  console.log(refused.includes("isn't allowed"));
+  readFile({outside:?});
+}}
+"#,
+            outside = outside.join("secret.txt").display().to_string()
+        ),
+    )
+    .unwrap();
+    let r = run_with(&f, &p, 1, Options::default(), |_| {});
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("--allow-read"), "{message}");
+    assert!(
+        r.report.contains("log     true false keys.json,out,t.js"),
+        "{}",
+        r.report
+    );
+    assert!(r.report.contains("log     true\n"), "{}", r.report);
+    assert!(
+        r.report.contains("file    read keys.json (17 bytes)"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("file    wrote out/r.json"),
+        "{}",
+        r.report
+    );
+    let written = std::fs::read_to_string(dir.join("out").join("r.json")).unwrap();
+    assert!(
+        written.contains("\"key\": \"00 11 22 33\"") && written.ends_with("end"),
+        "{written}"
+    );
+    // Allowed on the command line, or by the user.
+    let opts = Options {
+        allow_read: vec![outside.clone()],
+        ..Options::default()
+    };
+    assert_eq!(run_with(&f, &p, 1, opts, |_| {}).end, End::Done);
+    assert_eq!(
+        run_with(&f, &p, 1, Options::default(), |h| h.allow = true).end,
+        End::Done
+    );
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn cryptography_matches_its_standards() {
+    let dir = folder("crypto");
+    let f = card();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { bytes, hex, expect } from "apdustudio";
+import { aes, tdes, des, cmac, mac, pad, unpad, sha1, sha256, hmac, random } from "apdustudio/crypto";
+export default function () {
+  const k = bytes("000102030405060708090a0b0c0d0e0f");
+  expect(aes.ecb.encrypt(k, "00112233445566778899aabbccddeeff")).toEqual(bytes("69c4e0d86a7b0430d8cdb78070b4c55a"));
+  const c = aes.cbc.encrypt(k, bytes("0f0e0d0c0b0a09080706050403020100"), "00112233445566778899aabbccddeeff");
+  expect(aes.cbc.decrypt(k, bytes("0f0e0d0c0b0a09080706050403020100"), c)).toEqual(bytes("00112233445566778899aabbccddeeff"));
+  expect(des.ecb.encrypt("133457799BBCDFF1", "0123456789ABCDEF")).toEqual(bytes("85E813540F0AB405"));
+  expect(tdes.ecb.encrypt("133457799BBCDFF1133457799BBCDFF1", "0123456789ABCDEF")).toEqual(bytes("85E813540F0AB405"));
+  expect(cmac.aes("2b7e151628aed2a6abf7158809cf4f3c", "")).toEqual(bytes("bb1d6929e95937287fa37d129b756746"));
+  expect(hex(pad.iso9797m2("0102", 8), "")).toBe("0102800000000000");
+  expect(hex(pad.iso9797m2("01020304050607", 8), "")).toBe("0102030405060780");
+  expect(unpad.iso9797m2("0102800000000000")).toEqual(bytes("0102"));
+  expect(hex(pad.pkcs7("01", 4), "")).toBe("01030303");
+  expect(mac.alg3("7962D9ECE03D1ACD4C76089DCE131543", "72C29C2371CC9BDB65B779B8E8D37B29ECC154AA56A8799FAE2F498F76ED92F2" + "8000000000000000")).toEqual(bytes("5F1448EEA8AD90A7"));
+  expect(hex(sha1("616263"), "")).toBe("A9993E364706816ABA3E25717850C26C9CD0D89D");
+  expect(sha256(bytes("616263")).length).toBe(32);
+  expect(hmac("sha256", "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "4869205468657265")).toEqual(bytes("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
+  expect(random(8)).toHaveLength(8);
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(!r.report.contains("failed:"), "{}", r.report);
+}
+
+#[test]
+fn bytes_and_tlv_are_built_and_read() {
+    let dir = folder("bytes");
+    let f = card();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { bytes, hex, concat, xor, equal, toNumber, fromNumber, toBigInt, toBase64, fromBase64, tlv, apdu, expect } from "apdustudio";
+export default function () {
+  const aid = bytes("A0 00 00 00 04 10 10");
+  expect(hex(bytes("00 A4 04 00", aid.length, aid))).toBe("00 A4 04 00 07 A0 00 00 00 04 10 10");
+  expect(hex(apdu(0x00, 0xA4, 0x04, 0x00, aid, 0))).toBe("00 A4 04 00 07 A0 00 00 00 04 10 10 00");
+  expect(hex(apdu(0x00, 0xB0, 0x00, 0x00, null, 256))).toBe("00 B0 00 00 00");
+  expect(hex(apdu(0x00, 0xB0, 0x00, 0x00, null, 512))).toBe("00 B0 00 00 00 02 00");
+  expect(apdu(0x00, 0xD6, 0x00, 0x00, new Uint8Array(300)).length).toBe(4 + 3 + 300);
+  expect(hex(xor("0F0F", "FF00"), "")).toBe("F00F");
+  expect(equal(concat("01", [2], bytes(3)), "010203")).toBe(true);
+  expect(toNumber("0102")).toBe(258);
+  expect(toNumber("0201", true)).toBe(258);
+  expect(hex(fromNumber(258, 4), "")).toBe("00000102");
+  expect(toBigInt("FFFFFFFFFFFFFFFF")).toBe(18446744073709551615n);
+  expect(toBase64("616263")).toBe("YWJj");
+  expect(fromBase64("YWJjZA==")).toEqual(bytes("61626364"));
+  const fci = bytes("6F 0F 84 07 A0000000041010 A5 04 50 02 4D 43");
+  const t = tlv.parse(fci);
+  expect(t[0].tag).toBe(0x6F);
+  expect(tlv.find(fci, 0x84).value).toEqual(aid);
+  expect(tlv.find(fci, "50").value).toEqual(bytes("4D43"));
+  expect(hex(tlv.build(0x6F, tlv.build(0x84, aid)), "")).toBe("6F098407A0000000041010");
+  expect(hex(tlv.build(0x9F38, "01"), "")).toBe("9F380101");
+  expect(tlv.build(0x53, new Uint8Array(200)).subarray(0, 3)).toEqual(bytes("53 81 C8"));
+  expect(() => bytes("0G")).toBeDefined();
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(!r.report.contains("failed:"), "{}", r.report);
+}
+
+#[test]
+fn iterations_call_the_function_again_and_stop_ends_a_loop() {
+    let dir = folder("loop");
+    let f = card();
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        "import { reader } from \"apdustudio\";\nlet n = 0;\nexport default function () { n++; console.log(\"call\", n); reader().send(\"0084000008\", { expect: \"*\" }); }\n",
+    )
+    .unwrap();
+    let r = run_with(&f, &p, 3, Options::default(), |_| {});
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(r.report.contains("call 3"), "{}", r.report);
+    assert!(r.report.contains("Iteration 3 of 3"), "{}", r.report);
+    assert!(
+        r.report.contains("Result: 3 commands, 3 passed, 0 failed"),
+        "{}",
+        r.report
+    );
+    // An endless loop ends at the time limit.
+    std::fs::write(&p, "export default function () { for (;;) {} }\n").unwrap();
+    let opts = Options {
+        timeout: Some(std::time::Duration::from_millis(200)),
+        ..Options::default()
+    };
+    let r = run_with(&f, &p, 1, opts, |_| {});
+    let (failure, message) = failed_message(&r.end);
+    assert_eq!(failure, Failure::Script);
+    assert!(message.contains("time limit"), "{message}");
+    // And Stop ends it.
+    let handle = engine::start(&p, Options::default());
+    let first = handle.requests.recv().expect("a request");
+    assert!(matches!(first, host::Request::Params { .. }));
+    if let host::Request::Params { reply, .. } = first {
+        reply.send(Ok(Vec::new())).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    handle.stop();
+    let end = loop {
+        match handle.requests.recv().expect("the end") {
+            host::Request::Finished(end) => break end,
+            _ => continue,
+        }
+    };
+    assert_eq!(end, End::Stopped);
+    // Memory has a limit.
+    std::fs::write(
+        &p,
+        "export default function () { const a = []; for (;;) a.push(new Array(1e6).fill(1)); }\n",
+    )
+    .unwrap();
+    let opts = Options {
+        memory: 32 << 20,
+        ..Options::default()
+    };
+    let r = run_with(&f, &p, 1, opts, |_| {});
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("memory"), "{message}");
+}

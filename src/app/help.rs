@@ -306,7 +306,7 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Scripts",
         blocks: &[
             List(&[
-                "Open... (Ctrl+O) reads an .apdu script; Save (Ctrl+S) writes it. A script given on the command line opens at start.",
+                "Open... (Ctrl+O) reads an .apdu or .js script; Save (Ctrl+S) writes an .apdu script. A script given on the command line opens at start.",
                 "Each row shows the command (\"reader\" before it when it goes to the reader), its step, the expected answer and the last result.",
                 "Run (F5) sends every command, the number of times in Iterations. Stop or Esc ends the run after the command on its way.",
                 "Step (F6) sends the selected command, to the card or the reader, and selects the next.",
@@ -362,6 +362,32 @@ pub(super) const TOPICS: &[Topic] = &[
                the opening and names its line."),
             H("Example"),
             Code("apdustudio-script 1\n# Read the card's master file.\natr: 3B 88 80 01 00 00 00 00 77 81 80 00 7F\n\nstep: Select the master file\ncard: 00 A4 00 00 02 3F 00\nexpect: 90 00\n\nstep: Select the application\ncard: 00 A4 04 00 07\n      A0 00 00 00 04 10 10\nexpect: 6F *\n\nstep: Verify PIN (template)\ncard: 00 20 00 80 04 <PIN, 4 bytes>\nexpect: 90 00"),
+        ],
+    },
+    Topic {
+        title: "JavaScript scripts (.js)",
+        blocks: &[
+            P("A JavaScript script computes its commands: cryptograms, secure messaging, loops, \
+               decisions on the card's answers. Open (Ctrl+O) takes .js files: the Script panel \
+               shows the script's description and parameters. Edit it in your editor (Open \
+               in); ApduStudio reads it again when it is saved. The editor is the program \
+               chosen under Editor in the Script panel, else Visual Studio Code when it is \
+               installed, else Notepad."),
+            Code("// @ts-check\nimport { reader, apdu, step, expect } from \"apdustudio\";\n\nexport const meta = { description: \"Reads a challenge\", api: 1 };\nexport const params = { length: { type: \"number\", min: 1, max: 8, default: 8 } };\n\nexport default function ({ length }) {\n  const card = reader();\n  step(\"Get a challenge\");\n  const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, length)).expect(\"90 00\");\n  expect(r.data).toHaveLength(length);\n  console.log(\"challenge\", r.data);\n}"),
+            List(&[
+                "Run (F5) asks the parameters, then calls the default function once per iteration. Stop (Esc) ends it at once; a command on its way ends first.",
+                "Each command is judged, counted and reported as a .apdu script's. expect() and .expect() stop the run on a failure; expect.soft() and .check() count it and go on.",
+                ".expect(\"90 00\") with 2 bytes checks the status word; a longer pattern, the whole answer.",
+                "console.log and its kin, the steps, the checks and the files read or written appear in the exchanges and the report.",
+                "prompt, confirm and choose open a dialog during the run.",
+                "A script reads in its folder, the library folders and its output folder (out/ beside it), and writes in its output folder; elsewhere, it asks.",
+                "Libraries (import \"calypso/intercode.js\") come from the library folders, set in the Script panel.",
+                "An error names its file, line and column; Open in goes there with Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the JetBrains IDEs.",
+            ]),
+            P("Modules: apdustudio (bytes, TLV, the card, checks), apdustudio/crypto (random, DES, \
+               TDES, AES, CMAC, retail MAC, SHA, HMAC), apdustudio/ui (questions, progress), \
+               apdustudio/fs (files). The reference is docs/js-api.md in ApduStudio's \
+               repository; apdustudio-cli init writes apdustudio.d.ts for your editor."),
         ],
     },
     Topic {
@@ -448,8 +474,9 @@ pub(super) const TOPICS: &[Topic] = &[
     Topic {
         title: "Settings",
         blocks: &[
-            P("The theme chosen in the top right (System, Light or Dark) and the Follow 61xx / \
-               6Cxx box are kept for the next runs, in ApduStudio.toml:"),
+            P("The theme chosen in the top right (System, Light or Dark), the Follow 61xx / \
+               6Cxx box, the JavaScript library folders and the editor scripts open in are kept \
+               for the next runs, in ApduStudio.toml:"),
             Rows(&[
                 ("Windows", "%APPDATA%\\ApduStudio\\ApduStudio.toml"),
                 ("Linux", "$XDG_CONFIG_HOME/apdu-studio/ApduStudio.toml, else ~/.config/apdu-studio/"),
@@ -480,7 +507,7 @@ pub(super) const TOPICS: &[Topic] = &[
             P("apdustudio-cli, beside ApduStudio, runs scripts without a window, from a terminal \
                or another program, on a test bench. It uses the same runner: a script passes or \
                fails in both alike, and the log has the same layout."),
-            Code("apdustudio-cli run tests.apdu --reader \"Contactless\" --iterations 3 --log run.log\napdustudio-cli readers"),
+            Code("apdustudio-cli run tests.apdu --reader \"Contactless\" --iterations 3 --log run.log\napdustudio-cli run read.js --param aid=A0000000041010 --lib ~/cards --json\napdustudio-cli readers\napdustudio-cli init"),
             Rows(&[
                 ("--reader R", "The reader: its name, part of it, or its number in the readers list (default: the first)."),
                 ("--iterations N", "Run the script N times."),
@@ -489,12 +516,22 @@ pub(super) const TOPICS: &[Topic] = &[
                 ("--no-atr-check", "Run even if the card's ATR isn't the script's."),
                 ("--log FILE", "Write the log to FILE."),
                 ("--disconnect D", "leave (default), reset or unpower the card at the end."),
+                ("--json", "JSON lines instead of the report: exchanges, messages, checks, files, summary."),
+                ("--timeout SECONDS", "Stop the run after that time."),
+                ("--param NAME=VALUE", "A JavaScript script's parameter, or the answer to its question."),
+                ("--lib DIR", "A folder of JavaScript libraries."),
+                ("--out DIR", "A JavaScript script's output folder (default: out/ beside it)."),
+                ("--allow-read, --allow-write", "Let a JavaScript script read or write a path beyond its folders."),
+                ("--no-input", "Never ask: what isn't given stops the run."),
                 ("--demo", "The simulated reader and card."),
             ]),
-            P("It prints the report as it goes and ends with an exit code: 0 no command failed \
-               (warnings don't fail a run), 1 a command failed, 2 the run couldn't start (no \
-               service, reader or card, an unreadable script, another ATR), 64 a mistake in the \
-               command line."),
+            P("It prints the report as it goes and ends with an exit code: 0 no command or check \
+               failed (warnings don't fail a run), 1 a command or a check failed, 2 the run \
+               couldn't start (no service, reader or card, an unreadable script, another ATR, a \
+               parameter with no value), 3 a JavaScript script stopped on an error of its own \
+               (an exception, a question with no answer, the time limit), 64 a mistake in the \
+               command line. apdustudio-cli init writes apdustudio.d.ts and jsconfig.json, so an \
+               editor completes and checks scripts."),
         ],
     },
     Topic {

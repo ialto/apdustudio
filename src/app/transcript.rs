@@ -141,6 +141,7 @@ impl Transcript {
         });
     }
 
+    /// Adds an exchange; returns its id.
     pub(super) fn exchange(
         &mut self,
         channel: Channel,
@@ -148,14 +149,34 @@ impl Transcript {
         reply: Result<Vec<u8>, String>,
         took: Option<Duration>,
         verdict: Verdict,
-    ) {
+    ) -> u64 {
         self.push(Body::Exchange {
             channel,
             sent,
             reply,
             took,
             verdict,
-        });
+        })
+    }
+
+    /// The id of the last exchange.
+    pub(super) fn last_exchange_id(&self) -> Option<u64> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| matches!(e.body, Body::Exchange { .. }))
+            .map(|e| e.id)
+    }
+
+    /// Sets the verdict of exchange `id` (a script checked its answer after it arrived).
+    pub(super) fn set_verdict(&mut self, id: u64, v: Verdict) {
+        if let Some(Entry {
+            body: Body::Exchange { verdict, .. },
+            ..
+        }) = self.entries.iter_mut().find(|e| e.id == id)
+        {
+            *verdict = v;
+        }
     }
 
     /// Sets the verdict of the last exchange (its answer was checked after it arrived).

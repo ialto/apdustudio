@@ -16,9 +16,15 @@ fn main() -> ExitCode {
     } else {
         apdu_studio::reader::PcscSystem::opener()
     };
+    // Questions are asked only in a terminal; elsewhere --param answers them.
+    let stdin = std::io::stdin();
+    let terminal = std::io::IsTerminal::is_terminal(&stdin);
+    let mut lock = stdin.lock();
+    let input: Option<&mut dyn std::io::BufRead> = if terminal { Some(&mut lock) } else { None };
     let code = apdu_studio::cli::main(
         &args,
         opener,
+        input,
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     );

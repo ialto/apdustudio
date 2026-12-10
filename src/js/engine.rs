@@ -1,0 +1,686 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ialto
+
+//! The engine: a QuickJS runtime on a thread of its own for each run. It loads the script and
+//! its modules (ApduStudio's, the script's own files, the libraries'), reads its `meta` and
+//! `params`, then calls its default function once per iteration. Everything it needs from
+//! the program goes through `Request`s.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::module::Declared;
+use rquickjs::{Context, Ctx, Function, JsLifetime, Module, Object, Runtime, Value};
+
+use super::fs::{module_name, normalize, Places};
+use super::host::{End, Failure, Field, Location, Meta, Request};
+use super::native;
+
+/// The version of the API scripts are written for (`meta.api`).
+pub const API: u32 = 1;
+/// A run's engine memory, by default.
+pub const MEMORY: usize = 256 << 20;
+/// The script thread's stack, and the part QuickJS may use.
+const THREAD_STACK: usize = 16 << 20;
+const JS_STACK: usize = 8 << 20;
+
+/// ApduStudio's modules: their names and sources.
+const BUILT_IN: [(&str, &str); 5] = [
+    ("apdustudio", include_str!("lib/apdustudio.js")),
+    ("apdustudio/crypto", include_str!("lib/crypto.js")),
+    ("apdustudio/ui", include_str!("lib/ui.js")),
+    ("apdustudio/fs", include_str!("lib/fs.js")),
+    (CONSOLE, include_str!("lib/console.js")),
+];
+/// The bindings to Rust, for ApduStudio's modules only.
+pub(super) const NATIVE: &str = "apdustudio:native";
+/// Sets the `console` global.
+const CONSOLE: &str = "apdustudio:console";
+
+/// How a run is set.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Library folders, searched in order for imports such as "calypso/intercode.js".
+    pub libs: Vec<PathBuf>,
+    /// The output folder (`--out`); by default `out/` beside the script.
+    pub out: Option<PathBuf>,
+    pub allow_read: Vec<PathBuf>,
+    pub allow_write: Vec<PathBuf>,
+    /// The engine's memory, in bytes.
+    pub memory: usize,
+    /// Stops the run after this time (`--timeout`).
+    pub timeout: Option<Duration>,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            libs: Vec::new(),
+            out: None,
+            allow_read: Vec::new(),
+            allow_write: Vec::new(),
+            memory: MEMORY,
+            timeout: None,
+        }
+    }
+}
+
+/// A script running on its own thread.
+pub struct Handle {
+    /// What it asks; its last request is `Request::Finished`.
+    pub requests: Receiver<Request>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    /// Stops the script at once, even in a loop: its pending and later calls fail, and it
+    /// ends with `End::Stopped`.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.stop();
+        // Its requests are no longer read: each fails, and the thread ends soon.
+        if let Some(t) = self.thread.take() {
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+/// Starts the script `path` on a thread of its own.
+pub fn start(path: &Path, opts: Options) -> Handle {
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let path = path.to_path_buf();
+    let sender = tx.clone();
+    let thread = std::thread::Builder::new()
+        .name("script".into())
+        .stack_size(THREAD_STACK)
+        .spawn(move || {
+            let end = run(&path, &opts, sender.clone(), flag);
+            let _ = sender.send(Request::Finished(end));
+        });
+    let thread = match thread {
+        Ok(t) => Some(t),
+        Err(e) => {
+            let _ = tx.send(Request::Finished(End::NotStarted(format!(
+                "the script's thread can't start: {e}"
+            ))));
+            None
+        }
+    };
+    Handle {
+        requests: rx,
+        stop,
+        thread,
+    }
+}
+
+/// Loads the script `path` to read its `meta` and `params`, without running its function:
+/// for the window, before the run. Err says why it can't run (a mistake, an import missing).
+pub fn describe(path: &Path, opts: Options) -> Result<(Meta, Vec<Field>), String> {
+    let handle = start(path, opts);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match handle.requests.recv_timeout(left) {
+            // Its reply dropped: the script stops there.
+            Ok(Request::Params { meta, fields, .. }) => return Ok((meta, fields)),
+            Ok(Request::Allow { reply, .. }) => drop(reply.send(false)),
+            Ok(Request::Finished(end)) => {
+                return Err(match end {
+                    End::NotStarted(why) => why,
+                    End::Failed { message, stack, .. } if stack.is_empty() => message,
+                    End::Failed { message, stack, .. } => format!(
+                        "{message}
+{stack}"
+                    ),
+                    End::Done | End::Stopped => "the script ended while it loaded".into(),
+                })
+            }
+            Ok(_) => {}
+            Err(_) => {
+                handle.stop();
+                return Err("the script took more than 5 s to load".into());
+            }
+        }
+    }
+}
+
+/// What the bindings share, in the context's user data.
+pub(super) struct State {
+    tx: Sender<Request>,
+    stop: Arc<AtomicBool>,
+    deadline: Option<Instant>,
+    pub places: RefCell<Places>,
+    /// The default function is running: the card and questions may be used.
+    pub running: Cell<bool>,
+}
+
+// SAFETY: State holds no JavaScript value, so it lives as long as anything.
+unsafe impl<'js> JsLifetime<'js> for State {
+    type Changed<'to> = State;
+}
+
+/// Why a call fails after Stop.
+const STOPPED: &str = "the run was stopped";
+
+impl State {
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+
+    /// Sends a request and waits for its answer.
+    pub fn call<T>(&self, make: impl FnOnce(Sender<T>) -> Request) -> Result<T, String> {
+        if self.stopped() {
+            return Err(STOPPED.into());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(make(tx)).map_err(|_| STOPPED.to_string())?;
+        rx.recv().map_err(|_| STOPPED.to_string())
+    }
+
+    /// Sends a request that has no answer.
+    pub fn tell(&self, r: Request) {
+        if !self.stopped() {
+            let _ = self.tx.send(r);
+        }
+    }
+
+    /// Err while the script loads: `what` (the card, a question) needs the default function.
+    pub fn need_run(&self, what: &str) -> Result<(), String> {
+        if self.running.get() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what} can't be used while the script loads: move it into the default function"
+            ))
+        }
+    }
+
+    /// Waits `ms` milliseconds, or less if the run is stopped.
+    pub fn sleep(&self, ms: f64) {
+        let end = Instant::now() + Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        while !self.stopped() {
+            let now = Instant::now();
+            if now >= end {
+                break;
+            }
+            std::thread::sleep((end - now).min(Duration::from_millis(20)));
+        }
+    }
+}
+
+/// Finds the scripts' modules.
+struct Modules {
+    libs: Vec<PathBuf>,
+}
+
+fn is_built_in(name: &str) -> bool {
+    name.starts_with("apdustudio")
+}
+
+/// A module's file: `p` itself, else with `.js`, else its folder's `index.js`.
+fn find_file(p: &Path) -> Option<PathBuf> {
+    if p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    if p.extension().is_none() {
+        let js = p.with_extension("js");
+        if js.is_file() {
+            return Some(js);
+        }
+    }
+    let index = p.join("index.js");
+    index.is_file().then_some(index)
+}
+
+/// The name of the module `name` imported from `base`; Err says why there is none.
+fn resolve(base: &str, name: &str, libs: &[PathBuf]) -> Result<String, String> {
+    if BUILT_IN.iter().any(|(n, _)| *n == name) && name != CONSOLE {
+        return Ok(name.to_string());
+    }
+    if name == NATIVE || name == CONSOLE {
+        return if is_built_in(base) {
+            Ok(name.to_string())
+        } else {
+            Err("it is ApduStudio's own: import from \"apdustudio\" and its modules".into())
+        };
+    }
+    if name == "apdustudio/decode" {
+        return Err("apdustudio/decode comes with ApduStudio 1.3.0".into());
+    }
+    if is_built_in(name) {
+        return Err(
+            "ApduStudio's modules are apdustudio, apdustudio/crypto, apdustudio/ui and apdustudio/fs"
+                .into(),
+        );
+    }
+    let p = Path::new(name);
+    if name.starts_with("./") || name.starts_with("../") || p.is_absolute() {
+        if is_built_in(base) {
+            return Err("ApduStudio's modules import no file".into());
+        }
+        let dir = Path::new(base).parent().unwrap_or(Path::new(""));
+        let wanted = normalize(&dir.join(name));
+        return find_file(&wanted)
+            .map(|f| module_name(&f))
+            .ok_or_else(|| format!("{} doesn't exist", wanted.display()));
+    }
+    for lib in libs {
+        if let Some(f) = find_file(&lib.join(name)) {
+            return Ok(module_name(&f));
+        }
+    }
+    if libs.is_empty() {
+        Err("it isn't a file (\"./name.js\") and no library folder is set: add one with --lib DIR, or in the settings".into())
+    } else {
+        let list: Vec<String> = libs.iter().map(|l| l.display().to_string()).collect();
+        Err(format!(
+            "it isn't in the library folders ({})",
+            list.join(", ")
+        ))
+    }
+}
+
+impl Resolver for Modules {
+    fn resolve<'js>(
+        &mut self,
+        _: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        resolve(base, name, &self.libs)
+            .map_err(|m| rquickjs::Error::new_resolving_message(base, name, m))
+    }
+}
+
+impl Loader for Modules {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        _: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js, Declared>> {
+        if name == NATIVE {
+            return Module::declare_def::<native::Native, _>(ctx.clone(), name);
+        }
+        if let Some((_, src)) = BUILT_IN.iter().find(|(n, _)| *n == name) {
+            return Module::declare(ctx.clone(), name, *src);
+        }
+        let src = std::fs::read_to_string(name)
+            .map_err(|e| rquickjs::Error::new_loading_message(name, e.to_string()))?;
+        Module::declare(ctx.clone(), name, src)
+    }
+}
+
+/// Runs the script on this thread: loads it, asks its parameters, calls its function.
+fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) -> End {
+    let rt = match Runtime::new() {
+        Ok(r) => r,
+        Err(e) => return End::NotStarted(format!("the JavaScript engine can't start: {e}")),
+    };
+    rt.set_memory_limit(opts.memory);
+    rt.set_max_stack_size(JS_STACK);
+    let deadline = opts.timeout.map(|t| Instant::now() + t);
+    {
+        let stop = stop.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d)
+        })));
+    }
+    let mut places = Places::new(path, &opts.libs, opts.out.as_deref());
+    for p in &opts.allow_read {
+        places.grant(false, p);
+    }
+    for p in &opts.allow_write {
+        places.grant(true, p);
+    }
+    let libs = places.libs.clone();
+    rt.set_loader(Modules { libs: libs.clone() }, Modules { libs });
+    let ctx = match Context::full(&rt) {
+        Ok(c) => c,
+        Err(e) => return End::NotStarted(format!("the JavaScript engine can't start: {e}")),
+    };
+    let timeout = opts.timeout;
+    ctx.with(|ctx| {
+        let state = State {
+            tx,
+            stop: stop.clone(),
+            deadline,
+            places: RefCell::new(places),
+            running: Cell::new(false),
+        };
+        if ctx.store_userdata(state).is_err() {
+            return End::NotStarted("the JavaScript engine can't start".into());
+        }
+        let end = match load_and_call(&ctx, path) {
+            Ok(end) => end,
+            Err(e) => failure(&ctx, e),
+        };
+        // An error after Stop, or after the time limit, is theirs.
+        match end {
+            End::Failed { .. } | End::Done if stop.load(Ordering::Relaxed) => End::Stopped,
+            End::Failed { .. } if deadline.is_some_and(|d| Instant::now() >= d) => End::Failed {
+                failure: Failure::Script,
+                message: format!(
+                    "the run passed its time limit ({} s, --timeout)",
+                    timeout.map(|t| t.as_secs_f64()).unwrap_or_default()
+                ),
+                stack: String::new(),
+                at: None,
+            },
+            end => end,
+        }
+    })
+}
+
+fn load_and_call<'js>(ctx: &Ctx<'js>, path: &Path) -> rquickjs::Result<End> {
+    // The console global first, for the script's top level too.
+    let (_, p) = Module::declare(
+        ctx.clone(),
+        "apdustudio:setup",
+        "import \"apdustudio:console\";",
+    )?
+    .eval()?;
+    p.finish::<()>()?;
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            return Ok(End::NotStarted(format!(
+                "can't read {}: {e}",
+                path.display()
+            )))
+        }
+    };
+    let name = module_name(path);
+    let (module, promise) = Module::declare(ctx.clone(), name, source)?.eval()?;
+    promise.finish::<()>()?;
+    let ns = module.namespace()?;
+    let meta = match read_meta(&ns) {
+        Ok(m) => m,
+        Err(e) => return Ok(script_error(e)),
+    };
+    if meta.api > API {
+        return Ok(script_error(format!(
+            "the script is written for API {} (meta.api), and ApduStudio {} has API {API}: update ApduStudio",
+            meta.api,
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
+    let fields = match read_params(&ns) {
+        Ok(f) => f,
+        Err(e) => return Ok(script_error(e)),
+    };
+    let Some(main) = ns.get::<_, Value>("default")?.into_function() else {
+        return Ok(script_error(
+            "the script has no default function: add export default function (params) { ... }"
+                .into(),
+        ));
+    };
+    let values = with_state(ctx, |s| {
+        s.call(|reply| Request::Params {
+            meta: meta.clone(),
+            fields: fields.clone(),
+            reply,
+        })
+    });
+    let values = match values {
+        Ok(Ok(v)) => v,
+        Ok(Err(why)) => return Ok(End::NotStarted(why)),
+        Err(_) => return Ok(End::Stopped),
+    };
+    let args = Object::new(ctx.clone())?;
+    for (f, v) in fields.iter().zip(values) {
+        args.set(f.name.as_str(), native::value_to_js(ctx, &v)?)?;
+    }
+    with_state(ctx, |s| s.running.set(true));
+    loop {
+        call_main(&main, &args)?;
+        let more = with_state(ctx, |s| s.call(|reply| Request::IterationDone { reply }));
+        match more {
+            Ok(true) => continue,
+            Ok(false) => return Ok(End::Done),
+            Err(_) => return Ok(End::Stopped),
+        }
+    }
+}
+
+/// Calls the default function; an `async` one is run to its end.
+fn call_main<'js>(main: &Function<'js>, args: &Object<'js>) -> rquickjs::Result<()> {
+    let v: Value = main.call((args.clone(),))?;
+    if let Some(p) = v.as_promise() {
+        p.finish::<Value>()?;
+    }
+    Ok(())
+}
+
+pub(super) fn with_state<'js, R>(ctx: &Ctx<'js>, f: impl FnOnce(&State) -> R) -> R {
+    let s = ctx
+        .userdata::<State>()
+        .expect("the run's state is set first");
+    f(&s)
+}
+
+fn script_error(message: String) -> End {
+    End::Failed {
+        failure: Failure::Script,
+        message,
+        stack: String::new(),
+        at: None,
+    }
+}
+
+fn read_meta(ns: &Object) -> Result<Meta, String> {
+    let v: Value = ns.get("meta").map_err(|e| e.to_string())?;
+    if v.is_undefined() {
+        return Ok(Meta::default());
+    }
+    let Some(o) = v.as_object() else {
+        return Err("meta is an object: export const meta = { description: \"...\" }".into());
+    };
+    let description: Option<String> = o
+        .get("description")
+        .map_err(|_| "meta.description is text".to_string())?;
+    let api: Option<f64> = o
+        .get("api")
+        .map_err(|_| "meta.api is a number".to_string())?;
+    Ok(Meta {
+        description: description.unwrap_or_default(),
+        api: api.unwrap_or(0.0) as u32,
+    })
+}
+
+fn read_params(ns: &Object) -> Result<Vec<Field>, String> {
+    let v: Value = ns.get("params").map_err(|e| e.to_string())?;
+    if v.is_undefined() {
+        return Ok(Vec::new());
+    }
+    let Some(o) = v.as_object() else {
+        return Err("params is an object: export const params = { aid: { type: \"hex\" } }".into());
+    };
+    let mut fields = Vec::new();
+    for key in o.keys::<String>() {
+        let key = key.map_err(|e| e.to_string())?;
+        let spec: Value = o.get(key.as_str()).map_err(|e| e.to_string())?;
+        let Some(spec) = spec.as_object() else {
+            return Err(format!(
+                "params.{key} is an object: {{ label: \"...\", type: \"text\" }}"
+            ));
+        };
+        fields.push(native::field_of(&key, spec).map_err(|e| format!("params.{key}: {e}"))?);
+    }
+    Ok(fields)
+}
+
+/// The end of a run that threw `e`.
+fn failure<'js>(ctx: &Ctx<'js>, e: rquickjs::Error) -> End {
+    let (name, message, stack) = match e {
+        rquickjs::Error::Exception => {
+            let v = ctx.catch();
+            match v.as_object() {
+                Some(o) => (
+                    o.get::<_, Option<String>>("name")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                    o.get::<_, Option<String>>("message")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                    o.get::<_, Option<String>>("stack")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                ),
+                None => (String::new(), native::text_of(ctx, &v), String::new()),
+            }
+        }
+        e => (String::new(), e.to_string(), String::new()),
+    };
+    let failure = match name.as_str() {
+        "ExpectationError" | "ExchangeError" => Failure::Check,
+        _ => Failure::Script,
+    };
+    let message = if name.is_empty() || name == "Error" && message.is_empty() {
+        message
+    } else {
+        format!("{name}: {message}")
+    };
+    let (stack, at) = with_state(ctx, |s| clean_stack(&stack, &s.places.borrow()));
+    End::Failed {
+        failure,
+        message,
+        stack,
+        at,
+    }
+}
+
+/// The frames of `stack` in the script's files (ApduStudio's own left out), their paths as
+/// the exchanges show them; and the first one's place.
+fn clean_stack(stack: &str, places: &Places) -> (String, Option<Location>) {
+    let mut lines = Vec::new();
+    let mut at = None;
+    for line in stack.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("at ") else {
+            continue;
+        };
+        let (func, loc) = match rest.rfind(" (") {
+            Some(i) if rest.ends_with(')') => (&rest[..i], &rest[i + 2..rest.len() - 1]),
+            _ => ("", rest),
+        };
+        let Some(place) = parse_location(loc) else {
+            continue;
+        };
+        if is_built_in(&place.file.to_string_lossy()) {
+            continue;
+        }
+        let shown = format!(
+            "{}:{}:{}",
+            places.display(&place.file),
+            place.line,
+            place.column
+        );
+        lines.push(if func.is_empty() || func == "<anonymous>" {
+            format!("at {shown}")
+        } else {
+            format!("at {func} ({shown})")
+        });
+        if at.is_none() {
+            at = Some(place);
+        }
+    }
+    (lines.join("\n"), at)
+}
+
+/// "C:/cards/read.js:12:5" read as a place.
+fn parse_location(s: &str) -> Option<Location> {
+    let (rest, column) = s.rsplit_once(':')?;
+    let (file, line) = rest.rsplit_once(':')?;
+    Some(Location {
+        file: PathBuf::from(file),
+        line: line.parse().ok()?,
+        column: column.parse().ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_are_resolved_or_refused_with_a_reason() {
+        let dir = std::env::temp_dir().join(format!("apdustudio-resolve-{}", std::process::id()));
+        let lib = dir.join("lib");
+        std::fs::create_dir_all(lib.join("calypso")).unwrap();
+        std::fs::write(dir.join("helper.js"), "").unwrap();
+        std::fs::write(lib.join("calypso").join("index.js"), "").unwrap();
+        std::fs::write(lib.join("calypso").join("intercode.js"), "").unwrap();
+        let base = module_name(&dir.join("main.js"));
+        let libs = vec![normalize(&lib)];
+        assert_eq!(resolve(&base, "apdustudio", &libs), Ok("apdustudio".into()));
+        assert!(resolve(&base, NATIVE, &libs)
+            .unwrap_err()
+            .contains("ApduStudio's own"));
+        assert_eq!(resolve("apdustudio/ui", NATIVE, &libs), Ok(NATIVE.into()));
+        assert!(resolve(&base, "apdustudio/decode", &libs)
+            .unwrap_err()
+            .contains("1.3.0"));
+        assert_eq!(
+            resolve(&base, "./helper.js", &libs),
+            Ok(module_name(&dir.join("helper.js")))
+        );
+        assert_eq!(
+            resolve(&base, "./helper", &libs),
+            Ok(module_name(&dir.join("helper.js")))
+        );
+        assert_eq!(
+            resolve(&base, "calypso", &libs),
+            Ok(module_name(&lib.join("calypso").join("index.js")))
+        );
+        assert_eq!(
+            resolve(&base, "calypso/intercode.js", &libs),
+            Ok(module_name(&lib.join("calypso").join("intercode.js")))
+        );
+        assert!(resolve(&base, "./nothing.js", &libs)
+            .unwrap_err()
+            .contains("doesn't exist"));
+        assert!(resolve(&base, "desfire", &libs)
+            .unwrap_err()
+            .contains("library folders"));
+        assert!(resolve(&base, "desfire", &[])
+            .unwrap_err()
+            .contains("--lib"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stacks_keep_the_scripts_frames() {
+        let dir = normalize(Path::new("w"));
+        let places = Places::new(&dir.join("read.js"), &[], None);
+        let stack = format!(
+            "    at verify (apdustudio:330:9)\n    at check ({}:4:3)\n    at <anonymous> ({}:12:5)\n",
+            module_name(&dir.join("lib.js")),
+            module_name(&dir.join("read.js"))
+        );
+        let (s, at) = clean_stack(&stack, &places);
+        assert_eq!(s, "at check (lib.js:4:3)\nat read.js:12:5");
+        let at = at.unwrap();
+        assert_eq!((at.line, at.column), (4, 3));
+    }
+}

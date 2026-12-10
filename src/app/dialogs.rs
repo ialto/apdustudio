@@ -5,8 +5,12 @@
 //! About.
 //! Everything else is in the window: messages go to the exchanges, help is its own window.
 
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+
 use super::widgets::{app_icon, centred_beside, ialto_credit, Palette};
 use super::{build_label, version_line, ApduStudio, APP_NAME, APP_VERSION};
+use crate::js::host::{Field, Kind, Value};
 use egui::{Align, Layout, RichText, Sense, Ui, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -19,6 +23,12 @@ pub(super) enum Confirm {
     QuitDiscarding,
 }
 
+/// Where a form's values go: a script waits for them.
+pub(super) enum FormReply {
+    Params(Sender<Result<Vec<Value>, String>>),
+    Ask(Sender<Result<Value, String>>),
+}
+
 pub(super) enum Dialog {
     Confirm {
         text: String,
@@ -26,6 +36,46 @@ pub(super) enum Dialog {
     },
     /// The version, the build and where things are kept.
     About,
+    /// A JavaScript script's parameters, before its run, or a question it asks.
+    Form {
+        title: String,
+        fields: Vec<Field>,
+        /// What is typed in each field.
+        texts: Vec<String>,
+        /// Why a field's text doesn't fit, after OK.
+        errors: Vec<Option<String>>,
+        reply: FormReply,
+    },
+    /// A JavaScript script would read or write a file outside what it may without asking.
+    Allow {
+        write: bool,
+        path: PathBuf,
+        reply: Sender<bool>,
+    },
+}
+
+impl Dialog {
+    /// A form for `fields`, each holding `texts`' value.
+    pub(super) fn form(
+        title: String,
+        fields: Vec<Field>,
+        texts: Vec<String>,
+        reply: FormReply,
+    ) -> Dialog {
+        let errors = vec![None; fields.len()];
+        Dialog::Form {
+            title,
+            fields,
+            texts,
+            errors,
+            reply,
+        }
+    }
+
+    /// The dialog waits for a script's answer.
+    pub(super) fn is_script_question(&self) -> bool {
+        matches!(self, Dialog::Form { .. } | Dialog::Allow { .. })
+    }
 }
 
 /// What the person did in the dialog shown this frame.
@@ -75,6 +125,96 @@ fn confirm_ui(ctx: &egui::Context, text: &str, with_cancel: bool, a: &mut Answer
             }
             if button(ui, "Yes") {
                 a.result = Some(true);
+            }
+        });
+    });
+}
+
+/// The fields of a form, one per row, and OK and Cancel. OK checks every field first.
+fn form_ui(
+    ctx: &egui::Context,
+    title: &str,
+    fields: &[Field],
+    texts: &mut [String],
+    errors: &mut [Option<String>],
+    a: &mut Answer,
+) {
+    let p = Palette::of(ctx);
+    dialog_frame(ctx, "form", title, |ui| {
+        ui.set_min_width(460.0);
+        egui::Grid::new("form_fields")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                for (i, f) in fields.iter().enumerate() {
+                    ui.label(&f.label);
+                    ui.vertical(|ui| {
+                        match &f.kind {
+                            Kind::Boolean => {
+                                let mut on = matches!(f.parse(&texts[i]), Ok(Value::Bool(true)));
+                                if ui.checkbox(&mut on, "").changed() {
+                                    texts[i] = if on { "yes" } else { "no" }.to_string();
+                                }
+                            }
+                            Kind::Choice(choices) => {
+                                egui::ComboBox::from_id_salt(("form_choice", i))
+                                    .selected_text(texts[i].clone())
+                                    .width(260.0)
+                                    .show_ui(ui, |ui| {
+                                        for c in choices {
+                                            ui.selectable_value(&mut texts[i], c.clone(), c);
+                                        }
+                                    });
+                            }
+                            Kind::File => {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut texts[i])
+                                            .desired_width(200.0),
+                                    );
+                                    if ui.button("Browse...").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new().pick_file() {
+                                            texts[i] = path.display().to_string();
+                                        }
+                                    }
+                                });
+                            }
+                            kind => {
+                                let mut edit = egui::TextEdit::singleline(&mut texts[i])
+                                    .hint_text(f.hint())
+                                    .desired_width(260.0);
+                                if matches!(kind, Kind::Hex { .. }) {
+                                    edit = edit.font(egui::TextStyle::Monospace);
+                                }
+                                let r = ui.add(edit);
+                                if i == 0 && !r.has_focus() && ui.memory(|m| m.focused().is_none())
+                                {
+                                    r.request_focus();
+                                }
+                            }
+                        }
+                        if let Some(e) = &errors[i] {
+                            ui.label(RichText::new(e).color(p.err).small());
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        ui.add_space(10.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, "Cancel") || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                a.result = Some(false);
+                return;
+            }
+            if button(ui, "OK") || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let mut fine = true;
+                for (i, f) in fields.iter().enumerate() {
+                    errors[i] = f.parse(&texts[i]).err();
+                    fine &= errors[i].is_none();
+                }
+                if fine {
+                    a.result = Some(true);
+                }
             }
         });
     });
@@ -173,13 +313,28 @@ fn about_ui(ctx: &egui::Context, rows: &[(&'static str, String)], a: &mut Answer
 impl ApduStudio {
     /// Shows the first dialog of the queue; it stays there until it is answered.
     pub(super) fn show_dialog(&mut self, ctx: &egui::Context) {
-        let Some(d) = self.dialogs.pop_front() else {
+        let Some(mut d) = self.dialogs.pop_front() else {
             return;
         };
         let mut a = Answer::default();
-        match &d {
+        match &mut d {
             Dialog::Confirm { text, what } => {
                 confirm_ui(ctx, text, *what == Confirm::ContinueLog, &mut a)
+            }
+            Dialog::Form {
+                title,
+                fields,
+                texts,
+                errors,
+                ..
+            } => form_ui(ctx, title, fields, texts, errors, &mut a),
+            Dialog::Allow { write, path, .. } => {
+                let verb = if *write { "write" } else { "read" };
+                let text = format!(
+                    "The script wants to {verb} {}, outside the folders it may use without asking.\n\nAllow it for this script?",
+                    path.display()
+                );
+                confirm_ui(ctx, &text, false, &mut a);
             }
             Dialog::About => {
                 about_ui(ctx, &about_rows(self), &mut a);
@@ -197,8 +352,18 @@ impl ApduStudio {
 
     /// What a dialog's answer does.
     fn answered(&mut self, ctx: &egui::Context, d: Dialog, ok: bool, third: bool) {
-        let Dialog::Confirm { what, .. } = d else {
-            return;
+        let what = match d {
+            Dialog::Confirm { what, .. } => what,
+            Dialog::Form {
+                fields,
+                texts,
+                reply,
+                ..
+            } => return self.form_answered(fields, texts, reply, ok),
+            Dialog::Allow { write, path, reply } => {
+                return self.allow_answered(write, path, reply, ok)
+            }
+            Dialog::About => return,
         };
         match what {
             Confirm::ContinueLog if !third => self.open_log(ok),
