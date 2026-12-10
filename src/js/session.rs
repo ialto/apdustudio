@@ -7,11 +7,11 @@
 
 use std::time::Duration;
 
-use super::host::{End, Exchange, Failure, Note, View};
+use super::host::{End, Exchange, Failure, Note, Outgoing, View};
 use crate::decode;
 use crate::reader::CardLink;
 use crate::runner::{Done, Outcome, Run, Settings, Step, Summary, STOPPED_BY_USER};
-use crate::scenario::{Command, Target};
+use crate::scenario::Command;
 
 /// Bytes in hex, a space between them.
 pub fn hex(b: &[u8]) -> String {
@@ -65,30 +65,28 @@ impl Session {
 
     /// Sends a command, judges, counts and reports it, after the clear command it wraps when
     /// there is one. Returns what the script sees, and what the window shows.
-    #[allow(clippy::too_many_arguments)]
     pub fn send(
         &mut self,
-        target: Target,
-        apdu: &[u8],
-        expected: Option<&str>,
-        follow_up: Option<bool>,
-        plain: Option<&[u8]>,
+        out: &Outgoing,
         link: Option<&mut dyn CardLink>,
         log: &mut dyn FnMut(&str),
     ) -> (Exchange, Done) {
         let idx = self.dones.len();
-        if let Some(p) = plain {
+        if let Some(p) = &out.plain {
             self.run.set_plain(hex(p));
         }
+        let expected = out.expected.as_deref();
         let cmd = Command {
-            target,
-            text: hex(apdu),
+            target: out.target,
+            text: hex(&out.apdu),
             description: self.step.take().unwrap_or_default(),
-            expected: expected.map(str::to_string),
+            expected: out.expected.clone(),
             incomplete: false,
+            reader: out.reader.clone(),
+            code: out.code,
         };
         let mut settings = self.settings;
-        if let Some(f) = follow_up {
+        if let Some(f) = out.follow_up {
             settings.follow_up = f;
         }
         // A JavaScript script decides what follows a failed VERIFY: the stop isn't kept.
@@ -183,6 +181,11 @@ impl Session {
     pub fn check(&mut self, passed: bool, text: &str, log: &mut dyn FnMut(&str)) {
         self.latest = None;
         self.run.check(passed, text, log);
+    }
+
+    /// The script's default function is called for the first time, at `at`.
+    pub fn begin(&mut self, at: std::time::Instant) {
+        self.run.restart_clock(at);
     }
 
     /// The script's function returned. Returns whether another iteration follows, and the

@@ -7,6 +7,34 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [1.4.0] - 2026-12-10
+
+### Added
+
+- Several readers in a JavaScript script (see `docs/js-api.md`): `meta.readers` names them by
+  alias (`["card", "sam"]`), the first being the connected card, and `reader("sam")` gives one.
+  - In the window, **Run** asks the reader of each alias with the parameters, the one chosen
+    last for the script first; the choice is kept in `ApduStudio.toml` (`[readers]`). The
+    Script panel lists the aliases.
+  - `apdustudio-cli run` takes `--reader ALIAS=R`; a missing one is asked in a terminal.
+  - Each reader is connected at the start and the others disconnected at the end. The report,
+    the exchanges, the detail and `--json` (`reader`) name each command's alias; the
+    registered decoders get its reader.
+- A reader's `reconnect({ disposition, share, protocol })` (SCardReconnect, the card reset by
+  default) and `disconnect(disposition)`, noted in the report.
+- `control(command, code)` chooses the control code of a CCID escape command;
+  `controlCode(n)` gives `SCARD_CTL_CODE(n)` on this system.
+- `--demo` has a second reader holding a SAM; `examples/js/card-and-sam.js` uses it.
+
+### Fixed
+
+- A JavaScript script's time (`Time:` in the report) counts from its first call: the time the
+  form of its parameters and readers stays open, or a question in a terminal waits, is no
+  longer in it.
+- In the window, a JavaScript script sends its commands at the card's pace: each one waited a
+  frame or more of the window (some 15 to 50 ms), so a script of a few hundred commands lost
+  seconds that `apdustudio-cli` didn't.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added
@@ -104,6 +132,7 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[1.4.0]: https://github.com/ialto/apdustudio/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/ialto/apdustudio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ialto/apdustudio/compare/v1.0.0...v1.1.0

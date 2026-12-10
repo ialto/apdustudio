@@ -291,6 +291,7 @@ impl ApduStudio {
                 );
                 self.card_info = Some(CardInfo {
                     share,
+                    proto,
                     protocol,
                     atr,
                 });

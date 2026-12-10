@@ -1,11 +1,11 @@
 # JavaScript scripts: reference
 
-The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.3.0). `apdustudio.d.ts`
+The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.4.0). `apdustudio.d.ts`
 declares the same API with types: `apdustudio-cli init` writes it beside your scripts (see
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
 - [A script](#a-script)
-- [`apdustudio`](#apdustudio): bytes, TLV, bits, the card, checks
+- [`apdustudio`](#apdustudio): bytes, TLV, bits, the card, several readers, checks
 - [`apdustudio/crypto`](#apdustudiocrypto): random, ciphers, MACs, hashes
 - [`apdustudio/decode`](#apdustudiodecode): decoded structures, tag dictionaries, registered decoders
 - [`apdustudio/ui`](#apdustudioui): questions, forms, progress, views
@@ -42,14 +42,15 @@ export default function ({ aid }) {
 
 | Export | Required | Does |
 |---|---|---|
-| `meta` | no | `description`, shown in the Script panel and the report; `api`, the API version the script is written for: a script for a newer API is refused, with a word on why |
+| `meta` | no | `description`, shown in the Script panel and the report; `api`, the API version the script is written for: a script for a newer API is refused, with a word on why; `readers`, the aliases of its readers when it uses several (see [Several readers](#several-readers)) |
 | `params` | no | The parameters, asked before the run (see [Parameters and questions](#parameters-and-questions)) |
 | `default` | yes | The function a run calls, once per iteration, with the parameters' values by name. It may be `async`: ApduStudio waits for it |
 
 - The module's top level runs when it is loaded: imports and declarations. A command, a question
   or a file there is refused, with an error that says to move it into the default function.
 - `meta` and `params` are read when the script is opened, so the window shows them before a run.
-- The script uses the connected card: connect first, in the window or with `--reader`.
+- The script uses the connected card: connect first, in the window or with `--reader`. A script
+  with `meta.readers` uses others too: see [Several readers](#several-readers).
 - A script checks the ATR itself when it needs to: `expect(card.atr).toMatch("3B 8? *")`.
 
 ### Parameters and questions
@@ -161,7 +162,8 @@ new BitWriter().write(1, 6).write(0x250, 24).bytes();
 
 | Function | Does |
 |---|---|
-| `reader()` | The connected card, a `Reader` |
+| `reader(alias?)` | A `Reader`: `reader()` is the connected card (the first of `meta.readers`, if any); `reader("sam")` one of `meta.readers` |
+| `controlCode(n)` | `SCARD_CTL_CODE(n)` on this system: `0x310000 \| n << 2` on Windows, `0x42000000 + n` with pcsc-lite (Linux, macOS) |
 | `apdu(cla, ins, p1, p2, data?, le?)` | A command: data (bytes or `null`) and Le (up to 65,536) are optional; short or extended as their lengths need, Le 256 (or 65,536) written `00` |
 | `step(text)` | Describes the commands that follow, as `step:` does in `.apdu` scripts: in the report, the exchanges and the Script panel |
 | `sleep(ms)` | Waits; Stop ends the wait |
@@ -172,9 +174,12 @@ A `Reader` has:
 | Member | Does |
 |---|---|
 | `send(command, options?)` | Sends a command to the card, and returns its `Response` |
-| `control(command, options?)` | Sends a CCID escape command to the reader (as the window's **CCID escape** does), and returns its `Response` |
+| `control(command, code?)`, `control(command, options?)` | Sends a CCID escape command to the reader, and returns its `Response`. The control code is the one the reader lists (`FEATURE_CCID_ESC_COMMAND`), else the system's `IOCTL_CCID_ESCAPE`, as the window's **CCID escape** uses; `code`, or `options.code`, gives another: `control("FF 00", controlCode(3400))`. `options` takes `step` and `expect` too |
 | `atr` | The card's ATR |
 | `name` | The reader's name |
+| `alias` | Its alias in `meta.readers`; `undefined` in a script without |
+| `reconnect(options?)` | Connects again (SCardReconnect), and returns the reader. `disposition`: what happens to the card first, `"reset"` (by default), `"unpower"` or `"leave"`; `share` (`"shared"`, `"exclusive"`, `"direct"`) and `protocol` (`"T0"`, `"T1"`, `"any"`): by default, the connection's. A disconnected reader is connected anew. The report notes it, with the new ATR |
+| `disconnect(disposition?)` | Disconnects: the card `"leave"` (by default), `"reset"` or `"unpower"`. A command sent afterwards gets no answer, until `reconnect()` |
 
 `options`:
 
@@ -196,6 +201,7 @@ A `Response` has:
 | Member | Is |
 |---|---|
 | `number` | Its number in this iteration, the report's `[n]` |
+| `reader` | The alias of its reader, in a script with `meta.readers`; else `undefined` |
 | `command` | The command sent |
 | `bytes` | The whole answer, status word included |
 | `data` | The answer without its status word (a reader's whole answer) |
@@ -217,6 +223,41 @@ const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8), { step: "Get a challe
 r.expect("90 00");
 if (!card.send("00 20 00 80 04 31 32 33 34").check("90 00")) console.warn("wrong PIN");
 ```
+
+### Several readers
+
+A script that needs a second reader, a SAM's say, names its readers by alias in `meta.readers`.
+The first is the connected card; the others are chosen before the run.
+
+```js
+import { reader, apdu } from "apdustudio";
+
+export const meta = { description: "Authenticates the card with a SAM", readers: ["card", "sam"] };
+
+export default function () {
+  const card = reader("card");
+  const sam = reader("sam");
+  const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
+  const cryptogram = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00").data;
+  card.send(apdu(0x00, 0x82, 0x00, 0x00, cryptogram)).expect("90 00");
+}
+```
+
+- An alias is a letter, then letters, digits, `_` or `-`, 16 characters at most; a script has
+  8 readers at most, each in a reader of its own.
+- In the window, **Run** asks the reader of each alias with the parameters: the first is the
+  connected card's, the others choose among the other readers, the one chosen last for this
+  script first (it is kept in `ApduStudio.toml`). In a terminal, `--reader sam=SAM` gives it
+  (a name, part of a name, or a number in the readers list); a missing one is asked, or stops
+  the run before it starts with `--no-input` or without a terminal.
+- Each reader is connected at the start, with the share mode and protocol of the connected card,
+  and the report says which reader each alias is, with its ATR. At the end, the others are
+  disconnected: their cards are left as they are in the window, as `--disconnect` says in a
+  terminal. The connected card stays connected, as after any run.
+- The report, the exchanges and `--json` name each command's alias: `sam     80 8A 00 00 08`,
+  and `sam escape` for a CCID escape command in the list. The detail shows its reader.
+- The registered decoders get each command with its reader's name, so each reader has its own
+  state (`context.state`), started again when its card is reset.
 
 ### Checks
 
@@ -534,8 +575,9 @@ console.log("challenge", r.data); // challenge 01 02 03 04 05 06 07 08
 
 - **Open** (Ctrl+O) takes `.js` files. The Script panel shows the script's description, its
   parameters, the library folders, and the steps of the run going on.
-- **Run** (F5) asks the parameters, then runs the default function once per iteration. **Stop**
-  (Esc) ends the run at once; a command on its way ends first. Step (F6) is for `.apdu` scripts.
+- **Run** (F5) asks the parameters, and the readers of a script with several, then runs the
+  default function once per iteration. **Stop** (Esc) ends the run at once; a command on its way
+  ends first. Step (F6) is for `.apdu` scripts.
 - **Open in** opens the script in its editor (see [Editors](#editors)), at the line where the
   last run stopped. ApduStudio reads the script again when it is saved, and **Reload** reads it
   at once.
@@ -550,6 +592,7 @@ apdustudio-cli run read-application.js --param aid=A0000000041010 --lib ~/cards 
 | Option of `run` | Does |
 |---|---|
 | `--param NAME=VALUE` | A parameter's value, or a question's answer. Unused names are warned about |
+| `--reader ALIAS=R` | The reader of an alias of `meta.readers` (see [Several readers](#several-readers)); `--reader R` keeps its meaning, the connected card's |
 | `--lib DIR` | A library folder, before those of the settings (also for `.apdu` scripts, whose decoders import) |
 | `--decoder MODULE` | A [registered decoder](#registered-decoders), before those of the settings (also for `.apdu` scripts) |
 | `--no-decoders` | Not the decoders of the settings |
@@ -586,7 +629,7 @@ people go to the standard error. Bytes are hex text with spaces. Each object has
 |---|---|---|
 | `start` | `script`, `reader`, `atr` | Once connected |
 | `script` | `description` | When the script has one |
-| `exchange` | `iteration`, `number`, `step`, `target` (`card` or `reader`), `command`, `plain` (when `send` gave one), `response`, `sw`, `ms`, `error`, `expected`, `verdict` (`passed`, `warning` or `failed`), `problem` | After each command |
+| `exchange` | `iteration`, `number`, `step`, `target` (`card` or `reader`), `reader` (its alias, in a script with `meta.readers`), `command`, `plain` (when `send` gave one), `response`, `sw`, `ms`, `error`, `expected`, `verdict` (`passed`, `warning` or `failed`), `problem` | After each command |
 | `decoded` | `iteration`, `number`, `by` (`the script`, or a decoder's name), `of` (`command` or `answer`: what the positions count in, the answer's data for an answer), `tree` (a [field](#fields), bytes in hex, a BigInt as its digits) | After the exchange, for each tree |
 | `show` | `title`, `kind` (`bytes`, `tree`, `table`, `text`), `value` (hex; a tree; `{ columns, rows }`; text), `bytes` (a tree's) | `show()` |
 | `amend` | `iteration`, `number`, `expected`, `verdict`, `problem` | When `.expect()` or `.check()` judges a command again |

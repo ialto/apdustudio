@@ -9,6 +9,7 @@ pub mod engine;
 pub mod fs;
 pub mod host;
 mod native;
+pub mod readers;
 pub mod session;
 pub mod tree;
 

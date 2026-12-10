@@ -29,6 +29,9 @@ pub struct Settings {
     /// The registered decoders: JavaScript modules, files or paths in the library folders,
     /// that decode every exchange.
     pub decoders: Vec<String>,
+    /// The readers chosen for JavaScript scripts' aliases (`meta.readers`): script, alias,
+    /// reader; the scripts run last first.
+    pub script_readers: Vec<(PathBuf, String, String)>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
@@ -41,8 +44,36 @@ impl Default for Settings {
             libraries: Vec::new(),
             editor: None,
             decoders: Vec::new(),
+            script_readers: Vec::new(),
             version: VERSION,
         }
+    }
+}
+
+/// The most scripts whose readers are remembered.
+pub const MAX_SCRIPT_READERS: usize = 50;
+
+impl Settings {
+    /// Remembers the readers chosen for `script`'s aliases (alias, reader), before those of
+    /// the other scripts; the oldest scripts are forgotten past `MAX_SCRIPT_READERS`.
+    pub fn remember_readers(&mut self, script: &Path, chosen: &[(String, String)]) {
+        let rest = std::mem::take(&mut self.script_readers);
+        self.script_readers = chosen
+            .iter()
+            .map(|(a, r)| (script.to_path_buf(), a.clone(), r.clone()))
+            .chain(rest.into_iter().filter(|(p, _, _)| p != script))
+            .collect();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        self.script_readers.retain(|(p, _, _)| {
+            if seen.contains(p) {
+                return true;
+            }
+            if seen.len() == MAX_SCRIPT_READERS {
+                return false;
+            }
+            seen.push(p.clone());
+            true
+        });
     }
 }
 
@@ -98,8 +129,32 @@ fn theme_of(name: &str) -> Option<ThemePreference> {
 /// Unknown keys and values that can't be read are left out: their setting keeps its default.
 pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
+    let mut section = String::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim().to_string();
+            continue;
+        }
+        if section == "readers" {
+            // 'C:\cards\sam.js' = ['sam=Reader B', 'pin=Reader C']
+            let mut quoted = strings(line).into_iter();
+            if let Some(script) = quoted.next() {
+                for entry in quoted {
+                    if let Some((alias, reader)) = entry.split_once('=') {
+                        s.script_readers.push((
+                            PathBuf::from(&script),
+                            alias.to_string(),
+                            reader.to_string(),
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        if !section.is_empty() {
+            continue;
+        }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
@@ -158,6 +213,25 @@ pub fn to_text(s: &Settings) -> String {
             "# the JavaScript modules that decode every exchange\ndecoders = [{}]\n",
             list.join(", ")
         ));
+    }
+    // A table, last: the keys that follow its header are its own.
+    if !s.script_readers.is_empty() {
+        text.push_str("# the readers chosen for each JavaScript script's aliases\n[readers]\n");
+        let mut scripts: Vec<&PathBuf> = Vec::new();
+        for (p, _, _) in &s.script_readers {
+            if !scripts.contains(&p) {
+                scripts.push(p);
+            }
+        }
+        for p in scripts {
+            let entries: Vec<String> = s
+                .script_readers
+                .iter()
+                .filter(|(q, _, _)| q == p)
+                .map(|(_, a, r)| quoted(Path::new(&format!("{a}={r}"))))
+                .collect();
+            text.push_str(&format!("{} = [{}]\n", quoted(p), entries.join(", ")));
+        }
     }
     text
 }
@@ -248,6 +322,19 @@ pub mod tests {
                     libraries: vec![PathBuf::from(r"C:\cards\lib"), PathBuf::from("/opt/cards")],
                     editor: Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe")),
                     decoders: vec![r"C:\cards\calypso.js".into(), "calypso/decoder.js".into()],
+                    script_readers: vec![
+                        (
+                            PathBuf::from(r"C:\cards\sam.js"),
+                            "sam".into(),
+                            "Reader B 0".into(),
+                        ),
+                        (
+                            PathBuf::from(r"C:\cards\sam.js"),
+                            "pin".into(),
+                            "Pad 1".into(),
+                        ),
+                        (PathBuf::from("/opt/x.js"), "sam".into(), "Reader C".into()),
+                    ],
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -286,6 +373,31 @@ pub mod tests {
     }
 
     #[test]
+    fn the_readers_chosen_last_come_first_and_the_oldest_go() {
+        let mut s = Settings::default();
+        let a = Path::new("a.js");
+        s.remember_readers(a, &[("sam".into(), "R1".into())]);
+        s.remember_readers(Path::new("b.js"), &[("sam".into(), "R2".into())]);
+        s.remember_readers(a, &[("sam".into(), "R3".into())]);
+        assert_eq!(
+            s.script_readers,
+            vec![
+                (PathBuf::from("a.js"), "sam".to_string(), "R3".to_string()),
+                (PathBuf::from("b.js"), "sam".to_string(), "R2".to_string()),
+            ]
+        );
+        for i in 0..MAX_SCRIPT_READERS + 5 {
+            s.remember_readers(Path::new(&format!("s{i}.js")), &[("x".into(), "R".into())]);
+        }
+        assert_eq!(s.script_readers.len(), MAX_SCRIPT_READERS);
+        assert!(!s.script_readers.iter().any(|(p, _, _)| p == a));
+        // Keys after the table are its own, as in TOML: not settings.
+        let t = parse("[readers]\n'x.js' = ['sam=R']\ntheme = 'dark'\n");
+        assert_eq!(t.theme, ThemePreference::System);
+        assert_eq!(t.script_readers.len(), 1);
+    }
+
+    #[test]
     fn a_newer_file_is_read_but_flagged() {
         let s = parse("version = 7\ntheme = \"dark\"\nzoom = 2\n");
         assert_eq!(s.theme, ThemePreference::Dark);
@@ -304,6 +416,7 @@ pub mod tests {
             libraries: Vec::new(),
             editor: None,
             decoders: Vec::new(),
+            script_readers: Vec::new(),
             version: VERSION,
         };
         save(&path, &s).expect("save");

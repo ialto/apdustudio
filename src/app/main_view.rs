@@ -11,7 +11,7 @@ use egui::{
 };
 
 use super::dialogs::{Confirm, Dialog};
-use super::transcript::{channel_label, clock, hex, Body, Entry, Level, Verdict};
+use super::transcript::{clock, exchange_label, hex, Body, Entry, Level, Verdict};
 use super::widgets::{dot, Palette};
 use super::{ApduStudio, DISPS, PROTOS, SHARES};
 use crate::iso;
@@ -512,6 +512,29 @@ impl ApduStudio {
                 )
             })
             .collect();
+        // meta.readers: the first is the connected card; the others are chosen at Run.
+        let connected = self.reader_name();
+        let readers: Vec<(String, String)> = js
+            .meta
+            .readers
+            .iter()
+            .enumerate()
+            .map(|(i, alias)| {
+                let what = if i == 0 {
+                    if connected.is_empty() {
+                        "the connected card".to_string()
+                    } else {
+                        format!("the connected card ({connected})")
+                    }
+                } else {
+                    match self.chosen_reader(alias) {
+                        Some(r) => format!("{r}, chosen at Run"),
+                        None => "chosen at Run".to_string(),
+                    }
+                };
+                (alias.clone(), what)
+            })
+            .collect();
         let steps = js.steps.clone();
         let progress = js.progress.clone();
         let failure = js.failure.clone();
@@ -559,6 +582,17 @@ impl ApduStudio {
                     ui.add_space(4.0);
                     let name = l.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     ui.label(RichText::new(format!("The last run stopped at {name}:{}:{}", l.line, l.column)).color(p.err));
+                }
+                if !readers.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Readers").color(p.weak));
+                    egui::Grid::new("js_readers").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                        for (alias, what) in &readers {
+                            ui.label(alias);
+                            ui.label(RichText::new(what).color(p.weak));
+                            ui.end_row();
+                        }
+                    });
                 }
                 ui.add_space(8.0);
                 ui.label(RichText::new("Parameters").color(p.weak));
@@ -1193,10 +1227,11 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
             reply,
             took,
             verdict,
+            via,
             ..
         } => {
             let sent_hex = list_hex(sent);
-            let tag = format!("   {}", channel_label(*channel));
+            let tag = format!("   {}", exchange_label(*channel, via.as_ref()));
             let job = line_job(
                 &[
                     (&format!("{time}  "), p.weak),

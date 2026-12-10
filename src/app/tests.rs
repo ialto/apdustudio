@@ -1991,3 +1991,183 @@ export function decode(exchange, context) {
     assert!(decoded(&a).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_javascript_script_sends_many_commands_in_a_frame() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(
+        &[0x00, 0x84, 0x00, 0x00, 0x08],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+    );
+    let mut a = connected(&f);
+    let p = js_script(
+        "pace",
+        r#"
+import { reader, apdu } from "apdustudio";
+export default function () {
+  for (let i = 0; i < 60; i++) reader().send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00");
+}
+"#,
+    );
+    a.open_path(p);
+    let before = transmits(&f);
+    a.start_js_run();
+    // Frames as the window runs them: the reader thread's answers, then the script, then
+    // drawing, which the pause stands for.
+    let mut frames = 0;
+    while a.running && frames < 1000 {
+        a.pump();
+        a.step_js(false);
+        frames += 1;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!a.running, "the run never finished");
+    assert_eq!(transmits(&f) - before, 60);
+    assert!(
+        a.transcript
+            .notes(Level::Info)
+            .iter()
+            .any(|n| n.contains("Result: 60 commands, 60 passed")),
+        "{:?}",
+        a.transcript.notes(Level::Info)
+    );
+    // A frame or two per command before: a frame now serves many.
+    assert!(frames < 30, "{frames} frames for 60 commands");
+}
+
+#[test]
+fn a_javascript_script_with_several_readers_asks_them_and_runs() {
+    const SAM: &str = "Test SAM 1";
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader(SAM, &[0x3B, 0x8F]);
+    f.answer(
+        &[0x00, 0x84, 0x00, 0x00, 0x08],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+    );
+    f.answer_in(
+        SAM,
+        &[0x80, 0x8A, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8],
+        &[0xC1, 0x90, 0x00],
+    );
+    let mut a = connected(&f);
+    let p = js_script(
+        "readers",
+        r#"
+import { reader, apdu, expect } from "apdustudio";
+export const meta = { readers: ["card", "sam"] };
+export default function () {
+  const challenge = reader("card").send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
+  reader("sam").send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00");
+  expect(reader("sam").name).toBe("Test SAM 1");
+  reader("sam").reconnect();
+}
+"#,
+    );
+    a.open_path(p.clone());
+    assert_eq!(
+        a.js.as_ref().map(|j| j.meta.readers.clone()),
+        Some(vec!["card".to_string(), "sam".to_string()])
+    );
+    // The form offers the connected card's reader for the first alias, the others for the
+    // second, the only other one first.
+    let offered = std::cell::RefCell::new(Vec::new());
+    a.start_js_run();
+    for _ in 0..500 {
+        a.step_js(false);
+        a.settle();
+        if let Some(Dialog::Form { fields, texts, .. }) = a.dialogs.front() {
+            for (f, t) in fields.iter().zip(texts) {
+                offered
+                    .borrow_mut()
+                    .push((f.name.clone(), f.label.clone(), t.clone()));
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        offered.into_inner(),
+        vec![
+            (
+                "reader:card".to_string(),
+                "Reader of card".to_string(),
+                READER.to_string()
+            ),
+            (
+                "reader:sam".to_string(),
+                "Reader of sam".to_string(),
+                SAM.to_string()
+            ),
+        ]
+    );
+    let Some(Dialog::Form {
+        fields,
+        texts,
+        reply,
+        ..
+    }) = a.dialogs.pop_front()
+    else {
+        panic!("no form");
+    };
+    a.form_answered(fields, texts, reply, true);
+    for _ in 0..2000 {
+        if !a.running {
+            break;
+        }
+        a.step_js(false);
+        a.settle();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!a.running, "the run never finished");
+    assert!(messages(&a).is_empty(), "{:?}", messages(&a));
+    let via: Vec<Option<(String, String)>> = a
+        .transcript
+        .entries()
+        .filter_map(|e| match &e.body {
+            Body::Exchange { via, .. } => {
+                Some(via.as_ref().map(|v| (v.alias.clone(), v.reader.clone())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        via,
+        vec![
+            Some(("card".to_string(), READER.to_string())),
+            Some(("sam".to_string(), SAM.to_string())),
+        ]
+    );
+    assert_eq!(f.sent_to(SAM).len(), 1);
+    let notes = a.transcript.notes(Level::Info).join("\n");
+    assert!(
+        notes.contains("card is Test Reader 0, ATR 3B 02 14 50; sam is Test SAM 1"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("sam reconnected (reset), ATR 3B 8F"),
+        "{notes}"
+    );
+    // The SAM's reader is disconnected at the end; the card stays connected.
+    assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::Leave)));
+    assert!(a.card_open);
+    // The choice is remembered for the script.
+    assert_eq!(
+        a.settings.script_readers,
+        vec![(p.clone(), "sam".to_string(), SAM.to_string())]
+    );
+    // With no other reader, the run doesn't start, and says why.
+    let alone = FakeSystem::with_card(READER, &ATR);
+    let mut b = connected(&alone);
+    b.open_path(p.clone());
+    run_js_to_end(&mut b, &|_| None);
+    assert!(
+        b.status.contains(
+            "the script uses 2 readers (card, sam), and the system has 0 other than Test Reader 0"
+        ),
+        "{}",
+        b.status
+    );
+    if let Some(d) = p.parent() {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

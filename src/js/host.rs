@@ -7,9 +7,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::decode;
+use crate::reader::{Disp, Proto, Share};
 use crate::scenario::{self, Target};
 
 /// A line a script adds to the exchanges and the report.
@@ -126,6 +127,33 @@ pub struct Exchange {
 pub struct ReaderInfo {
     pub name: String,
     pub atr: Vec<u8>,
+}
+
+/// A command a script sends (`send`, `control`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outgoing {
+    pub target: Target,
+    pub apdu: Vec<u8>,
+    /// Its expected answer, if given.
+    pub expected: Option<String>,
+    /// Follow 61xx and 6Cxx, or not; None: as set.
+    pub follow_up: Option<bool>,
+    /// The clear command that `apdu` wraps (secure messaging), shown beside it.
+    pub plain: Option<Vec<u8>>,
+    /// The alias of its reader, in a script with several readers (`meta.readers`).
+    pub reader: Option<String>,
+    /// The control code of a CCID escape command; None: the one the reader lists.
+    pub code: Option<u32>,
+}
+
+/// How `reconnect()` connects a reader again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reconnect {
+    /// What happens to the card first: left as it is, reset or unpowered.
+    pub disposition: Disp,
+    /// None: as the reader was connected.
+    pub share: Option<Share>,
+    pub proto: Option<Proto>,
 }
 
 /// What a parameter or a question takes.
@@ -269,6 +297,9 @@ pub struct Meta {
     pub description: String,
     /// The API version it was written for.
     pub api: u32,
+    /// The aliases of its readers (`meta.readers`), when it uses several; empty: the
+    /// connected card only.
+    pub readers: Vec<String>,
 }
 
 /// A position in a script's file.
@@ -322,17 +353,18 @@ pub enum Request {
         fields: Vec<Field>,
         reply: Sender<Result<Vec<Value>, String>>,
     },
-    /// Sends `apdu` to the card (`Target::Card`, following 61xx and 6Cxx as `follow_up`
-    /// says, else as set) or to the reader (a CCID escape command), with `expected` its
-    /// expected answer if given. The exchange is judged, counted, reported and shown as a
-    /// `.apdu` script's command, under the current step.
+    /// The script uses several readers (`meta.readers`): connects each alias's reader before
+    /// its function runs, the first one being the connected card. Err: no run.
+    Readers {
+        aliases: Vec<String>,
+        reply: Sender<Result<(), String>>,
+    },
+    /// Sends a command to the card (`Target::Card`, following 61xx and 6Cxx as asked, else as
+    /// set) or to the reader (a CCID escape command), in the reader of its alias. The exchange
+    /// is judged, counted, reported and shown as a `.apdu` script's command, under the current
+    /// step.
     Send {
-        target: Target,
-        apdu: Vec<u8>,
-        expected: Option<String>,
-        follow_up: Option<bool>,
-        /// The clear command that `apdu` wraps (secure messaging), shown beside it.
-        plain: Option<Vec<u8>>,
+        cmd: Outgoing,
         reply: Sender<Result<Exchange, String>>,
     },
     /// The tree a script decoded from `source` for exchange `number` (`send`'s `decode`: the
@@ -350,10 +382,27 @@ pub enum Request {
         expected: String,
         reply: Sender<Result<Option<String>, String>>,
     },
-    /// The connected card's reader and ATR.
+    /// The reader and ATR of an alias (None: the first reader).
     Reader {
+        alias: Option<String>,
         reply: Sender<Result<ReaderInfo, String>>,
     },
+    /// Connects an alias's reader again (`reconnect()`): the card reset, unpowered or left
+    /// as it is first. A disconnected reader is connected anew.
+    Reconnect {
+        alias: Option<String>,
+        how: Reconnect,
+        reply: Sender<Result<ReaderInfo, String>>,
+    },
+    /// Disconnects an alias's reader (`disconnect()`).
+    Disconnect {
+        alias: Option<String>,
+        disposition: Disp,
+        reply: Sender<Result<(), String>>,
+    },
+    /// The default function is called for the first time, at this moment: the run's time
+    /// counts from here, without the forms and questions before it.
+    Begin(Instant),
     /// The description of the next command (`step()`).
     Step(String),
     /// A line in the exchanges and the report.
@@ -395,17 +444,14 @@ pub enum Request {
 /// and the tests. (The window serves them in its frame loop.)
 pub trait Host {
     fn params(&mut self, meta: &Meta, fields: &[Field]) -> Result<Vec<Value>, String>;
-    fn send(
-        &mut self,
-        target: Target,
-        apdu: &[u8],
-        expected: Option<&str>,
-        follow_up: Option<bool>,
-        plain: Option<&[u8]>,
-    ) -> Result<Exchange, String>;
+    fn readers(&mut self, aliases: &[String]) -> Result<(), String>;
+    fn begin(&mut self, at: Instant);
+    fn send(&mut self, cmd: &Outgoing) -> Result<Exchange, String>;
     fn decoded(&mut self, number: u32, source: &[u8], tree: &decode::Field);
     fn amend(&mut self, number: u32, expected: &str) -> Result<Option<String>, String>;
-    fn reader(&mut self) -> Result<ReaderInfo, String>;
+    fn reader(&mut self, alias: Option<&str>) -> Result<ReaderInfo, String>;
+    fn reconnect(&mut self, alias: Option<&str>, how: Reconnect) -> Result<ReaderInfo, String>;
+    fn disconnect(&mut self, alias: Option<&str>, disposition: Disp) -> Result<(), String>;
     fn step(&mut self, text: &str);
     fn note(&mut self, note: Note, text: &str);
     fn check(&mut self, passed: bool, text: &str);
@@ -427,20 +473,9 @@ pub fn serve(requests: &Receiver<Request>, host: &mut dyn Host) -> End {
                 fields,
                 reply,
             } => drop(reply.send(host.params(&meta, &fields))),
-            Request::Send {
-                target,
-                apdu,
-                expected,
-                follow_up,
-                plain,
-                reply,
-            } => drop(reply.send(host.send(
-                target,
-                &apdu,
-                expected.as_deref(),
-                follow_up,
-                plain.as_deref(),
-            ))),
+            Request::Readers { aliases, reply } => drop(reply.send(host.readers(&aliases))),
+            Request::Begin(at) => host.begin(at),
+            Request::Send { cmd, reply } => drop(reply.send(host.send(&cmd))),
             Request::Decoded {
                 number,
                 source,
@@ -451,7 +486,15 @@ pub fn serve(requests: &Receiver<Request>, host: &mut dyn Host) -> End {
                 expected,
                 reply,
             } => drop(reply.send(host.amend(number, &expected))),
-            Request::Reader { reply } => drop(reply.send(host.reader())),
+            Request::Reader { alias, reply } => drop(reply.send(host.reader(alias.as_deref()))),
+            Request::Reconnect { alias, how, reply } => {
+                drop(reply.send(host.reconnect(alias.as_deref(), how)))
+            }
+            Request::Disconnect {
+                alias,
+                disposition,
+                reply,
+            } => drop(reply.send(host.disconnect(alias.as_deref(), disposition))),
             Request::Step(text) => host.step(&text),
             Request::Note(note, text) => host.note(note, &text),
             Request::Check { passed, text } => host.check(passed, &text),

@@ -9,21 +9,47 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, TryRecvError};
+use std::sync::mpsc::{RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::dialogs::{Dialog, FormReply};
 use super::editor;
-use super::transcript::{Channel, Decoded, Level, Verdict, SCRIPT};
+use super::transcript::{Channel, Decoded, Level, Verdict, Via, SCRIPT};
 use super::ApduStudio;
 use crate::card;
 use crate::js::engine::{self, Handle, Options};
 use crate::js::host::{
-    End, Exchange, Field, Kind, Location, Meta, Note, ReaderInfo, Request, Value, View,
+    End, Exchange, Field, Kind, Location, Meta, Note, Outgoing, ReaderInfo, Reconnect, Request,
+    Value, View,
 };
+use crate::js::readers::{self, Conn, Readers};
 use crate::js::session::Session;
+use crate::reader::Disp;
 use crate::runner::{Done, Outcome, Run};
 use crate::scenario::{Scenario, Target};
+use crate::worker::Devices;
+
+/// The run form's fields that choose a reader: "reader:sam".
+const READER_FIELD: &str = "reader:";
+
+/// How long a frame serves a running script at most. Within it the script's requests and its
+/// commands' answers are taken as they come, so a script goes at the card's pace rather than
+/// a frame or two per command, and the window still draws.
+const JS_SHARE: Duration = Duration::from_millis(8);
+
+/// Why a reader request finds no run's readers on the reader thread.
+const NO_RUN: &str = "the run is over";
+
+/// The name and ATR of each reader after the first.
+fn extra_atrs(rd: &Readers) -> Vec<(String, Vec<u8>)> {
+    rd.extras
+        .iter()
+        .map(|e| {
+            let atr = e.link.as_ref().and_then(|l| l.status().ok()).map(|s| s.atr);
+            (e.conn.name.clone(), atr.unwrap_or_default())
+        })
+        .collect()
+}
 
 /// Whether `p` is a JavaScript script.
 pub(super) fn is_js(p: &Path) -> bool {
@@ -70,6 +96,17 @@ pub(super) struct JsRun {
     waiting: bool,
     /// The exchanges' ids in the transcript, by number in this iteration.
     ids: Vec<u64>,
+    /// `meta.readers`, once connected; empty: the connected card only.
+    aliases: Vec<String>,
+    /// The readers chosen in the run's form for the aliases after the first.
+    chosen: Vec<String>,
+}
+
+impl JsRun {
+    /// The alias names the connected card: none, or the first of `meta.readers`.
+    fn is_first(&self, alias: Option<&str>) -> bool {
+        alias.is_none() || alias == self.aliases.first().map(String::as_str)
+    }
 }
 
 /// The text a form shows for `f` first: the value given last, else its default.
@@ -197,6 +234,16 @@ impl ApduStudio {
             Session::start(&path.display().to_string(), iterations, self.run_settings());
         self.log(&first);
         let handle = engine::start(&path, self.js_options(&granted));
+        // The connected card is the run's first reader; the others connect when it asks.
+        let first = Conn {
+            name: self.reader_name(),
+            share: self.card_info.as_ref().map_or(self.share, |c| c.share),
+            proto: self.card_info.as_ref().map_or(self.proto, |c| c.proto),
+        };
+        self.worker.call_quiet(
+            move |d| d.readers = Some(Readers::new(first)),
+            |_: &mut ApduStudio, _| {},
+        );
         self.transcript.note(
             Level::Info,
             format!(
@@ -210,6 +257,8 @@ impl ApduStudio {
             session: Some(session),
             waiting: false,
             ids: Vec::new(),
+            aliases: Vec::new(),
+            chosen: Vec::new(),
         });
         self.running = true;
         self.stop_requested = false;
@@ -217,9 +266,10 @@ impl ApduStudio {
             "Running. Stop or Esc stops it at once; a command on its way ends first.".into();
     }
 
-    /// Serves the script's requests; called each frame while it runs. `stop` (Esc, or the
-    /// Stop button) stops it at once.
+    /// Serves the script's requests for up to `JS_SHARE`; called each frame while it runs.
+    /// `stop` (Esc, or the Stop button) stops it at once.
     pub(super) fn step_js(&mut self, stop: bool) {
+        let end = Instant::now() + JS_SHARE;
         let Some(mut r) = self.js_run.take() else {
             return;
         };
@@ -233,8 +283,33 @@ impl ApduStudio {
                 r.waiting = false;
             }
         }
-        while !r.waiting {
-            match r.handle.requests.try_recv() {
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if r.waiting {
+                // Its command is with the reader thread: its answer is applied with the run in
+                // its place, where the answer looks for it. A question waits for the person.
+                if left.is_zero() || !self.worker.has_pending() {
+                    break;
+                }
+                self.js_run = Some(r);
+                if let Some((then, answer)) = self.worker.wait(left) {
+                    then(self, answer);
+                }
+                let Some(back) = self.js_run.take() else {
+                    return;
+                };
+                r = back;
+                continue;
+            }
+            let next = if left.is_zero() {
+                r.handle.requests.try_recv()
+            } else {
+                r.handle.requests.recv_timeout(left).map_err(|e| match e {
+                    RecvTimeoutError::Timeout => TryRecvError::Empty,
+                    RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+                })
+            };
+            match next {
                 Ok(Request::Finished(end)) => return self.finish_js(r, end),
                 Ok(req) => self.serve_js(&mut r, req),
                 Err(TryRecvError::Empty) => break,
@@ -267,19 +342,28 @@ impl ApduStudio {
                 fields,
                 reply,
             } => {
-                if let Some(js) = self.js.as_mut() {
-                    js.meta = meta;
-                }
-                if fields.is_empty() {
-                    let _ = reply.send(Ok(Vec::new()));
-                    return;
-                }
                 let values = self
                     .js
                     .as_ref()
                     .map(|j| j.values.clone())
                     .unwrap_or_default();
-                let texts = fields.iter().map(|f| first_text(f, &values)).collect();
+                let (mut all, mut texts) = match self.reader_fields(&meta.readers, &values) {
+                    Ok(f) => f,
+                    Err(why) => {
+                        let _ = reply.send(Err(why));
+                        return;
+                    }
+                };
+                if let Some(js) = self.js.as_mut() {
+                    js.meta = meta;
+                }
+                texts.extend(fields.iter().map(|f| first_text(f, &values)));
+                all.extend(fields);
+                let fields = all;
+                if fields.is_empty() {
+                    let _ = reply.send(Ok(Vec::new()));
+                    return;
+                }
                 let name = self
                     .js
                     .as_ref()
@@ -294,14 +378,11 @@ impl ApduStudio {
                 ));
                 r.waiting = true;
             }
-            Request::Send {
-                target,
-                apdu,
-                expected,
-                follow_up,
-                plain,
-                reply,
-            } => self.js_send(r, target, apdu, expected, follow_up, plain, reply),
+            Request::Readers { aliases, reply } => self.js_readers(r, aliases, reply),
+            Request::Begin(at) => {
+                self.with_session(r, |s, _| s.begin(at));
+            }
+            Request::Send { cmd, reply } => self.js_send(r, cmd, reply),
             Request::Decoded {
                 number,
                 source,
@@ -341,7 +422,7 @@ impl ApduStudio {
                 });
                 let _ = reply.send(answer);
             }
-            Request::Reader { reply } => {
+            Request::Reader { alias, reply } if r.is_first(alias.as_deref()) => {
                 let answer = match (&self.card_info, self.card_open) {
                     (Some(c), true) => Ok(ReaderInfo {
                         name: self.reader_name(),
@@ -351,6 +432,28 @@ impl ApduStudio {
                 };
                 let _ = reply.send(answer);
             }
+            Request::Reader { alias, reply } => {
+                r.waiting = true;
+                self.worker.call(
+                    move |d| {
+                        let Devices { card, readers, .. } = d;
+                        let rd = readers.as_mut().ok_or(NO_RUN)?;
+                        rd.info(card, alias.as_deref())
+                    },
+                    move |app: &mut ApduStudio, answer| {
+                        if let Some(r) = app.js_run.as_mut() {
+                            r.waiting = false;
+                        }
+                        let _ = reply.send(answer.map_err(|e| e.to_string()).and_then(|a| a));
+                    },
+                );
+            }
+            Request::Reconnect { alias, how, reply } => self.js_reconnect(r, alias, how, reply),
+            Request::Disconnect {
+                alias,
+                disposition,
+                reply,
+            } => self.js_disconnect(r, alias, disposition, reply),
             Request::Step(text) => {
                 self.with_session(r, |s, _| s.step(&text));
                 self.transcript.note(Level::Info, format!("Step: {text}"));
@@ -476,18 +579,266 @@ impl ApduStudio {
         }
     }
 
-    /// Sends a command of the script on the reader thread.
-    #[allow(clippy::too_many_arguments)]
-    fn js_send(
+    /// The run form's fields for `aliases` (`meta.readers`), when the script uses several
+    /// readers: the first is the connected card's, each other one chooses among the other
+    /// readers, the one chosen last for this script first. Err: too few readers.
+    fn reader_fields(
+        &self,
+        aliases: &[String],
+        values: &HashMap<String, String>,
+    ) -> Result<(Vec<Field>, Vec<String>), String> {
+        if aliases.len() < 2 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let connected = self.reader_name();
+        let others: Vec<String> = self
+            .readers
+            .iter()
+            .filter(|r| **r != connected)
+            .cloned()
+            .collect();
+        if others.len() < aliases.len() - 1 {
+            return Err(format!(
+                "the script uses {} readers ({}), and {} has {} other than {connected}: plug \
+                 one in, then Refresh",
+                aliases.len(),
+                aliases.join(", "),
+                if cfg!(test) {
+                    "the system"
+                } else {
+                    "this computer"
+                },
+                others.len()
+            ));
+        }
+        let field = |alias: &str, choices: Vec<String>| Field {
+            name: format!("{READER_FIELD}{alias}"),
+            label: format!("Reader of {alias}"),
+            kind: Kind::Choice(choices),
+            default: None,
+        };
+        let mut fields = vec![field(&aliases[0], vec![connected.clone()])];
+        let mut texts = vec![connected];
+        let mut taken: Vec<String> = Vec::new();
+        for alias in &aliases[1..] {
+            let name = format!("{READER_FIELD}{alias}");
+            let remembered = values
+                .get(&name)
+                .or_else(|| self.remembered_reader(alias))
+                .filter(|v| others.contains(v) && !taken.contains(v));
+            let text = remembered
+                .or_else(|| others.iter().find(|o| !taken.contains(o)))
+                .cloned()
+                .unwrap_or_default();
+            taken.push(text.clone());
+            fields.push(field(alias, others.clone()));
+            texts.push(text);
+        }
+        Ok((fields, texts))
+    }
+
+    /// The reader chosen last for `alias` of the open script, in this session or an earlier one.
+    pub(super) fn chosen_reader(&self, alias: &str) -> Option<&String> {
+        self.js
+            .as_ref()?
+            .values
+            .get(&format!("{READER_FIELD}{alias}"))
+            .or_else(|| self.remembered_reader(alias))
+    }
+
+    /// The reader chosen for `alias` of the open script in an earlier session.
+    fn remembered_reader(&self, alias: &str) -> Option<&String> {
+        let path = &self.js.as_ref()?.path;
+        self.settings
+            .script_readers
+            .iter()
+            .find(|(p, a, _)| p == path && a == alias)
+            .map(|(_, _, r)| r)
+    }
+
+    /// Remembers the readers chosen for the open script's aliases, in the settings.
+    fn remember_readers(&mut self, chosen: &[(String, String)]) {
+        let Some(path) = self.js.as_ref().map(|j| j.path.clone()) else {
+            return;
+        };
+        let before = self.settings.script_readers.clone();
+        self.settings.remember_readers(&path, chosen);
+        if self.settings.script_readers != before {
+            self.keep_settings("The choice of readers");
+        }
+    }
+
+    /// Connects the readers of the script's aliases after the first, as chosen in the form.
+    fn js_readers(
         &mut self,
         r: &mut JsRun,
-        target: Target,
-        apdu: Vec<u8>,
-        expected: Option<String>,
-        follow_up: Option<bool>,
-        plain: Option<Vec<u8>>,
-        reply: Sender<Result<Exchange, String>>,
+        aliases: Vec<String>,
+        reply: Sender<Result<(), String>>,
     ) {
+        let names = r.chosen.clone();
+        if names.len() + 1 != aliases.len() {
+            let _ = reply.send(Err("the script's readers weren't chosen".into()));
+            return;
+        }
+        r.aliases = aliases.clone();
+        r.waiting = true;
+        self.worker.call(
+            move |d| {
+                let Devices {
+                    system,
+                    card,
+                    readers,
+                    ..
+                } = d;
+                let system = system.as_mut().ok_or(card::NO_CONNECTION)?;
+                let rd = readers.as_mut().ok_or(NO_RUN)?;
+                rd.connect(system.as_mut(), &aliases, &names)?;
+                let text = rd.connected_text(card);
+                let atrs = extra_atrs(rd);
+                Ok((text, atrs))
+            },
+            move |app: &mut ApduStudio, answer| {
+                let answer = answer
+                    .map_err(|e| e.to_string())
+                    .and_then(|a: Result<_, String>| a);
+                match answer {
+                    Ok((text, atrs)) => {
+                        app.js_note(&text);
+                        app.transcript.note_other_readers(text, atrs);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(e) => drop(reply.send(Err(e))),
+                }
+                if let Some(r) = app.js_run.as_mut() {
+                    r.waiting = false;
+                }
+            },
+        );
+    }
+
+    /// A line of the run's report, written to the log too.
+    fn js_note(&mut self, text: &str) {
+        if let Some(mut r) = self.js_run.take() {
+            self.with_session(&mut r, |s, log| s.note(Note::Info, text, log));
+            self.js_run = Some(r);
+        }
+    }
+
+    /// Connects a reader of the script again (`reconnect()`).
+    fn js_reconnect(
+        &mut self,
+        r: &mut JsRun,
+        alias: Option<String>,
+        how: Reconnect,
+        reply: Sender<Result<ReaderInfo, String>>,
+    ) {
+        let first = r.is_first(alias.as_deref());
+        r.waiting = true;
+        self.worker.call(
+            move |d| {
+                let Devices {
+                    system,
+                    card,
+                    readers,
+                    ..
+                } = d;
+                let system = system.as_mut().ok_or(card::NO_CONNECTION)?;
+                let rd = readers.as_mut().ok_or(NO_RUN)?;
+                let info = rd.reconnect(system.as_mut(), card, alias.as_deref(), how)?;
+                let protocol = card
+                    .as_ref()
+                    .and_then(|c| c.status().ok())
+                    .and_then(|s| s.protocol)
+                    .map(|p| format!("{p:?}"))
+                    .unwrap_or_else(|| "undefined".into());
+                Ok((info, rd.label(alias.as_deref()), rd.first.clone(), protocol))
+            },
+            move |app: &mut ApduStudio, answer| {
+                let answer = answer
+                    .map_err(|e| e.to_string())
+                    .and_then(|a: Result<_, String>| a);
+                match answer {
+                    Ok((info, label, conn, protocol)) => {
+                        let text = readers::reconnected_text(&label, how.disposition, &info);
+                        app.js_note(&text);
+                        let reset = how.disposition != Disp::Leave;
+                        if first {
+                            app.card_open = true;
+                            app.card_removed = false;
+                            app.card_info = Some(super::CardInfo {
+                                share: conn.share,
+                                proto: conn.proto,
+                                protocol,
+                                atr: info.atr.clone(),
+                            });
+                            if reset {
+                                app.transcript
+                                    .note_connected(text, &info.name, info.atr.clone());
+                            } else {
+                                app.transcript.note(Level::Info, text);
+                            }
+                        } else if reset {
+                            app.transcript.note_other_readers(
+                                text,
+                                vec![(info.name.clone(), info.atr.clone())],
+                            );
+                        } else {
+                            app.transcript.note(Level::Info, text);
+                        }
+                        let _ = reply.send(Ok(info));
+                    }
+                    Err(e) => drop(reply.send(Err(e))),
+                }
+                if let Some(r) = app.js_run.as_mut() {
+                    r.waiting = false;
+                }
+            },
+        );
+    }
+
+    /// Disconnects a reader of the script (`disconnect()`).
+    fn js_disconnect(
+        &mut self,
+        r: &mut JsRun,
+        alias: Option<String>,
+        disposition: Disp,
+        reply: Sender<Result<(), String>>,
+    ) {
+        let first = r.is_first(alias.as_deref());
+        r.waiting = true;
+        self.worker.call(
+            move |d| {
+                let Devices { card, readers, .. } = d;
+                let rd = readers.as_mut().ok_or(NO_RUN)?;
+                rd.disconnect(card, alias.as_deref(), disposition)?;
+                Ok(rd.label(alias.as_deref()))
+            },
+            move |app: &mut ApduStudio, answer| {
+                let answer = answer
+                    .map_err(|e| e.to_string())
+                    .and_then(|a: Result<_, String>| a);
+                match answer {
+                    Ok(label) => {
+                        let text = readers::disconnected_text(&label, disposition);
+                        app.js_note(&text);
+                        app.transcript.note(Level::Info, text);
+                        if first {
+                            app.card_open = false;
+                            app.card_info = None;
+                        }
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(e) => drop(reply.send(Err(e))),
+                }
+                if let Some(r) = app.js_run.as_mut() {
+                    r.waiting = false;
+                }
+            },
+        );
+    }
+
+    /// Sends a command of the script on the reader thread, to the reader of its alias.
+    fn js_send(&mut self, r: &mut JsRun, cmd: Outgoing, reply: Sender<Result<Exchange, String>>) {
         let Some(mut session) = r.session.take() else {
             let _ = reply.send(Err("the run is over".into()));
             return;
@@ -496,16 +847,19 @@ impl ApduStudio {
         self.worker.call(
             move |d| {
                 let mut lines: Vec<String> = Vec::new();
-                let (ex, done) = session.send(
-                    target,
-                    &apdu,
-                    expected.as_deref(),
-                    follow_up,
-                    plain.as_deref(),
-                    d.link(),
-                    &mut |l| lines.push(l.to_string()),
-                );
-                (session, ex, done, lines, plain)
+                let alias = cmd.reader.as_deref();
+                let Devices { card, readers, .. } = d;
+                let sent = match readers.as_mut() {
+                    Some(rd) => rd
+                        .name(alias)
+                        .and_then(|name| Ok((rd.link(card, alias)?, name))),
+                    None => Ok((card.as_deref_mut().map(|c| c as _), String::new())),
+                };
+                let sent = sent.map(|(link, name)| {
+                    let (ex, done) = session.send(&cmd, link, &mut |l| lines.push(l.to_string()));
+                    (ex, done, name)
+                });
+                (session, sent, lines, cmd)
             },
             move |app: &mut ApduStudio, answer| {
                 let Some(r) = app.js_run.as_mut() else {
@@ -513,11 +867,24 @@ impl ApduStudio {
                 };
                 r.waiting = false;
                 match answer {
-                    Ok((session, ex, done, lines, plain)) => {
+                    Ok((session, Err(e), _, _)) => {
+                        r.session = Some(session);
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok((session, Ok((ex, done, name)), lines, cmd)) => {
                         app.write_log_lines(&lines);
                         let id = app.record_js(&done);
-                        if let Some(p) = plain {
+                        if let Some(p) = cmd.plain {
                             app.transcript.set_plain(id, p);
+                        }
+                        if let Some(alias) = cmd.reader {
+                            app.transcript.set_via(
+                                id,
+                                Via {
+                                    alias,
+                                    reader: name,
+                                },
+                            );
                         }
                         if let Some(r) = app.js_run.as_mut() {
                             r.session = Some(session);
@@ -552,6 +919,7 @@ impl ApduStudio {
                 reply,
                 mismatch,
                 legs,
+                ..
             } => {
                 let channel = match target {
                     Target::Card => Channel::Card,
@@ -581,6 +949,22 @@ impl ApduStudio {
     /// The script ended: its report's end, and why it stopped.
     fn finish_js(&mut self, mut r: JsRun, end: End) {
         self.dialogs.retain(|d| !d.is_script_question());
+        // The readers other than the connected card's are disconnected, the cards left as
+        // they are.
+        self.worker.call_quiet(
+            |d| {
+                d.readers
+                    .take()
+                    .map(|mut rd| rd.close(Disp::Leave))
+                    .unwrap_or_default()
+            },
+            |app: &mut ApduStudio, failed| {
+                for f in failed.unwrap_or_default() {
+                    app.transcript
+                        .note(Level::Warning, format!("Disconnect failed: {f}"));
+                }
+            },
+        );
         let summary = self.with_session(&mut r, |s, log| s.finish(&end, log));
         if let Some(js) = self.js.as_mut() {
             js.progress = None;
@@ -639,13 +1023,25 @@ impl ApduStudio {
             return;
         }
         let mut values = Vec::new();
+        let mut chosen = Vec::new();
         for (f, t) in fields.iter().zip(&texts) {
             if let Some(js) = self.js.as_mut() {
                 js.values.insert(f.name.clone(), t.clone());
             }
+            if let Some(alias) = f.name.strip_prefix(READER_FIELD) {
+                chosen.push((alias.to_string(), t.clone()));
+                continue;
+            }
             match f.parse(t) {
                 Ok(v) => values.push(v),
                 Err(e) => values.push(Value::Text(e)),
+            }
+        }
+        if !chosen.is_empty() {
+            // The first is the connected card: nothing to remember.
+            self.remember_readers(&chosen[1..]);
+            if let Some(r) = self.js_run.as_mut() {
+                r.chosen = chosen.into_iter().skip(1).map(|(_, t)| t).collect();
             }
         }
         match reply {

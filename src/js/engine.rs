@@ -171,6 +171,8 @@ pub(super) struct State {
     pub running: Cell<bool>,
     /// The engine of the registered decoders: they only read the exchanges.
     pub decoder: bool,
+    /// The aliases of the script's readers (`meta.readers`); empty: the connected card only.
+    pub aliases: RefCell<Vec<String>>,
 }
 
 // SAFETY: State holds no JavaScript value, so it lives as long as anything.
@@ -194,6 +196,7 @@ impl State {
             places: RefCell::new(places),
             running: Cell::new(false),
             decoder: true,
+            aliases: RefCell::new(Vec::new()),
         }
     }
 
@@ -386,6 +389,7 @@ fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) 
             places: RefCell::new(places),
             running: Cell::new(false),
             decoder: false,
+            aliases: RefCell::new(Vec::new()),
         };
         if ctx.store_userdata(state).is_err() {
             return End::NotStarted("the JavaScript engine can't start".into());
@@ -459,11 +463,28 @@ fn load_and_call<'js>(ctx: &Ctx<'js>, path: &Path) -> rquickjs::Result<End> {
         Ok(Err(why)) => return Ok(End::NotStarted(why)),
         Err(_) => return Ok(End::Stopped),
     };
+    if !meta.readers.is_empty() {
+        let connected = with_state(ctx, |s| {
+            *s.aliases.borrow_mut() = meta.readers.clone();
+            s.call(|reply| Request::Readers {
+                aliases: meta.readers.clone(),
+                reply,
+            })
+        });
+        match connected {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => return Ok(End::NotStarted(why)),
+            Err(_) => return Ok(End::Stopped),
+        }
+    }
     let args = Object::new(ctx.clone())?;
     for (f, v) in fields.iter().zip(values) {
         args.set(f.name.as_str(), native::value_to_js(ctx, &v)?)?;
     }
-    with_state(ctx, |s| s.running.set(true));
+    with_state(ctx, |s| {
+        s.running.set(true);
+        s.tell(Request::Begin(Instant::now()));
+    });
     loop {
         call_main(&main, &args)?;
         let more = with_state(ctx, |s| s.call(|reply| Request::IterationDone { reply }));
@@ -525,10 +546,50 @@ fn read_meta(ns: &Object) -> Result<Meta, String> {
     let api: Option<f64> = o
         .get("api")
         .map_err(|_| "meta.api is a number".to_string())?;
+    let readers: Option<Vec<String>> = o.get("readers").map_err(|_| READERS.to_string())?;
+    let readers = readers.unwrap_or_default();
+    check_aliases(&readers)?;
     Ok(Meta {
         description: description.unwrap_or_default(),
         api: api.unwrap_or(0.0) as u32,
+        readers,
     })
+}
+
+const READERS: &str =
+    "meta.readers is a list of aliases, one per reader: readers: [\"card\", \"sam\"]";
+/// The most readers a script may use.
+pub const MAX_READERS: usize = 8;
+
+/// An alias of `meta.readers`: a letter, then letters, digits, `_` or `-`, 16 characters at most.
+pub fn is_alias(a: &str) -> bool {
+    a.len() <= 16
+        && a.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// `meta.readers`: up to 8 different aliases, each a letter then letters, digits, `_` or
+/// `-`, 16 characters at most, so that the report and `--reader ALIAS=R` can name them.
+fn check_aliases(aliases: &[String]) -> Result<(), String> {
+    if aliases.len() > MAX_READERS {
+        return Err(format!(
+            "meta.readers names {} readers: {MAX_READERS} at most",
+            aliases.len()
+        ));
+    }
+    for (i, a) in aliases.iter().enumerate() {
+        if !is_alias(a) {
+            return Err(format!(
+                "meta.readers: \"{a}\" isn't an alias (a letter, then letters, digits, _ or -, \
+                 16 characters at most)"
+            ));
+        }
+        if aliases[..i].iter().any(|b| b.eq_ignore_ascii_case(a)) {
+            return Err(format!("meta.readers names \"{a}\" twice"));
+        }
+    }
+    Ok(())
 }
 
 fn read_params(ns: &Object) -> Result<Vec<Field>, String> {
