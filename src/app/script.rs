@@ -13,6 +13,7 @@ use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::dialogs::{Dialog, FormReply};
+use super::editor;
 use super::transcript::{Channel, Level, Verdict};
 use super::ApduStudio;
 use crate::card;
@@ -56,6 +57,8 @@ pub(super) struct JsScript {
     pub(super) progress: Option<(f64, f64, String)>,
     /// Where the last run stopped on an error.
     pub(super) failure: Option<Location>,
+    /// The editor **Open in ...** uses.
+    pub(super) editor: editor::Found,
 }
 
 /// A JavaScript run going on.
@@ -145,6 +148,7 @@ impl ApduStudio {
             steps: Vec::new(),
             progress: None,
             failure: None,
+            editor: editor::find(self.settings.editor.as_deref()),
         });
     }
 
@@ -612,8 +616,55 @@ impl ApduStudio {
             Some(l) => (l.file.clone(), Some((l.line, l.column))),
             None => (js.path.clone(), None),
         };
-        if let Err(e) = open_in_editor(&file, place) {
-            self.message(format!("Can't open {}: {e}", file.display()));
+        let editor = &js.editor.editor;
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match editor.open(&file, place) {
+            Ok(()) => self.status = format!("Opened {name} in {}.", editor.name),
+            Err(e) => {
+                let e = format!("Can't open {} in {}: {e}", file.display(), editor.name);
+                self.message(e);
+            }
+        }
+    }
+
+    /// Chooses the program scripts open in, kept in the settings.
+    pub(super) fn choose_editor(&mut self) {
+        let mut dlg = rfd::FileDialog::new().set_title("The program scripts open in");
+        if cfg!(windows) {
+            dlg = dlg
+                .add_filter("Programs (*.exe, *.cmd, *.bat)", &["exe", "cmd", "bat"])
+                .add_filter("All files", &["*"]);
+        }
+        let start = match self.settings.editor.as_ref().and_then(|p| p.parent()) {
+            Some(dir) if dir.is_dir() => Some(dir.to_path_buf()),
+            _ if cfg!(windows) => std::env::var_os("ProgramFiles").map(PathBuf::from),
+            _ if cfg!(target_os = "macos") => Some(PathBuf::from("/Applications")),
+            _ => None,
+        };
+        if let Some(dir) = start {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(path) = dlg.pick_file() else { return };
+        self.settings.editor = Some(path);
+        self.keep_settings("The editor");
+        self.find_editor();
+    }
+
+    /// Goes back to the default editor.
+    pub(super) fn default_editor(&mut self) {
+        self.settings.editor = None;
+        self.keep_settings("The editor");
+        self.find_editor();
+    }
+
+    fn find_editor(&mut self) {
+        let found = editor::find(self.settings.editor.as_deref());
+        self.status = format!("Scripts open in {}.", found.editor.name);
+        if let Some(js) = self.js.as_mut() {
+            js.editor = found;
         }
     }
 
@@ -641,48 +692,4 @@ impl ApduStudio {
             self.open_js(path);
         }
     }
-}
-
-/// A program on the PATH, if there is one.
-fn on_path(name: &str) -> Option<PathBuf> {
-    let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{name}.cmd"), format!("{name}.exe")]
-    } else {
-        vec![name.to_string()]
-    };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .find(|p| p.is_file())
-}
-
-/// Opens `file` in Visual Studio Code at `place` (line, column) when it is installed, else in
-/// the system's application for it.
-fn open_in_editor(file: &Path, place: Option<(u32, u32)>) -> Result<(), String> {
-    let mut cmd = if let Some(code) = on_path("code") {
-        let mut c = std::process::Command::new(code);
-        match place {
-            Some((line, col)) => c.arg("-g").arg(format!("{}:{line}:{col}", file.display())),
-            None => c.arg(file),
-        };
-        c
-    } else if cfg!(windows) {
-        let mut c = std::process::Command::new("explorer");
-        c.arg(file);
-        c
-    } else if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        c.arg(file);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(file);
-        c
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window for code.cmd.
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }

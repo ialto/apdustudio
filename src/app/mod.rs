@@ -16,6 +16,7 @@ mod actions;
 mod detail;
 mod dialogs;
 mod editing;
+mod editor;
 mod files;
 mod help;
 mod main_view;

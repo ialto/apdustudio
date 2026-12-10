@@ -29,8 +29,10 @@ major number.
   - `console`: messages in the exchanges and the report, bytes in hex.
   - Libraries imported from folders set in the Script panel (kept in the settings) or given
     with `--lib`.
-  - Errors name their file, line and column; **Open in editor** goes there (VS Code when
-    `code` is on the PATH).
+  - Errors name their file, line and column; **Open in** goes there, in the editor chosen in
+    the Script panel, else Visual Studio Code, else Notepad (TextEdit on macOS); never in
+    Windows' own action for `.js` files, which runs them. Visual Studio Code, Cursor, Sublime
+    Text, Zed, Notepad++ and the JetBrains IDEs go to the line.
 - `apdustudio-cli run`: `--param`, `--lib`, `--out`, `--allow-read`, `--allow-write` and
   `--no-input` for JavaScript scripts; `--json` (the run as JSON lines) and `--timeout` for
   both kinds of scripts.

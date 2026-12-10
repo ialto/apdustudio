@@ -236,7 +236,11 @@ export default function ({ key }) {
   `.expect()` stop the run on a failure; `expect.soft()` and `.check()` count it and go on.
 - The window opens `.js` files: the Script panel shows the description, the parameters (asked in
   a form before the run) and the steps. The script is edited in your editor; ApduStudio reads it
-  again when it is saved, and **Open in editor** goes to the line where a run stopped.
+  again when it is saved, and **Open in** goes to the line where a run stopped. The editor is
+  the program chosen in the Script panel, else Visual Studio Code when it is installed, else
+  Notepad (TextEdit on macOS, the desktop's application on Linux); never Windows' own action for
+  `.js` files, which runs them. Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the
+  JetBrains IDEs go to the line.
 - A script reads in its folder, the library folders and its output folder (`out/` beside it),
   and writes in its output folder. Elsewhere, the window asks, and `apdustudio-cli` needs
   `--allow-read` or `--allow-write`.
@@ -291,8 +295,9 @@ output and exit code on Windows. `--version` prints the version and the build.
 
 ## Settings
 
-The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box and the
-JavaScript library folders are kept for the next runs, in `ApduStudio.toml`:
+The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box, the
+JavaScript library folders and the editor scripts open in are kept for the next runs, in
+`ApduStudio.toml`:
 
 | System | File |
 |---|---|
@@ -309,6 +314,8 @@ theme = "dark"
 follow_up = false
 # the folders JavaScript scripts import libraries from
 libraries = ['C:\cards\lib']
+# the program JavaScript scripts open in
+editor = 'C:\Program Files\Notepad++\notepad++.exe'
 ```
 
 - The file is written when a setting changes, through a temporary file renamed over the old

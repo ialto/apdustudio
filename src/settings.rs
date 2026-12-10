@@ -24,6 +24,8 @@ pub struct Settings {
     pub follow_up: bool,
     /// The folders JavaScript scripts import libraries from, in order.
     pub libraries: Vec<PathBuf>,
+    /// The program JavaScript scripts open in (**Open in ...**); None: the default one.
+    pub editor: Option<PathBuf>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
@@ -34,6 +36,7 @@ impl Default for Settings {
             theme: ThemePreference::System,
             follow_up: false,
             libraries: Vec::new(),
+            editor: None,
             version: VERSION,
         }
     }
@@ -115,6 +118,7 @@ pub fn parse(text: &str) -> Settings {
                 _ => {}
             },
             "libraries" => s.libraries = strings(raw).into_iter().map(PathBuf::from).collect(),
+            "editor" => s.editor = strings(raw).into_iter().next().map(PathBuf::from),
             _ => {}
         }
     }
@@ -131,27 +135,45 @@ pub fn to_text(s: &Settings) -> String {
         s.follow_up
     );
     if !s.libraries.is_empty() {
-        // Literal strings ('...'): a Windows path's backslashes stay as they are.
-        let list: Vec<String> = s
-            .libraries
-            .iter()
-            .map(|l| format!("'{}'", l.display()))
-            .collect();
+        let list: Vec<String> = s.libraries.iter().map(|l| quoted(l)).collect();
         text.push_str(&format!(
             "# the folders JavaScript scripts import libraries from\nlibraries = [{}]\n",
             list.join(", ")
         ));
     }
+    if let Some(e) = &s.editor {
+        text.push_str(&format!(
+            "# the program JavaScript scripts open in\neditor = {}\n",
+            quoted(e)
+        ));
+    }
     text
 }
 
+/// A path as a TOML string: literal ('...') so that a Windows path's backslashes stay as they
+/// are, or basic ("...", escaped) when it holds a quote, as in C:\Users\O'Brien.
+fn quoted(p: &Path) -> String {
+    let s = p.display().to_string();
+    if s.contains('\'') {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        format!("'{s}'")
+    }
+}
+
 /// The strings of a TOML array written on one line, in single or double quotes: `['a', "b"]`.
+/// In double quotes, `\\` and `\"` stand for `\` and `"`; another backslash stays as it is, so
+/// a hand-written "C:\cards" keeps its path.
 fn strings(array: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut quote: Option<char> = None;
     let mut current = String::new();
-    for c in array.chars() {
+    let mut chars = array.chars().peekable();
+    while let Some(c) = chars.next() {
         match quote {
+            Some('"') if c == '\\' && matches!(chars.peek(), Some('\\' | '"')) => {
+                current.extend(chars.next());
+            }
             Some(q) if c == q => {
                 out.push(std::mem::take(&mut current));
                 quote = None;
@@ -212,6 +234,7 @@ pub mod tests {
                     theme,
                     follow_up,
                     libraries: vec![PathBuf::from(r"C:\cards\lib"), PathBuf::from("/opt/cards")],
+                    editor: Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe")),
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -233,6 +256,23 @@ pub mod tests {
     }
 
     #[test]
+    fn paths_with_quotes_are_read_back_as_written() {
+        let s = Settings {
+            libraries: vec![
+                PathBuf::from(r"C:\Users\O'Brien\lib"),
+                PathBuf::from("/opt/a\"b"),
+            ],
+            editor: Some(PathBuf::from(r"C:\Users\O'Brien\editor.exe")),
+            ..Settings::default()
+        };
+        assert_eq!(parse(&to_text(&s)), s);
+        // Written by hand, backslashes unescaped: the path stays as it is.
+        let s = parse(r#"editor = "C:\tools\ed.exe""#);
+        assert_eq!(s.editor, Some(PathBuf::from(r"C:\tools\ed.exe")));
+        assert_eq!(parse("").editor, None);
+    }
+
+    #[test]
     fn a_newer_file_is_read_but_flagged() {
         let s = parse("version = 7\ntheme = \"dark\"\nzoom = 2\n");
         assert_eq!(s.theme, ThemePreference::Dark);
@@ -249,6 +289,7 @@ pub mod tests {
             theme: ThemePreference::Light,
             follow_up: true,
             libraries: Vec::new(),
+            editor: None,
             version: VERSION,
         };
         save(&path, &s).expect("save");

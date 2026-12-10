@@ -323,9 +323,9 @@ console.log("challenge", r.data); // challenge 01 02 03 04 05 06 07 08
   parameters, the library folders, and the steps of the run going on.
 - **Run** (F5) asks the parameters, then runs the default function once per iteration. **Stop**
   (Esc) ends the run at once; a command on its way ends first. Step (F6) is for `.apdu` scripts.
-- **Open in editor** opens the script in Visual Studio Code when `code` is on the PATH (at the
-  line where the last run stopped), else in the system's application for `.js` files.
-  ApduStudio reads the script again when it is saved, and **Reload** reads it at once.
+- **Open in** opens the script in its editor (see [Editors](#editors)), at the line where the
+  last run stopped. ApduStudio reads the script again when it is saved, and **Reload** reads it
+  at once.
 - **Save** doesn't apply: the script is edited in your editor.
 
 ### In a terminal
@@ -418,6 +418,24 @@ apdustudio-cli init [DIR]
 writes `apdustudio.d.ts` and, if there is none, a `jsconfig.json` into DIR (by default the
 current folder). VS Code then completes the API and, with `// @ts-check` at the top of a script,
 checks it. TypeScript itself isn't run: write JavaScript, with JSDoc types where they help.
+
+In the window, a script opens in:
+
+1. the program chosen under **Editor** in the Script panel (**Choose...**; **Default** forgets
+   it), kept in `ApduStudio.toml`;
+2. else Visual Studio Code: `code` on the PATH, or where its installers put it;
+3. else Notepad on Windows, the text editor on macOS (`open -t`), the desktop's application on
+   Linux (`xdg-open`).
+
+Never Windows' own action for `.js` files: it runs them (Windows Script Host).
+
+| Editor | Goes to the line with |
+|---|---|
+| Visual Studio Code, VSCodium, Cursor, Windsurf | `-g file:line:column` |
+| Sublime Text, Zed | `file:line:column` |
+| Notepad++ | `-nLINE -cCOLUMN file` |
+| IntelliJ IDEA, WebStorm, PyCharm, Rider, CLion, RustRover, GoLand, PhpStorm | `--line L --column C file` |
+| Others, Notepad among them | The file only |
 
 ## Libraries
 

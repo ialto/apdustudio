@@ -516,10 +516,13 @@ impl ApduStudio {
         let progress = js.progress.clone();
         let failure = js.failure.clone();
         let libraries = self.settings.libraries.clone();
+        let found = js.editor.clone();
         let mut open = false;
         let mut reload = false;
         let mut add = false;
         let mut clear = false;
+        let mut choose = false;
+        let mut by_default = false;
         Frame::new()
             .fill(p.field)
             .stroke(Stroke::new(1.0, p.border))
@@ -530,9 +533,21 @@ impl ApduStudio {
                 ui.label(RichText::new(description).strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    let editor = &found.editor;
+                    let at = match (&failure, editor.goes_to_lines()) {
+                        (Some(_), true) => ", at the place its last run stopped".to_string(),
+                        (Some(l), false) => format!(
+                            ". {} doesn't go to a line: the last run stopped at line {}, column {}",
+                            editor.name, l.line, l.column
+                        ),
+                        (None, _) => String::new(),
+                    };
                     open = ui
-                        .button("Open in editor")
-                        .on_hover_text("Opens the script, at the place its last run stopped. ApduStudio reads it again when it is saved.")
+                        .button(format!("Open in {}", editor.name))
+                        .on_hover_text(format!(
+                            "Opens the script in {}{at}. ApduStudio reads it again when it is saved.",
+                            editor.name
+                        ))
                         .clicked();
                     reload = ui.add_enabled(idle, egui::Button::new("Reload")).clicked();
                 });
@@ -572,6 +587,35 @@ impl ApduStudio {
                     ui.label(RichText::new(l.display().to_string()).monospace());
                 }
                 ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Editor").color(p.weak));
+                    choose = ui
+                        .add_enabled(idle, egui::Button::new("Choose...").small())
+                        .on_hover_text("The program scripts open in")
+                        .clicked();
+                    by_default = ui
+                        .add_enabled(
+                            idle && (found.chosen || found.missing.is_some()),
+                            egui::Button::new("Default").small(),
+                        )
+                        .on_hover_text(super::editor::default_name())
+                        .clicked();
+                });
+                if let Some(m) = &found.missing {
+                    ui.label(
+                        RichText::new(format!("{} is missing: {} is used instead", m.display(), found.editor.name))
+                            .color(p.err),
+                    );
+                }
+                if found.chosen {
+                    ui.label(RichText::new(found.editor.shown()).monospace());
+                } else {
+                    ui.label(
+                        RichText::new(format!("Default: {}, {}", found.editor.name, found.editor.shown()))
+                            .color(p.weak),
+                    );
+                }
+                ui.add_space(8.0);
                 ui.label(RichText::new("Steps").color(p.weak));
                 if let Some((done, total, text)) = &progress {
                     let f = if *total > 0.0 { (done / total).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -609,6 +653,12 @@ impl ApduStudio {
         }
         if clear {
             self.clear_libraries();
+        }
+        if choose {
+            self.choose_editor();
+        }
+        if by_default {
+            self.default_editor();
         }
     }
 

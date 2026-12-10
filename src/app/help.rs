@@ -369,8 +369,10 @@ pub(super) const TOPICS: &[Topic] = &[
         blocks: &[
             P("A JavaScript script computes its commands: cryptograms, secure messaging, loops, \
                decisions on the card's answers. Open (Ctrl+O) takes .js files: the Script panel \
-               shows the script's description and parameters. Edit it in your editor (Open in \
-               editor); ApduStudio reads it again when it is saved."),
+               shows the script's description and parameters. Edit it in your editor (Open \
+               in); ApduStudio reads it again when it is saved. The editor is the program \
+               chosen under Editor in the Script panel, else Visual Studio Code when it is \
+               installed, else Notepad."),
             Code("// @ts-check\nimport { reader, apdu, step, expect } from \"apdustudio\";\n\nexport const meta = { description: \"Reads a challenge\", api: 1 };\nexport const params = { length: { type: \"number\", min: 1, max: 8, default: 8 } };\n\nexport default function ({ length }) {\n  const card = reader();\n  step(\"Get a challenge\");\n  const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, length)).expect(\"90 00\");\n  expect(r.data).toHaveLength(length);\n  console.log(\"challenge\", r.data);\n}"),
             List(&[
                 "Run (F5) asks the parameters, then calls the default function once per iteration. Stop (Esc) ends it at once; a command on its way ends first.",
@@ -380,7 +382,7 @@ pub(super) const TOPICS: &[Topic] = &[
                 "prompt, confirm and choose open a dialog during the run.",
                 "A script reads in its folder, the library folders and its output folder (out/ beside it), and writes in its output folder; elsewhere, it asks.",
                 "Libraries (import \"calypso/intercode.js\") come from the library folders, set in the Script panel.",
-                "An error names its file, line and column; Open in editor goes there.",
+                "An error names its file, line and column; Open in goes there with Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the JetBrains IDEs.",
             ]),
             P("Modules: apdustudio (bytes, TLV, the card, checks), apdustudio/crypto (random, DES, \
                TDES, AES, CMAC, retail MAC, SHA, HMAC), apdustudio/ui (questions, progress), \
@@ -472,8 +474,9 @@ pub(super) const TOPICS: &[Topic] = &[
     Topic {
         title: "Settings",
         blocks: &[
-            P("The theme chosen in the top right (System, Light or Dark) and the Follow 61xx / \
-               6Cxx box are kept for the next runs, in ApduStudio.toml:"),
+            P("The theme chosen in the top right (System, Light or Dark), the Follow 61xx / \
+               6Cxx box, the JavaScript library folders and the editor scripts open in are kept \
+               for the next runs, in ApduStudio.toml:"),
             Rows(&[
                 ("Windows", "%APPDATA%\\ApduStudio\\ApduStudio.toml"),
                 ("Linux", "$XDG_CONFIG_HOME/apdu-studio/ApduStudio.toml, else ~/.config/apdu-studio/"),

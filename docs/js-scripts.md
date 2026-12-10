@@ -466,6 +466,10 @@ The 1.2.0 row of the table above, with these differences from the design:
 - A question cancelled in the window stops the run.
 - The library folders set in the window are kept in `ApduStudio.toml` (`libraries = [...]`) and
   read by `apdustudio-cli` after those of `--lib`.
+- **Open in** (the design's **Open in editor**) names the editor it opens: the program chosen
+  in the Script panel (`editor` in `ApduStudio.toml`), else Visual Studio Code, else Notepad,
+  TextEdit or the desktop's application. Never the system's own action for the file: on Windows
+  it runs `.js` files. Known editors go to the line and column.
 
 ## Decided
 
