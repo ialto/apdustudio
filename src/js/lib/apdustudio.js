@@ -583,9 +583,11 @@ export class ExchangeError extends Error {
 
 /** An answer to a command. */
 export class Response {
-  constructor(number, target, command, reply, took) {
+  constructor(number, target, command, reply, took, reader) {
     /** Its number in the run (the report's [n]). */
     this.number = number;
+    /** The alias of its reader, in a script with several readers (meta.readers). */
+    this.reader = reader ?? undefined;
     this.command = command;
     /** The whole answer, status word included. */
     this.bytes = reply;
@@ -642,7 +644,10 @@ export class Response {
 
 const OPTIONS = ["step", "expect", "followUp", "plain", "decode"];
 
-function sendTo(target, command, options = {}) {
+function sendTo(target, command, options = {}, alias = null, code = null) {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("send: the options are an object, such as { expect: \"90 00\" }");
+  }
   for (const k of Object.keys(options)) {
     if (!OPTIONS.includes(k)) throw new TypeError(`send: unknown option "${k}" (this version knows ${OPTIONS.join(", ")})`);
   }
@@ -655,9 +660,9 @@ function sendTo(target, command, options = {}) {
   const expected = options.expect === undefined ? null : String(options.expect);
   const followUp = options.followUp === undefined ? null : Boolean(options.followUp);
   const plain = options.plain === undefined || options.plain === null ? null : bytes(options.plain);
-  const r = native.send(target, cmd, expected, followUp, plain);
+  const r = native.send(target, cmd, { expected, followUp, plain, reader: alias, code });
   if (r.error !== undefined) throw new ExchangeError(`[${r.number}] no answer: ${r.error}`);
-  const response = new Response(r.number, target, cmd, r.reply, r.took);
+  const response = new Response(r.number, target, cmd, r.reply, r.took, alias);
   if (r.mismatch) throw new ExpectationError(`[${r.number}] expected ${expected}: ${r.mismatch}`);
   // An answer without data (6A 82, say) has nothing to decode.
   if (decode && response.data.length) {
@@ -670,34 +675,135 @@ function sendTo(target, command, options = {}) {
   return response;
 }
 
+const DISPOSITIONS = ["leave", "reset", "unpower"];
+const SHARES = ["shared", "exclusive", "direct"];
+const PROTOCOLS = ["T0", "T1", "any"];
+
+function oneOf(what, value, allowed) {
+  if (!allowed.includes(value)) {
+    throw new TypeError(`${what} is ${allowed.map((a) => `"${a}"`).join(", ")}: not ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+/** The script's aliases (meta.readers) once it runs; null while it loads. */
+function aliases() {
+  return native.readers() ?? null;
+}
+
+/** The alias a reader stands for: `given`, or the first of meta.readers; null for the only one. */
+function aliasOf(given) {
+  const all = aliases();
+  if (all === null) return given ?? null;
+  if (given === undefined) return all.length ? all[0] : null;
+  if (!all.length) {
+    throw new TypeError(
+      `reader("${given}"): the script names no readers: add export const meta = { readers: ["card", "${given}"] }, ` +
+        "or use reader() for the connected card",
+    );
+  }
+  if (!all.includes(given)) {
+    throw new TypeError(`reader("${given}"): the script's readers are ${all.join(", ")} (meta.readers)`);
+  }
+  return given;
+}
+
 class Reader {
-  /** Sends a command to the card; options: step, expect. */
-  send(command, options) {
-    return sendTo("card", command, options);
+  #given;
+
+  constructor(given) {
+    this.#given = given;
   }
 
-  /** Sends a CCID escape command to the reader. */
-  control(command, options) {
-    return sendTo("reader", command, options);
+  /** Its alias in meta.readers; undefined in a script that uses the connected card only. */
+  get alias() {
+    return aliasOf(this.#given) ?? undefined;
+  }
+
+  /** Sends a command to the card; options: step, expect, followUp, plain, decode. */
+  send(command, options) {
+    return sendTo("card", command, options, aliasOf(this.#given));
+  }
+
+  /**
+   * Sends a CCID escape command to the reader, with the control code the reader lists (else the
+   * system's IOCTL_CCID_ESCAPE), or `code`: control(command, code) or
+   * control(command, { code, step, expect }).
+   */
+  control(command, options = {}) {
+    const given = typeof options === "number" ? { code: options } : options;
+    if (given === null || typeof given !== "object") {
+      throw new TypeError("control: the second argument is a control code or the options");
+    }
+    const { code, ...rest } = given;
+    if (code !== undefined && !(Number.isInteger(code) && code >= 0 && code <= 0xffffffff)) {
+      throw new TypeError(
+        `control: the code is a whole number from 0 to 0xFFFFFFFF, not ${JSON.stringify(code)} ` +
+          "(controlCode(3500) gives SCARD_CTL_CODE(3500) on this system)",
+      );
+    }
+    return sendTo("reader", command, rest, aliasOf(this.#given), code ?? null);
   }
 
   /** The card's ATR. */
   get atr() {
-    return native.reader().atr;
+    return native.reader(aliasOf(this.#given)).atr;
   }
 
   /** The reader's name. */
   get name() {
-    return native.reader().name;
+    return native.reader(aliasOf(this.#given)).name;
+  }
+
+  /**
+   * Connects again: the card reset (by default), unpowered or left as it is first; share and
+   * protocol default to the connection's. A disconnected reader is connected anew.
+   */
+  reconnect(options = {}) {
+    if (options === null || typeof options !== "object") {
+      throw new TypeError('reconnect: the options are an object, such as { disposition: "unpower" }');
+    }
+    for (const k of Object.keys(options)) {
+      if (!["share", "protocol", "disposition"].includes(k)) {
+        throw new TypeError(`reconnect: unknown option "${k}" (it knows share, protocol, disposition)`);
+      }
+    }
+    const disposition = oneOf("reconnect: disposition", options.disposition ?? "reset", DISPOSITIONS);
+    const share = options.share === undefined ? null : oneOf("reconnect: share", options.share, SHARES);
+    const protocol =
+      options.protocol === undefined ? null : oneOf("reconnect: protocol", options.protocol, PROTOCOLS);
+    native.reconnect(aliasOf(this.#given), disposition, share, protocol);
+    return this;
+  }
+
+  /** Disconnects: the card left as it is (by default), reset or unpowered. */
+  disconnect(disposition = "leave") {
+    native.disconnect(aliasOf(this.#given), oneOf("disconnect: disposition", disposition, DISPOSITIONS));
   }
 }
 
-const connected = new Reader();
+const readersByAlias = new Map();
 
-/** The connected card. */
+/**
+ * A reader: reader() is the connected card, or the first of meta.readers; reader(alias) one of
+ * meta.readers.
+ */
 export function reader(alias) {
-  if (alias !== undefined) throw new TypeError("this version has one reader: reader() is the connected card");
-  return connected;
+  if (alias !== undefined && typeof alias !== "string") {
+    throw new TypeError("reader(alias): the alias is text, one of meta.readers");
+  }
+  // reader() and reader("card") are the same object once the aliases are known.
+  const key = aliasOf(alias) ?? alias ?? "";
+  if (!readersByAlias.has(key)) readersByAlias.set(key, new Reader(alias));
+  return readersByAlias.get(key);
+}
+
+/** SCARD_CTL_CODE(n) on this system: 0x310000 | n << 2 on Windows, 0x42000000 + n elsewhere. */
+export function controlCode(n) {
+  if (!(Number.isInteger(n) && n >= 0 && n <= 0xfff)) {
+    throw new TypeError(`controlCode: n is a whole number from 0 to 4095, not ${JSON.stringify(n)}`);
+  }
+  return native.ctlCode(n);
 }
 
 /** Describes the commands that follow, in the report and the exchanges. */

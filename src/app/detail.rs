@@ -9,7 +9,7 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, Id, Layout, RichText, TextStyle, TextWrapMode, Ui};
 
-use super::transcript::{channel_label, clock, hex, Body, Channel, Decoded, Entry, Verdict};
+use super::transcript::{clock, exchange_label, hex, Body, Channel, Decoded, Entry, Verdict};
 use super::widgets::Palette;
 use super::ApduStudio;
 use crate::decode::{self, Field, Span};
@@ -120,14 +120,20 @@ impl ApduStudio {
                     verdict,
                     plain,
                     decoded,
+                    via,
                 } => {
                     let took = took
                         .map(|d| format!("{} ms", d.as_millis()))
                         .unwrap_or_else(|| "-".into());
-                    ui.label(
-                        RichText::new(format!("{}  ·  {took}", channel_label(*channel)))
-                            .color(p.weak),
-                    );
+                    let to = match via {
+                        Some(v) => format!(
+                            "{}  ·  {}",
+                            exchange_label(*channel, Some(v)),
+                            v.reader
+                        ),
+                        None => exchange_label(*channel, None),
+                    };
+                    ui.label(RichText::new(format!("{to}  ·  {took}")).color(p.weak));
                     ui.add_space(4.0);
                     // A CCID escape goes to the reader in its maker's format: nothing to decode.
                     let iso = *channel == Channel::Card;
@@ -343,9 +349,13 @@ pub(super) fn detail_text(e: &Entry) -> String {
             verdict,
             plain,
             decoded,
+            via,
             ..
         } => {
             let iso = *channel == Channel::Card;
+            if let Some(v) = via {
+                s.push_str(&format!("Reader: {} ({})\n", v.alias, v.reader));
+            }
             if let Some(clear) = plain {
                 section(s, PLAIN, clear, Some(decode::command(clear)));
             }
@@ -677,6 +687,7 @@ mod tests {
             verdict: Verdict::Failed("Compare error!".into()),
             plain: None,
             decoded: Vec::new(),
+            via: None,
         });
         let text = detail_text(&e);
         assert!(
@@ -695,10 +706,30 @@ mod tests {
             verdict: Verdict::Unchecked,
             plain: None,
             decoded: Vec::new(),
+            via: None,
         });
         assert_eq!(
             detail_text(&escape),
             "Command: 01 02\n\nAnswer: no answer\n"
+        );
+        // In a script with several readers, the alias and the reader come first.
+        let sam = entry(Body::Exchange {
+            channel: Channel::Escape,
+            sent: vec![0x01, 0x02],
+            reply: Err("no answer".into()),
+            took: None,
+            verdict: Verdict::Unchecked,
+            plain: None,
+            decoded: Vec::new(),
+            via: Some(super::super::transcript::Via {
+                alias: "sam".into(),
+                reader: "SAM Reader 0".into(),
+            }),
+        });
+        assert!(
+            detail_text(&sam).starts_with("Reader: sam (SAM Reader 0)\n\nCommand: 01 02\n"),
+            "{}",
+            detail_text(&sam)
         );
     }
 }

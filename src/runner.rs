@@ -20,6 +20,7 @@
 //! Time: 164 ms in all, 164 ms per iteration
 //! ```
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::card;
@@ -84,6 +85,8 @@ pub enum Outcome {
     /// Sent to the card (SCardTransmit) or the reader (CCID escape).
     Sent {
         target: Target,
+        /// The alias of the reader it went to, in a script with several readers.
+        reader: Option<String>,
         apdu: Vec<u8>,
         /// The answer and how long it took, or why there is none.
         reply: Result<(Vec<u8>, Duration), String>,
@@ -164,8 +167,9 @@ pub struct Run {
     /// A JavaScript script's checks (`expect`).
     checks_passed: u32,
     checks_failed: u32,
-    /// The reader's CCID escape code, looked up at the first reader command.
-    escape: Option<card::EscapeCode>,
+    /// Each reader's CCID escape code, looked up at its first reader command: by alias, ""
+    /// for the only reader.
+    escape: HashMap<String, card::EscapeCode>,
     /// The clear command the next one wraps, as a script gave it: reported under it.
     plain: Option<String>,
     iter_start: Instant,
@@ -188,6 +192,13 @@ fn row(label: &str, text: &str) -> String {
 }
 
 impl Run {
+    /// The run's time, and the first iteration's, count from `at`: a JavaScript script's
+    /// first call, after the forms and questions that came before it.
+    pub fn restart_clock(&mut self, at: Instant) {
+        self.all_start = at;
+        self.iter_start = at;
+    }
+
     /// Starts a run of `iterations` (at least 1) over the script in `file`. Returns the run and
     /// the report's first lines, to write in the log.
     pub fn start(file: &str, iterations: u32) -> (Run, String) {
@@ -209,7 +220,7 @@ impl Run {
             status_patterns: false,
             checks_passed: 0,
             checks_failed: 0,
-            escape: None,
+            escape: HashMap::new(),
             plain: None,
             iter_start: now,
             all_start: now,
@@ -291,7 +302,12 @@ impl Run {
             "" => format!("[{}]\n", idx + 1),
             d => format!("[{}] {d}\n", idx + 1),
         };
-        block.push_str(&row(cmd.target.keyword(), cmd.text.trim()));
+        let label = match (&cmd.reader, cmd.target) {
+            (Some(alias), Target::Card) => alias.clone(),
+            (Some(alias), Target::Reader) => format!("{alias} reader"),
+            (None, target) => target.keyword().to_string(),
+        };
+        block.push_str(&row(&label, cmd.text.trim()));
         if let Some(p) = self.plain.take() {
             block.push_str(&row("plain", &p));
         }
@@ -334,10 +350,18 @@ impl Run {
                         (f.answer, f.legs)
                     }
                     (Some(link), Target::Reader) => {
-                        let code = *self.escape.get_or_insert_with(|| card::escape_code(link));
+                        let key = cmd.reader.clone().unwrap_or_default();
+                        let code = match cmd.code {
+                            Some(c) => c,
+                            None => self
+                                .escape
+                                .entry(key)
+                                .or_insert_with(|| card::escape_code(link))
+                                .code(),
+                        };
                         let t = Instant::now();
                         let r = link
-                            .control(code.code(), &apdu, settings.response_buffer)
+                            .control(code, &apdu, settings.response_buffer)
                             .map(|r| (r, t.elapsed()))
                             .map_err(card::ExchangeError::Reader);
                         (r, Vec::new())
@@ -409,6 +433,7 @@ impl Run {
                 };
                 Outcome::Sent {
                     target: cmd.target,
+                    reader: cmd.reader.clone(),
                     apdu,
                     reply,
                     mismatch,

@@ -97,7 +97,7 @@ What changes from one system to another:
 | `--expert` | A run doesn't check the card's ATR against the script's `atr:` line |
 | `--no-times` | No durations in the log |
 | `--command-buffer N`, `--response-buffer N` | The longest command / answer, 1000–65536 bytes (default 65536) |
-| `--demo` | A simulated reader and card instead of PC/SC (try it with `examples/demo.apdu`) |
+| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/demo.apdu` and `examples/js/`) |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
 | `script.apdu`, `script.js` | Opens this script at start |
@@ -249,6 +249,11 @@ export default function ({ key }) {
   fields with their bits. A library names its sector's BER-TLV tags with a dictionary given to
   `tlv()`, without reading BER-TLV again. `show()` shows a value (a dump, a tree, a table) and
   `form()` asks several values in one dialog.
+- A script that needs several readers, a card and a SAM say, names them in `meta.readers`
+  (`readers: ["card", "sam"]`) and reaches each with `reader("sam")`. The first is the connected
+  card; **Run** asks the others' readers (`--reader sam=R` in a terminal), and the exchanges and
+  the report name each command's alias. A reader also reconnects (`reconnect()`, the card reset
+  or unpowered), disconnects, and sends CCID escape commands with a control code of its choice.
 - **Registered decoders** decode every exchange, also those typed by hand or sent by a `.apdu`
   script: a JavaScript module that exports `decode(exchange, context)`, added with
   **Decoders** above the exchanges (or `--decoder` in a terminal). It gets the application
@@ -280,6 +285,7 @@ apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json
 | Option of `run` | Does |
 |---|---|
 | `--reader R` | The reader: its name, part of it, or its number in `readers` (default: the first) |
+| `--reader ALIAS=R` | The reader of an alias of a JavaScript script's `meta.readers` |
 | `--iterations N` | Run the script N times |
 | `--share shared\|exclusive`, `--protocol any\|t0\|t1` | How to connect |
 | `--follow-up` | Follow 61xx and 6Cxx, as the window's box does |

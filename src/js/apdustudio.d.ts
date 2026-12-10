@@ -1,4 +1,4 @@
-// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.3.0).
+// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.4.0).
 // `apdustudio-cli init` writes this file with a jsconfig.json, so an editor such as VS Code
 // completes and checks scripts (add `// @ts-check` at the top of a script).
 // Reference: https://github.com/ialto/apdustudio/blob/main/docs/js-api.md
@@ -33,11 +33,13 @@ type Meaning =
   | ((value: any) => string | { meaning?: string; problem?: string } | undefined)
   | Record<number | string, string>;
 
-/** A script's own description: `export const meta = { description, api }`. */
+/** A script's own description: `export const meta = { description, api, readers }`. */
 interface ScriptMeta {
   description?: string;
   /** The API version the script is written for: a newer one than ApduStudio's is refused. */
   api?: number;
+  /** The aliases of its readers, when it uses several: the first is the connected card. */
+  readers?: string[];
 }
 
 /** A parameter of a script (`export const params`) or a question (`prompt`): its type and limits. */
@@ -190,6 +192,8 @@ declare module "apdustudio" {
   export class Response {
     /** Its number in this iteration, as the report's [n]. */
     readonly number: number;
+    /** The alias of its reader, in a script with meta.readers; else undefined. */
+    readonly reader: string | undefined;
     readonly command: Uint8Array;
     /** The whole answer, status word included. */
     readonly bytes: Uint8Array;
@@ -217,20 +221,47 @@ declare module "apdustudio" {
     check(pattern: string): boolean;
   }
 
-  /** The connected card. */
+  export interface ControlOptions {
+    /** Describes the command, as step() does. */
+    step?: string;
+    /** Its expected answer, as `.expect()`. */
+    expect?: string;
+    /** The control code; by default, the one the reader lists, else the system's IOCTL_CCID_ESCAPE. */
+    code?: number;
+  }
+
+  export interface ReconnectOptions {
+    /** What happens to the card first: "reset" by default. */
+    disposition?: "leave" | "reset" | "unpower";
+    /** By default, the connection's. */
+    share?: "shared" | "exclusive" | "direct";
+    /** By default, the connection's. */
+    protocol?: "T0" | "T1" | "any";
+  }
+
+  /** A reader and the card in it. */
   export interface Reader {
     /** Sends a command to the card. Throws ExchangeError when there is no answer. */
     send(command: BytesLike, options?: SendOptions): Response;
-    /** Sends a CCID escape command to the reader. */
-    control(command: BytesLike, options?: SendOptions): Response;
+    /** Sends a CCID escape command to the reader, with the control code it lists, or `code`: control(command, controlCode(3400)). */
+    control(command: BytesLike, code?: number): Response;
+    control(command: BytesLike, options?: ControlOptions): Response;
     /** The card's ATR. */
     readonly atr: Uint8Array;
     /** The reader's name. */
     readonly name: string;
+    /** Its alias in meta.readers; undefined in a script without. */
+    readonly alias: string | undefined;
+    /** Connects again (SCardReconnect), the card reset first by default; a disconnected reader is connected anew. */
+    reconnect(options?: ReconnectOptions): this;
+    /** Disconnects, the card left as it is by default. */
+    disconnect(disposition?: "leave" | "reset" | "unpower"): void;
   }
 
-  /** The connected card (this version has one reader). */
-  export function reader(): Reader;
+  /** reader(): the connected card (the first of meta.readers, if any); reader(alias): one of meta.readers. */
+  export function reader(alias?: string): Reader;
+  /** SCARD_CTL_CODE(n) on this system: 0x310000 | n << 2 on Windows, 0x42000000 + n with pcsc-lite. */
+  export function controlCode(n: number): number;
   /** Describes the next command, in the report and the exchanges. */
   export function step(text: string): void;
   /** Waits `ms` milliseconds (Stop ends the wait). */

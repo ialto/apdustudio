@@ -90,6 +90,8 @@ const MAX_HISTORY: usize = 200;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CardInfo {
     pub(super) share: Share,
+    /// The protocol asked for, and the one the card uses.
+    pub(super) proto: Proto,
     pub(super) protocol: String,
     pub(super) atr: Vec<u8>,
 }

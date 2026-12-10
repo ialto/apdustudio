@@ -12,15 +12,16 @@ use rquickjs::{Array, Ctx, Exception, Function, Object, TypedArray, Value};
 
 use super::engine::{with_state, State, API};
 use super::fs::size_text;
-use super::host::{Field, Kind, Note, Request, Value as Given, View};
+use super::host::{Field, Kind, Note, Outgoing, Reconnect, Request, Value as Given, View};
 use super::session::hex;
 use super::tree;
 use crate::crypto::{self, Cipher, Hash, Mode};
+use crate::reader::{Disp, Proto, Share};
 use crate::scenario::{self, Target};
 
 pub struct Native;
 
-const NAMES: [&str; 34] = [
+const NAMES: [&str; 38] = [
     "version",
     "api",
     "send",
@@ -28,6 +29,10 @@ const NAMES: [&str; 34] = [
     "builtin",
     "amend",
     "reader",
+    "readers",
+    "reconnect",
+    "disconnect",
+    "ctlCode",
     "step",
     "note",
     "check",
@@ -58,6 +63,15 @@ const NAMES: [&str; 34] = [
 ];
 
 type R<T> = rquickjs::Result<T>;
+
+/// "leave", "reset", "unpower" (checked in JavaScript).
+fn disposition_of(name: &str) -> Disp {
+    match name {
+        "reset" => Disp::Reset,
+        "unpower" => Disp::PowerDown,
+        _ => Disp::Leave,
+    }
+}
 
 fn throw(ctx: &Ctx, msg: impl AsRef<str>) -> rquickjs::Error {
     Exception::throw_message(ctx, msg.as_ref())
@@ -288,33 +302,38 @@ impl ModuleDef for Native {
         export!("api", || API);
 
         // ---------------------------------------------------------------- the card
+        // options: expected, followUp, plain, reader (an alias), code (a control code), each
+        // checked in JavaScript first.
         export!("send", |ctx: Ctx<'js>,
                          target: String,
                          apdu: TypedArray<'js, u8>,
-                         expected: Option<String>,
-                         follow_up: Option<bool>,
-                         plain: Option<TypedArray<'js, u8>>|
+                         options: Object<'js>|
          -> R<Object<'js>> {
             let target = match target.as_str() {
                 "reader" => Target::Reader,
                 _ => Target::Card,
             };
-            let apdu = bytes_of(&apdu);
-            let plain = plain.as_ref().map(bytes_of);
+            let expected: Option<String> = options.get("expected")?;
+            let follow_up: Option<bool> = options.get("followUp")?;
+            let plain: Option<TypedArray<'js, u8>> = options.get("plain")?;
+            let reader: Option<String> = options.get("reader")?;
+            let code: Option<f64> = options.get("code")?;
             if let Some(x) = &expected {
                 scenario::check_expected(x)
                     .map_err(|m| throw(&ctx, format!("expected answer \"{x}\": {m}")))?;
             }
+            let cmd = Outgoing {
+                target,
+                apdu: bytes_of(&apdu),
+                expected,
+                follow_up,
+                plain: plain.as_ref().map(bytes_of),
+                reader,
+                code: code.map(|c| c as u32),
+            };
             let ex = state(&ctx, |s| {
                 s.need_run("The card")?;
-                s.call(|reply| Request::Send {
-                    target,
-                    apdu,
-                    expected,
-                    follow_up,
-                    plain,
-                    reply,
-                })?
+                s.call(|reply| Request::Send { cmd, reply })?
             })?;
             let o = Object::new(ctx.clone())?;
             o.set("number", ex.number)?;
@@ -367,15 +386,66 @@ impl ModuleDef for Native {
                 })?
             })
         });
-        export!("reader", |ctx: Ctx<'js>| -> R<Object<'js>> {
+        export!("reader", |ctx: Ctx<'js>,
+                           alias: Option<String>|
+         -> R<Object<'js>> {
             let info = state(&ctx, |s| {
                 s.need_run("The card")?;
-                s.call(|reply| Request::Reader { reply })?
+                s.call(|reply| Request::Reader { alias, reply })?
             })?;
             let o = Object::new(ctx.clone())?;
             o.set("name", info.name)?;
             o.set("atr", new_bytes(&ctx, info.atr)?)?;
             Ok(o)
+        });
+        // The aliases once the script runs; null while it loads, when they aren't read yet.
+        export!("readers", |ctx: Ctx<'js>| -> Option<Vec<String>> {
+            with_state(&ctx, |s| {
+                s.running.get().then(|| s.aliases.borrow().clone())
+            })
+        });
+        export!("ctlCode", |n: u32| crate::card::ctl_code(n));
+        export!("reconnect", |ctx: Ctx<'js>,
+                              alias: Option<String>,
+                              disposition: String,
+                              share: Option<String>,
+                              protocol: Option<String>|
+         -> R<Object<'js>> {
+            let how = Reconnect {
+                disposition: disposition_of(&disposition),
+                share: share.as_deref().map(|s| match s {
+                    "exclusive" => Share::Exclusive,
+                    "direct" => Share::Direct,
+                    _ => Share::Shared,
+                }),
+                proto: protocol.as_deref().map(|p| match p {
+                    "T0" => Proto::T0,
+                    "T1" => Proto::T1,
+                    _ => Proto::Any,
+                }),
+            };
+            let info = state(&ctx, |s| {
+                s.need_run("The card")?;
+                s.call(|reply| Request::Reconnect { alias, how, reply })?
+            })?;
+            let o = Object::new(ctx.clone())?;
+            o.set("name", info.name)?;
+            o.set("atr", new_bytes(&ctx, info.atr)?)?;
+            Ok(o)
+        });
+        export!("disconnect", |ctx: Ctx<'js>,
+                               alias: Option<String>,
+                               disposition: String|
+         -> R<()> {
+            let disposition = disposition_of(&disposition);
+            state(&ctx, |s| {
+                s.need_run("The card")?;
+                s.call(|reply| Request::Disconnect {
+                    alias,
+                    disposition,
+                    reply,
+                })?
+            })
         });
         export!("step", |ctx: Ctx<'js>, text: String| {
             with_state(&ctx, |s| s.tell(Request::Step(text)));

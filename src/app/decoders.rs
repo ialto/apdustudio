@@ -67,18 +67,33 @@ impl ApduStudio {
                     self.decoders.reader = reader.clone();
                     running.send(Job::Connected { reader, atr });
                 }
+                // A script's other readers: their decoders' states start, the connected
+                // card's stays.
+                Body::Note { atrs, .. } if self.transcript.is_other_readers(e.id) => {
+                    for (reader, atr) in atrs {
+                        running.send(Job::Connected {
+                            reader: reader.clone(),
+                            atr: atr.clone(),
+                        });
+                    }
+                }
                 Body::Exchange {
                     channel,
                     sent,
                     reply: Ok(r),
+                    via,
                     ..
                 } => {
                     if self.decoders.reader.is_empty() {
                         self.decoders.reader = current.clone();
                     }
+                    let reader = match via {
+                        Some(v) => v.reader.clone(),
+                        None => self.decoders.reader.clone(),
+                    };
                     running.send(Job::Exchange {
                         id: e.id,
-                        reader: self.decoders.reader.clone(),
+                        reader,
                         target: match channel {
                             Channel::Card => Target::Card,
                             Channel::Escape => Target::Reader,

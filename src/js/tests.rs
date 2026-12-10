@@ -7,13 +7,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::engine::{self, Options};
-use super::host::{self, End, Exchange, Failure, Field, Host, Meta, Note, ReaderInfo, Value, View};
+use super::host::{
+    self, End, Exchange, Failure, Field, Host, Meta, Note, Outgoing, ReaderInfo, Reconnect, Value,
+    View,
+};
+use super::readers::{self, Conn, Readers};
 use super::session::Session;
 use crate::decode::{self, Span};
-use crate::reader::fake::FakeSystem;
-use crate::reader::{CardLink, CardSystem, Proto, Share};
+use crate::reader::fake::{FakeSystem, Sent};
+use crate::reader::{CardLink, CardSystem, Disp, Proto, Share};
 use crate::runner::Settings;
-use crate::scenario::Target;
 
 const READER: &str = "Test Reader 0";
 const ATR: [u8; 4] = [0x3B, 0x02, 0x14, 0x50];
@@ -25,7 +28,11 @@ const SETTINGS: Settings = Settings {
 
 struct TestHost {
     session: Session,
-    link: Box<dyn CardLink>,
+    system: FakeSystem,
+    link: Option<Box<dyn CardLink>>,
+    readers: Readers,
+    /// The readers of the aliases after the first, as `--reader ALIAS=R` would give them.
+    names: HashMap<String, String>,
     params: HashMap<String, String>,
     /// Answers to questions, by name; none: the question fails.
     answers: HashMap<String, String>,
@@ -35,11 +42,14 @@ struct TestHost {
     /// The trees decoded: exchange number, bytes decoded, tree.
     decoded: Vec<(u32, Vec<u8>, decode::Field)>,
     shown: Vec<(String, View)>,
+    /// The order of the requests that start a run and of the commands sent.
+    calls: Vec<&'static str>,
     log: String,
 }
 
 impl Host for TestHost {
     fn params(&mut self, _: &Meta, fields: &[Field]) -> Result<Vec<Value>, String> {
+        self.calls.push("params");
         fields
             .iter()
             .map(|f| {
@@ -53,24 +63,35 @@ impl Host for TestHost {
             .collect()
     }
 
-    fn send(
-        &mut self,
-        target: Target,
-        apdu: &[u8],
-        expected: Option<&str>,
-        follow_up: Option<bool>,
-        plain: Option<&[u8]>,
-    ) -> Result<Exchange, String> {
+    fn readers(&mut self, aliases: &[String]) -> Result<(), String> {
+        self.calls.push("readers");
+        let names = aliases[1..]
+            .iter()
+            .map(|a| {
+                self.names
+                    .get(a)
+                    .cloned()
+                    .ok_or_else(|| format!("no reader for {a}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.readers.connect(&mut self.system, aliases, &names)?;
+        let text = self.readers.connected_text(&mut self.link);
         let log = &mut self.log;
-        let (ex, _) = self.session.send(
-            target,
-            apdu,
-            expected,
-            follow_up,
-            plain,
-            Some(self.link.as_mut()),
-            &mut |l| log.push_str(l),
-        );
+        self.session
+            .note(Note::Info, &text, &mut |l| log.push_str(l));
+        Ok(())
+    }
+
+    fn begin(&mut self, at: std::time::Instant) {
+        self.calls.push("begin");
+        self.session.begin(at);
+    }
+
+    fn send(&mut self, cmd: &Outgoing) -> Result<Exchange, String> {
+        self.calls.push("send");
+        let link = self.readers.link(&mut self.link, cmd.reader.as_deref())?;
+        let log = &mut self.log;
+        let (ex, _) = self.session.send(cmd, link, &mut |l| log.push_str(l));
         Ok(ex)
     }
 
@@ -88,11 +109,29 @@ impl Host for TestHost {
             .map(|(why, _)| why)
     }
 
-    fn reader(&mut self) -> Result<ReaderInfo, String> {
-        Ok(ReaderInfo {
-            name: READER.into(),
-            atr: self.link.status().map_err(|e| format!("{e:?}"))?.atr,
-        })
+    fn reader(&mut self, alias: Option<&str>) -> Result<ReaderInfo, String> {
+        self.readers.info(&mut self.link, alias)
+    }
+
+    fn reconnect(&mut self, alias: Option<&str>, how: Reconnect) -> Result<ReaderInfo, String> {
+        let info = self
+            .readers
+            .reconnect(&mut self.system, &mut self.link, alias, how)?;
+        let text = readers::reconnected_text(&self.readers.label(alias), how.disposition, &info);
+        let log = &mut self.log;
+        self.session
+            .note(Note::Info, &text, &mut |l| log.push_str(l));
+        Ok(info)
+    }
+
+    fn disconnect(&mut self, alias: Option<&str>, disposition: Disp) -> Result<(), String> {
+        self.readers
+            .disconnect(&mut self.link, alias, disposition)?;
+        let text = readers::disconnected_text(&self.readers.label(alias), disposition);
+        let log = &mut self.log;
+        self.session
+            .note(Note::Info, &text, &mut |l| log.push_str(l));
+        Ok(())
     }
 
     fn step(&mut self, text: &str) {
@@ -170,7 +209,14 @@ fn run_with(
     let (session, first) = Session::start("t.js", iterations, SETTINGS);
     let mut host = TestHost {
         session,
-        link,
+        system: f.clone(),
+        link: Some(link),
+        readers: Readers::new(Conn {
+            name: READER.into(),
+            share: Share::Shared,
+            proto: Proto::Any,
+        }),
+        names: HashMap::new(),
         params: HashMap::new(),
         answers: HashMap::new(),
         allow: false,
@@ -178,11 +224,13 @@ fn run_with(
         progress: Vec::new(),
         decoded: Vec::new(),
         shown: Vec::new(),
+        calls: Vec::new(),
         log: first,
     };
     setup(&mut host);
     let handle = engine::start(script, opts);
     let end = host::serve(&handle.requests, &mut host);
+    host.readers.close(Disp::Leave);
     let log = &mut host.log;
     let summary = host.session.finish(&end, &mut |l| log.push_str(l));
     Ran {
@@ -942,4 +990,226 @@ export default function () {
     assert!(r.report.contains("    show    Two bytes\n"), "{}", r.report);
     assert!(r.report.contains("0000  01 02"), "{}", r.report);
     assert!(r.report.contains("a  b   c\n"), "{}", r.report);
+}
+
+const SAM: &str = "Test SAM 0";
+
+/// The card, and a SAM in a second reader that answers a cryptogram to the card's challenge.
+fn card_and_sam() -> FakeSystem {
+    let f = card();
+    f.add_reader(SAM, &[0x3B, 0x8F]);
+    f.answer_in(
+        SAM,
+        &[0x80, 0x8A, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8],
+        &[0xC1, 0xC2, 0xC3, 0xC4, 0x90, 0x00],
+    );
+    f
+}
+
+fn run_readers(f: &FakeSystem, dir: &Path, source: &str) -> Ran {
+    let p = dir.join("t.js");
+    std::fs::write(&p, source).expect("write the script");
+    run_with(f, &p, 1, Options::default(), |h| {
+        h.names.insert("sam".into(), SAM.into());
+    })
+}
+
+#[test]
+fn the_run_s_time_counts_from_the_first_call_after_the_forms() {
+    let dir = folder("begin");
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        r#"
+import { reader, apdu } from "apdustudio";
+export const meta = { readers: ["card", "sam"] };
+export default function () {
+  reader("sam").send(apdu(0x80, 0x8A, 0x00, 0x00, [1, 2, 3, 4, 5, 6, 7, 8]));
+}
+"#,
+    )
+    .expect("write the script");
+    let r = run_with(&card_and_sam(), &p, 2, Options::default(), |h| {
+        h.names.insert("sam".into(), SAM.into());
+    });
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert_eq!(
+        r.host.calls,
+        ["params", "readers", "begin", "send", "send"],
+        "{}",
+        r.report
+    );
+}
+
+#[test]
+fn a_script_sends_to_each_reader_by_its_alias() {
+    let dir = folder("readers");
+    let f = card_and_sam();
+    let r = run_readers(
+        &f,
+        &dir,
+        r#"
+import { reader, apdu, expect, hex } from "apdustudio";
+export const meta = { readers: ["card", "sam"] };
+export default function () {
+  const card = reader("card");
+  const sam = reader("sam");
+  expect(reader()).toBe(card);
+  expect(card.alias).toBe("card");
+  expect(sam.name).toBe("Test SAM 0");
+  expect(hex(sam.atr)).toBe("3B 8F");
+  expect(hex(card.atr)).toBe("3B 02 14 50");
+  const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
+  const r = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00");
+  expect(r.reader).toBe("sam");
+  expect(hex(r.data)).toBe("C1 C2 C3 C4");
+  expect(() => reader("pin")).toThrow("the script's readers are card, sam (meta.readers)");
+  sam.reconnect({ disposition: "unpower", share: "exclusive" });
+  sam.disconnect("reset");
+  expect(() => sam.atr).toThrow("disconnected");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(
+        r.report
+            .contains("card is Test Reader 0, ATR 3B 02 14 50; sam is Test SAM 0, ATR 3B 8F"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("    card    00 84 00 00 08"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("    sam     80 8A 00 00 08 01"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("sam reconnected (unpower), ATR 3B 8F"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("sam disconnected (reset)"),
+        "{}",
+        r.report
+    );
+    assert_eq!(f.sent_to(READER), vec![vec![0x00, 0x84, 0x00, 0x00, 0x08]]);
+    assert_eq!(f.sent_to(SAM).len(), 1);
+    let sent = f.sent();
+    assert!(sent.contains(&Sent::Reconnect {
+        share: Share::Exclusive,
+        proto: Proto::Any,
+        disp: Disp::PowerDown
+    }));
+    assert!(sent.contains(&Sent::Disconnect(Disp::Reset)));
+}
+
+#[test]
+fn meta_readers_must_be_aliases() {
+    let dir = folder("aliases");
+    let f = card();
+    for (readers, why) in [
+        (r#"["card", "card"]"#, r#"meta.readers names "card" twice"#),
+        (r#"["card", "2nd"]"#, r#""2nd" isn't an alias"#),
+        (r#""card""#, "meta.readers is a list of aliases"),
+        (
+            r#"["a","b","c","d","e","f","g","h","i"]"#,
+            "meta.readers names 9 readers: 8 at most",
+        ),
+    ] {
+        let r = run(
+            &f,
+            &dir,
+            &format!(
+                "export const meta = {{ readers: {readers} }};\nexport default function () {{}}\n"
+            ),
+        );
+        let (_, message) = failed_message(&r.end);
+        assert!(message.contains(why), "{readers}: {message}");
+    }
+    // An alias with no meta.readers.
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { reader } from "apdustudio";
+export default function () { reader("sam").send("00 84 00 00 08"); }
+"#,
+    );
+    let (_, message) = failed_message(&r.end);
+    assert!(
+        message.contains(r#"reader("sam"): the script names no readers"#),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_reader_with_no_reader_given_stops_the_run_before_it_starts() {
+    let dir = folder("no-sam");
+    let f = card_and_sam();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+export const meta = { readers: ["card", "sam"] };
+export default function () {}
+"#,
+    );
+    assert_eq!(r.end, End::NotStarted("no reader for sam".into()));
+}
+
+#[test]
+fn control_takes_a_control_code_and_the_connected_card_reconnects() {
+    let dir = folder("control");
+    let f = card();
+    let code = crate::card::ctl_code(3400);
+    f.answer_control(code, &[0x01, 0x02], &[0x90, 0x00]);
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { reader, controlCode, expect, hex } from "apdustudio";
+export default function () {
+  const card = reader();
+  expect(card.alias).toBe(undefined);
+  expect(hex(card.control("01 02", controlCode(3400)).bytes)).toBe("90 00");
+  expect(hex(card.control("01 02", { code: controlCode(3400), expect: "90 00" }).bytes)).toBe("90 00");
+  expect(() => card.control("01 02", -1)).toThrow("the code is a whole number");
+  expect(() => card.reconnect({ disposition: "eject" })).toThrow('reconnect: disposition is "leave", "reset", "unpower"');
+  card.reconnect();
+  card.disconnect();
+  card.send("00 84 00 00 08");
+}
+"#,
+    );
+    let (failure, message) = failed_message(&r.end);
+    assert_eq!(failure, Failure::Check, "{}", r.report);
+    assert!(message.contains("[3] no answer"), "{message}");
+    assert_eq!(
+        f.sent()
+            .iter()
+            .filter(|s| **s == Sent::Control(code, vec![0x01, 0x02]))
+            .count(),
+        2
+    );
+    assert!(f.sent().contains(&Sent::Reconnect {
+        share: Share::Shared,
+        proto: Proto::Any,
+        disp: Disp::Reset
+    }));
+    assert!(
+        r.report
+            .contains("card reconnected (reset), ATR 3B 02 14 50"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report.contains("card disconnected (leave)"),
+        "{}",
+        r.report
+    );
 }

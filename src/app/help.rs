@@ -376,6 +376,8 @@ pub(super) const TOPICS: &[Topic] = &[
             Code("// @ts-check\nimport { reader, apdu, step, expect } from \"apdustudio\";\n\nexport const meta = { description: \"Reads a challenge\", api: 1 };\nexport const params = { length: { type: \"number\", min: 1, max: 8, default: 8 } };\n\nexport default function ({ length }) {\n  const card = reader();\n  step(\"Get a challenge\");\n  const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, length)).expect(\"90 00\");\n  expect(r.data).toHaveLength(length);\n  console.log(\"challenge\", r.data);\n}"),
             List(&[
                 "Run (F5) asks the parameters, then calls the default function once per iteration. Stop (Esc) ends it at once; a command on its way ends first.",
+                "A script that uses several readers names them in meta.readers (readers: [\"card\", \"sam\"]) and reaches each with reader(\"sam\"). The first is the connected card; Run asks the others' readers, the one chosen last first. The exchanges and the report name each command's alias.",
+                "reader().reconnect() connects again, the card reset first (or unpowered, or left); disconnect() disconnects. control(command, code) sends a CCID escape command with another control code (controlCode(3400)).",
                 "Each command is judged, counted and reported as a .apdu script's. expect() and .expect() stop the run on a failure; expect.soft() and .check() count it and go on.",
                 ".expect(\"90 00\") with 2 bytes checks the status word; a longer pattern, the whole answer.",
                 "console.log and its kin, the steps, the checks and the files read or written appear in the exchanges and the report.",
@@ -457,7 +459,8 @@ pub(super) const TOPICS: &[Topic] = &[
         blocks: &[
             P("Sends a command to the reader itself, in hex, through its CCID driver \
                (SCardControl); the field keeps the commands sent before. It works while a card \
-               is connected. A script's reader: lines are sent the same way."),
+               is connected. A script's reader: lines are sent the same way, and a JavaScript \
+               script's control()."),
             P("The control code is the one the reader gives for FEATURE_CCID_ESC_COMMAND \
                (PC/SC part 10), asked once per connection. Readers that give none get the \
                system's code:"),

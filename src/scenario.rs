@@ -63,6 +63,11 @@ pub struct Command {
     pub expected: Option<String>,
     /// The command holds a placeholder, to fill in before it can be sent.
     pub incomplete: bool,
+    /// The alias of the reader it goes to, in a script with several readers: the report names
+    /// it in place of `card`.
+    pub reader: Option<String>,
+    /// The control code of a CCID escape command; None: the one the reader lists.
+    pub code: Option<u32>,
 }
 
 impl Command {

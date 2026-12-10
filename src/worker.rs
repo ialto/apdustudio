@@ -12,10 +12,10 @@ use std::any::Any;
 use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
-#[cfg(test)]
-use std::{sync::mpsc::RecvTimeoutError, time::Duration};
+use std::time::Duration;
 
 use crate::reader::{CardLink, CardSystem, Error, SystemOpener};
 
@@ -26,6 +26,8 @@ pub struct Devices {
     pub card: Option<Box<dyn CardLink>>,
     /// The CCID escape code of the open connection, once looked up (`card::escape_code`).
     pub escape: Option<crate::card::EscapeCode>,
+    /// A JavaScript run's readers: the connected card (`card`) and the others it uses.
+    pub readers: Option<crate::js::readers::Readers>,
 }
 
 impl Devices {
@@ -103,6 +105,7 @@ impl<A> Worker<A> {
                 system: None,
                 card: None,
                 escape: None,
+                readers: None,
             };
             // Ends when the window drops its sender (the app closes).
             while let Ok(job) = job_rx.recv() {
@@ -209,8 +212,8 @@ impl<A> Worker<A> {
         out
     }
 
-    /// Waits up to `timeout` for the next answer (tests check what an action did).
-    #[cfg(test)]
+    /// Waits up to `timeout` for the next answer: a running script's command, or what an
+    /// action did in the tests.
     pub fn wait(&mut self, timeout: Duration) -> Option<(Then<A>, Result<Answer, WorkerError>)> {
         if let Some(t) = self.failed.pop_front() {
             return Some((t, Err(WorkerError::NotRunning)));

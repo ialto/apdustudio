@@ -1,10 +1,10 @@
 # JavaScript scripts: design
 
-Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.3.0 implements its first two
+Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.4.0 implements its first three
 parts: [js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
-[What 1.2.0 implements](#what-120-implements) and [What 1.3.0 implements](#what-130-implements)
-say where they depart from this design. The names
-and signatures below are indicative for what is still to come.
+[What 1.2.0 implements](#what-120-implements), [What 1.3.0 implements](#what-130-implements)
+and [What 1.4.0 implements](#what-140-implements) say where they depart from this design. The
+names and signatures below are indicative for what is still to come.
 
 ## Why
 
@@ -511,6 +511,34 @@ The 1.3.0 row of the table above, with these differences from the design:
   one P1-P2 asked for. `response(bytes, command)` reads an answer the same way.
 - `fromText(text)` and `toText(bytes)` convert UTF-8 text, for application names written in
   ASCII (`"1PAY.SYS.DDF01"`); `bytes()` takes hex only.
+
+## What 1.4.0 implements
+
+The 1.4.0 row of the table above, and what 1.2.0 left for it, with these differences from the
+design:
+
+- The first alias of `meta.readers` is the connected card: `reader()` gives it too. The window
+  asks the readers of the others in the run's form, before the parameters, the connected card's
+  shown first; a choice is kept per script in `ApduStudio.toml` (`[readers]`, the 50 scripts run
+  last). The Script panel lists the aliases.
+- An alias is a letter, then letters, digits, `_` or `-` (16 characters at most); 8 readers at
+  most, each in a reader of its own.
+- The other readers connect with the connected card's share mode and protocol. At the end, the
+  window leaves their cards as they are; a terminal disconnects them as `--disconnect` says.
+- In a terminal, `--reader ALIAS=R` for the first alias names the connected card's reader, so
+  `apdustudio-cli` reads the script's `meta` before connecting; with `--reader R` too, it is an
+  error. A reader not given is asked in a terminal, else the run doesn't start (exit code 2).
+- The report names each command's alias in place of `card` (`sam reader` for a CCID escape
+  command), and says first which reader each alias is, with its ATR. The exchanges show the
+  alias (`sam`, `sam escape`), the detail its reader, `--json` a `reader` field.
+- `reconnect({ disposition, share, protocol })` resets the card by default, keeps the
+  connection's share mode and protocol unless given, connects a disconnected reader anew, and
+  returns the reader. `disconnect(disposition)` leaves the card by default. Both are noted in
+  the report; a reset starts the registered decoders' state of that reader again.
+- `control(command, code)` or `control(command, { code })` chooses the control code;
+  `controlCode(n)` gives the system's `SCARD_CTL_CODE(n)`.
+- The API stays version 1: 1.4.0 only adds. A script that uses several readers, run by an older
+  ApduStudio, stops at `reader("sam")` with an error that says this version has one reader.
 
 ## Decided
 

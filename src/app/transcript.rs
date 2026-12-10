@@ -23,6 +23,13 @@ pub(super) enum Channel {
     Escape,
 }
 
+/// The reader a script's command went to, in a run with several readers (`meta.readers`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Via {
+    pub(super) alias: String,
+    pub(super) reader: String,
+}
+
 /// What the answer was checked against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
@@ -66,6 +73,8 @@ pub(super) enum Body {
         /// The clear command `sent` wraps (secure messaging), as the script gave it.
         plain: Option<Vec<u8>>,
         decoded: Vec<Decoded>,
+        /// The alias and reader it went to, in a script with several readers.
+        via: Option<Via>,
     },
     Note {
         level: Level,
@@ -111,6 +120,9 @@ pub(super) struct Transcript {
     pub(super) selected: Option<u64>,
     /// The notes of a card's connection: the registered decoders start again there.
     connections: HashSet<u64>,
+    /// The notes of a script's other readers connected (or reset): the decoders start again
+    /// for each of their ATRs' readers.
+    other_readers: HashSet<u64>,
 }
 
 impl Transcript {
@@ -121,6 +133,7 @@ impl Transcript {
             next_id: 0,
             selected: None,
             connections: HashSet::new(),
+            other_readers: HashSet::new(),
         }
     }
 
@@ -191,6 +204,23 @@ impl Transcript {
         self.connections.contains(&id)
     }
 
+    /// A note that a script's readers other than the connected card's were connected (or
+    /// reset): `atrs` gives each one's name and ATR.
+    pub(super) fn note_other_readers(
+        &mut self,
+        text: impl Into<String>,
+        atrs: Vec<(String, Vec<u8>)>,
+    ) {
+        self.note_atrs(Level::Info, text, atrs);
+        if let Some(id) = self.last_id() {
+            self.other_readers.insert(id);
+        }
+    }
+
+    pub(super) fn is_other_readers(&self, id: u64) -> bool {
+        self.other_readers.contains(&id)
+    }
+
     /// The id the next entry will have.
     pub(super) fn next_id(&self) -> u64 {
         self.next_id
@@ -235,6 +265,7 @@ impl Transcript {
             verdict,
             plain: None,
             decoded: Vec::new(),
+            via: None,
         })
     }
 
@@ -251,6 +282,13 @@ impl Transcript {
     pub(super) fn set_plain(&mut self, id: u64, command: Vec<u8>) {
         if let Some(Body::Exchange { plain, .. }) = self.exchange_mut(id) {
             *plain = Some(command);
+        }
+    }
+
+    /// Gives exchange `id` the alias and reader it went to.
+    pub(super) fn set_via(&mut self, id: u64, to: Via) {
+        if let Some(Body::Exchange { via, .. }) = self.exchange_mut(id) {
+            *via = Some(to);
         }
     }
 
@@ -309,6 +347,7 @@ impl Transcript {
         self.entries.clear();
         self.selected = None;
         self.connections.clear();
+        self.other_readers.clear();
     }
 
     /// The last exchange, if any.
@@ -429,6 +468,16 @@ pub(super) fn channel_label(c: Channel) -> &'static str {
     }
 }
 
+/// Where an exchange went, as the list shows it: "card", "escape", or a script's alias
+/// ("sam", "sam escape").
+pub(super) fn exchange_label(c: Channel, via: Option<&Via>) -> String {
+    match (via, c) {
+        (None, c) => channel_label(c).to_string(),
+        (Some(v), Channel::Card) => v.alias.clone(),
+        (Some(v), Channel::Escape) => format!("{} escape", v.alias),
+    }
+}
+
 /// One entry as text: the clock (optional), then the sent and received lines.
 pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
     let t = if with_clock {
@@ -451,6 +500,7 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
             reply,
             took,
             verdict,
+            via,
             ..
         } => {
             let pad = " ".repeat(t.len());
@@ -469,7 +519,7 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
             format!(
                 "{t}> {}  [{}]\n{pad}< {got}{ms}{check}",
                 hex(sent),
-                channel_label(*channel)
+                exchange_label(*channel, via.as_ref())
             )
         }
     }

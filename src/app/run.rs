@@ -91,6 +91,7 @@ impl ApduStudio {
                 reply,
                 mismatch,
                 legs,
+                ..
             } => {
                 let channel = match target {
                     Target::Card => Channel::Card,

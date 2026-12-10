@@ -18,10 +18,12 @@ use crate::journal::Journal;
 use crate::js::decoders::{Decoders, Job, Out, Tree};
 use crate::js::engine::{self, Options};
 use crate::js::host::{
-    self, End, Exchange, Failure, Field, Host, Kind, Meta, Note, ReaderInfo, Value, View,
+    self, End, Exchange, Failure, Field, Host, Kind, Meta, Note, Outgoing, ReaderInfo, Reconnect,
+    Value, View,
 };
+use crate::js::readers::{self, Conn, Readers};
 use crate::js::session::{tree_text, Session};
-use crate::reader::{CardLink, Disp, Proto, Share, State, SystemOpener};
+use crate::reader::{CardLink, CardSystem, Disp, Proto, Share, State, SystemOpener};
 use crate::runner::{self, AtrCheck, Done, Mark, Outcome, Run, Step, Summary};
 use crate::scenario::{self, Target};
 
@@ -55,6 +57,8 @@ Add --demo to any command to use a simulated reader and card instead of PC/SC.
 Options of run:
   --reader R           The reader: its name, part of its name, or its number in
                        the readers list (default: the first reader)
+  --reader ALIAS=R     The reader of an alias of a JavaScript script's meta.readers
+                       (asked when missing); its first alias is the connected card
   --iterations N       Run the script N times (default 1)
   --share MODE         shared (default) or exclusive
   --protocol P         any (default), t0 or t1
@@ -92,6 +96,8 @@ its own, 64 the command line is wrong.
 struct RunArgs {
     file: PathBuf,
     reader: Option<String>,
+    /// `--reader ALIAS=R`: the readers of a script's aliases (`meta.readers`).
+    aliased: Vec<(String, String)>,
     iterations: u32,
     share: Share,
     proto: Proto,
@@ -157,6 +163,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     let mut a = RunArgs {
         file: PathBuf::new(),
         reader: None,
+        aliased: Vec::new(),
         iterations: 1,
         share: Share::Shared,
         proto: Proto::Any,
@@ -182,7 +189,19 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 .ok_or_else(|| format!("{name} needs a value"))
         };
         match arg.as_str() {
-            "--reader" => a.reader = Some(value("--reader")?),
+            "--reader" => {
+                let v = value("--reader")?;
+                match v
+                    .split_once('=')
+                    .filter(|(alias, _)| engine::is_alias(alias))
+                {
+                    Some((alias, _)) if a.aliased.iter().any(|(x, _)| x == alias) => {
+                        return Err(format!("--reader {alias}=... is given twice"));
+                    }
+                    Some((alias, r)) => a.aliased.push((alias.to_string(), r.to_string())),
+                    None => a.reader = Some(v),
+                }
+            }
             "--iterations" => {
                 let v = value("--iterations")?;
                 a.iterations = v
@@ -552,12 +571,17 @@ fn exchange_json(
         }
         Outcome::Sent {
             target,
+            reader,
             apdu,
             reply,
             mismatch,
             ..
         } => {
             f.push(("target", J::s(target.keyword())));
+            // The alias of its reader, in a script with several (meta.readers).
+            if let Some(alias) = reader {
+                f.push(("reader", J::s(alias)));
+            }
             f.push(("command", J::S(hex(apdu))));
             if let Some(p) = plain {
                 f.push(("plain", J::S(hex(p))));
@@ -595,22 +619,69 @@ fn summary_json(s: &Summary, stopped: Option<&str>, exit: u8) -> String {
 
 // ---------------------------------------------------------------- runs
 
-/// The connected card: the reader's name, the link and the ATR (None if unreadable).
+/// The connected card: the reader's name, the link and the ATR (None if unreadable), and the
+/// service, for a script's other readers.
 struct Connected {
     name: String,
     link: Box<dyn CardLink>,
     atr: Option<Vec<u8>>,
+    system: Box<dyn CardSystem>,
 }
 
-fn connect(a: &RunArgs, open: SystemOpener) -> Result<Connected, String> {
+/// Connects to the card in the reader `wanted` names (None: the first reader).
+fn connect(a: &RunArgs, wanted: Option<&str>, open: SystemOpener) -> Result<Connected, String> {
     let mut system = open().map_err(card::error_text)?;
     let readers = system.readers().map_err(card::error_text)?;
-    let name = pick_reader(&readers, a.reader.as_deref())?;
+    let name = pick_reader(&readers, wanted)?;
     let link = system
         .connect(&name, a.share, a.proto)
         .map_err(|e| format!("{name}: {}", card::error_text(e)))?;
     let atr = link.status().ok().map(|s| s.atr);
-    Ok(Connected { name, link, atr })
+    Ok(Connected {
+        name,
+        link,
+        atr,
+        system,
+    })
+}
+
+/// The connected card's reader for a JavaScript script: `--reader R`, or the reader that
+/// `--reader ALIAS=R` gives its first alias. Each `--reader ALIAS=R` must name one of the
+/// script's aliases (read from it first).
+fn first_reader(a: &RunArgs, opts: &Options) -> Result<Option<String>, String> {
+    if a.aliased.is_empty() {
+        return Ok(a.reader.clone());
+    }
+    // A script that can't load says why when it runs.
+    let Ok((meta, _)) = engine::describe(&a.file, opts.clone()) else {
+        return Ok(a.reader.clone());
+    };
+    for (alias, _) in &a.aliased {
+        if !meta.readers.contains(alias) {
+            return Err(if meta.readers.is_empty() {
+                format!("--reader {alias}=...: the script names no readers (meta.readers)")
+            } else {
+                format!(
+                    "--reader {alias}=...: the script's readers are {}",
+                    meta.readers.join(", ")
+                )
+            });
+        }
+    }
+    match a
+        .aliased
+        .iter()
+        .find(|(x, _)| meta.readers.first() == Some(x))
+    {
+        Some((alias, r)) => match &a.reader {
+            Some(other) => Err(format!(
+                "--reader {other} and --reader {alias}={r} both name the connected card's reader: \
+                 give one"
+            )),
+            None => Ok(Some(r.clone())),
+        },
+        None => Ok(a.reader.clone()),
+    }
 }
 
 /// The library folders set in the window, after those of --lib. The tests don't read the
@@ -667,9 +738,23 @@ impl Decoding {
         })
     }
 
-    /// Exchange `done`'s trees; the decoders' console lines and why one can't decode go to
+    /// A card connected in `reader`, or reset: the decoders start again for it.
+    fn connected(&self, reader: &str, atr: &[u8]) {
+        self.decoders.send(Job::Connected {
+            reader: reader.to_string(),
+            atr: atr.to_vec(),
+        });
+    }
+
+    /// Exchange `done`'s trees (`reader` the name of the reader it went to, None: the
+    /// connected card's); the decoders' console lines and why one can't decode go to
     /// `note(label, text)`.
-    fn trees(&mut self, done: &Done, note: &mut dyn FnMut(&str, &str)) -> Vec<Tree> {
+    fn trees(
+        &mut self,
+        done: &Done,
+        reader: Option<&str>,
+        note: &mut dyn FnMut(&str, &str),
+    ) -> Vec<Tree> {
         let Outcome::Sent {
             target,
             apdu,
@@ -682,7 +767,7 @@ impl Decoding {
         self.count += 1;
         let job = Job::Exchange {
             id: self.count,
-            reader: self.reader.clone(),
+            reader: reader.unwrap_or(&self.reader).to_string(),
             target: *target,
             command: apdu.clone(),
             reply: r.clone(),
@@ -774,16 +859,22 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
     if sc.commands.is_empty() {
         return Err(format!("{} has no command.", a.file.display()));
     }
+    if let Some((alias, _)) = a.aliased.first() {
+        return Err(format!(
+            "--reader {alias}=...: aliases are for JavaScript scripts (meta.readers)"
+        ));
+    }
     let mut journal = match &a.log {
         Some(p) => Some(open_log(p)?),
         None => None,
     };
-    let c = connect(a, open)?;
+    let c = connect(a, a.reader.as_deref(), open)?;
     announce(a, &c, out);
     let Connected {
         name,
         mut link,
         atr,
+        ..
     } = c;
     if a.check_atr {
         if let Some(exp) = &sc.atr_expected {
@@ -844,7 +935,7 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
                 Some(d),
             ) => {
                 let in_report = matches!(step, Step::Command { .. });
-                let trees = d.trees(done, &mut |label, text| {
+                let trees = d.trees(done, None, &mut |label, text| {
                     if in_report {
                         run.note(label, text, &mut log);
                     }
@@ -912,8 +1003,10 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
 struct Terminal<'a, 'i> {
     args: &'a RunArgs,
     session: Session,
-    link: Box<dyn CardLink>,
-    reader: String,
+    system: Box<dyn CardSystem>,
+    /// The connected card's link; None once the script disconnected it.
+    link: Option<Box<dyn CardLink>>,
+    readers: Readers,
     /// Which `--param`s were used.
     used: Vec<bool>,
     input: Option<&'a mut (dyn BufRead + 'i)>,
@@ -998,6 +1091,45 @@ impl Terminal<'_, '_> {
         }
     }
 
+    /// The reader of `alias`, asked in the terminal among `available`; Err with no terminal.
+    fn ask_reader(&mut self, alias: &str, available: &[String]) -> Result<String, String> {
+        let missing = || {
+            format!(
+                "the script's reader \"{alias}\" isn't given: add --reader {alias}=R \
+                 (apdustudio-cli readers lists them)"
+            )
+        };
+        if self.args.no_input {
+            return Err(missing());
+        }
+        let Some(input) = self.input.as_mut() else {
+            return Err(missing());
+        };
+        let _ = writeln!(self.err, "Readers:");
+        for (i, r) in available.iter().enumerate() {
+            let _ = writeln!(self.err, "  {i}  {r}");
+        }
+        loop {
+            let _ = write!(self.err, "Reader of {alias} (its number or name): ");
+            let _ = self.err.flush();
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => return Err(missing()),
+                Ok(_) => {}
+            }
+            let typed = line.trim();
+            if typed.is_empty() {
+                continue;
+            }
+            match pick_reader(available, Some(typed)) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    let _ = writeln!(self.err, "  {e}");
+                }
+            }
+        }
+    }
+
     /// `f`'s value: `--param`, else a question in a terminal, else its default.
     fn value(&mut self, f: &Field, what: &str) -> Result<Value, String> {
         if let Some(text) = self.given(&f.name) {
@@ -1032,32 +1164,54 @@ impl Host for Terminal<'_, '_> {
             .collect()
     }
 
-    fn send(
-        &mut self,
-        target: Target,
-        apdu: &[u8],
-        expected: Option<&str>,
-        follow_up: Option<bool>,
-        plain: Option<&[u8]>,
-    ) -> Result<Exchange, String> {
-        let (ex, done) = self.session.send(
-            target,
-            apdu,
-            expected,
-            follow_up,
-            plain,
-            Some(self.link.as_mut()),
-            &mut logger(&mut self.journal),
-        );
+    fn readers(&mut self, aliases: &[String]) -> Result<(), String> {
+        let available = self.system.readers().map_err(card::error_text)?;
+        let mut names = Vec::new();
+        for alias in &aliases[1..] {
+            let name = match self.args.aliased.iter().find(|(a, _)| a == alias) {
+                Some((_, r)) => pick_reader(&available, Some(r))
+                    .map_err(|e| format!("--reader {alias}={r}: {e}"))?,
+                None => self.ask_reader(alias, &available)?,
+            };
+            names.push(name);
+        }
+        self.readers
+            .connect(self.system.as_mut(), aliases, &names)?;
+        let text = self.readers.connected_text(&mut self.link);
+        self.note(Note::Info, &text);
+        if let Some(d) = &self.decoding {
+            for e in &self.readers.extras {
+                let atr = e.link.as_ref().and_then(|l| l.status().ok()).map(|s| s.atr);
+                d.connected(&e.conn.name, &atr.unwrap_or_default());
+            }
+        }
+        Ok(())
+    }
+
+    fn begin(&mut self, at: std::time::Instant) {
+        self.session.begin(at);
+    }
+
+    fn send(&mut self, cmd: &Outgoing) -> Result<Exchange, String> {
+        let alias = cmd.reader.as_deref();
+        let name = self.readers.name(alias)?;
+        let link = self.readers.link(&mut self.link, alias)?;
+        let (ex, done) = self.session.send(cmd, link, &mut logger(&mut self.journal));
         if self.args.json {
             let step = std::mem::take(&mut self.step);
-            let line = exchange_json(self.iteration, &done, &step, expected, plain);
+            let line = exchange_json(
+                self.iteration,
+                &done,
+                &step,
+                cmd.expected.as_deref(),
+                cmd.plain.as_deref(),
+            );
             let _ = writeln!(self.out, "{line}");
         }
         if let Some(d) = self.decoding.as_mut() {
             let session = &mut self.session;
             let journal = &mut self.journal;
-            let trees = d.trees(&done, &mut |label, text| {
+            let trees = d.trees(&done, Some(&name), &mut |label, text| {
                 session.report_note(label, text, &mut logger(journal))
             });
             for t in trees {
@@ -1104,12 +1258,33 @@ impl Host for Terminal<'_, '_> {
         Ok(why)
     }
 
-    fn reader(&mut self) -> Result<ReaderInfo, String> {
-        let atr = self.link.status().map_err(card::error_text)?.atr;
-        Ok(ReaderInfo {
-            name: self.reader.clone(),
-            atr,
-        })
+    fn reader(&mut self, alias: Option<&str>) -> Result<ReaderInfo, String> {
+        self.readers.info(&mut self.link, alias)
+    }
+
+    fn reconnect(&mut self, alias: Option<&str>, how: Reconnect) -> Result<ReaderInfo, String> {
+        let info = self
+            .readers
+            .reconnect(self.system.as_mut(), &mut self.link, alias, how)?;
+        let label = self.readers.label(alias);
+        self.note(
+            Note::Info,
+            &readers::reconnected_text(&label, how.disposition, &info),
+        );
+        if how.disposition != Disp::Leave {
+            if let Some(d) = &self.decoding {
+                d.connected(&info.name, &info.atr);
+            }
+        }
+        Ok(info)
+    }
+
+    fn disconnect(&mut self, alias: Option<&str>, disposition: Disp) -> Result<(), String> {
+        self.readers
+            .disconnect(&mut self.link, alias, disposition)?;
+        let label = self.readers.label(alias);
+        self.note(Note::Info, &readers::disconnected_text(&label, disposition));
+        Ok(())
     }
 
     fn step(&mut self, text: &str) {
@@ -1242,7 +1417,16 @@ fn run_js<'a, 'i>(
         Some(p) => Some(open_log(p)?),
         None => None,
     };
-    let c = connect(a, open)?;
+    let opts = Options {
+        libs: a.libs.iter().cloned().chain(saved_libraries()).collect(),
+        out: a.out.clone(),
+        allow_read: a.allow_read.clone(),
+        allow_write: a.allow_write.clone(),
+        timeout: a.timeout,
+        ..Options::default()
+    };
+    let wanted = first_reader(a, &opts)?;
+    let c = connect(a, wanted.as_deref(), open)?;
     announce(a, &c, out);
     let file = a.file.display().to_string();
     let decoding = Decoding::start(a, &c.name, c.atr.as_deref());
@@ -1255,8 +1439,13 @@ fn run_js<'a, 'i>(
     let mut t = Terminal {
         args: a,
         session,
-        link: c.link,
-        reader: c.name,
+        system: c.system,
+        link: Some(c.link),
+        readers: Readers::new(Conn {
+            name: c.name,
+            share: a.share,
+            proto: a.proto,
+        }),
         used: vec![false; a.params.len()],
         input,
         out,
@@ -1268,14 +1457,6 @@ fn run_js<'a, 'i>(
         decoding,
     };
     t.flush();
-    let opts = Options {
-        libs: a.libs.iter().cloned().chain(saved_libraries()).collect(),
-        out: a.out.clone(),
-        allow_read: a.allow_read.clone(),
-        allow_write: a.allow_write.clone(),
-        timeout: a.timeout,
-        ..Options::default()
-    };
     let handle = engine::start(&a.file, opts);
     let end = host::serve(&handle.requests, &mut t);
     drop(handle);
@@ -1336,7 +1517,12 @@ fn run_js<'a, 'i>(
             );
         }
     }
-    finish(t.link, a.disconnect, t.out);
+    for e in t.readers.close(a.disconnect) {
+        let _ = writeln!(t.out, "Disconnect: {e}");
+    }
+    if let Some(link) = t.link {
+        finish(link, a.disconnect, t.out);
+    }
     Ok(code)
 }
 
@@ -1652,6 +1838,110 @@ export default function ({ length }) {
                 let _ = std::fs::remove_dir_all(d);
             }
         }
+    }
+
+    #[test]
+    fn several_readers_are_given_by_alias() {
+        const SAM: &str = "SAM Reader 1";
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.add_reader(SAM, &[0x3B, 0x8F]);
+        f.answer(
+            &[0x00, 0x84, 0x00, 0x00, 0x08],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+        );
+        f.answer_in(
+            SAM,
+            &[0x80, 0x8A, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8],
+            &[0xC1, 0x90, 0x00],
+        );
+        let p = js_file(
+            "readers",
+            r#"
+import { reader, apdu } from "apdustudio";
+export const meta = { readers: ["card", "sam"] };
+export default function () {
+  const challenge = reader("card").send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
+  reader("sam").send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00");
+}
+"#,
+        );
+        let (code, out, err) = run_line(&f, &p, "--reader sam=SAM");
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(
+            out.contains("card is Test Reader 0, ATR 3B 02 14 50; sam is SAM Reader 1, ATR 3B 8F"),
+            "{out}"
+        );
+        assert!(out.contains("    sam     80 8A 00 00 08 01"), "{out}");
+        assert!(f.sent_to(SAM).len() == 1);
+        // The first alias names the connected card's reader.
+        let (code, out, err) = run_line(&f, &p, "--reader card=0 --reader sam=1 --json");
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(
+            out.contains(r#""target":"card","reader":"sam","command":"80 8A 00 00 08"#),
+            "{out}"
+        );
+        for (line, why) in [
+            (
+                "--reader 0 --reader card=0 --reader sam=1",
+                "both name the connected card's reader",
+            ),
+            (
+                "--reader pin=1",
+                "--reader pin=...: the script's readers are card, sam",
+            ),
+            ("--reader sam=0", "card and sam are both Test Reader 0"),
+            (
+                "--reader sam=Nothing",
+                "--reader sam=Nothing: No reader matches",
+            ),
+            (
+                "",
+                "the script's reader \"sam\" isn't given: add --reader sam=R",
+            ),
+        ] {
+            let (code, out, err) = run_line(&f, &p, line);
+            assert_eq!(code, NOT_RUN, "{line}: {out}{err}");
+            assert!(err.contains(why), "{line}: {err}");
+        }
+        // In a terminal, the reader is asked until one fits.
+        let mut typed: &[u8] = b"7\nsam\n";
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let line = vec!["run".to_string(), p.display().to_string()];
+        let code = main(&line, f.opener(), Some(&mut typed), &mut o, &mut e);
+        let (o, e) = (String::from_utf8_lossy(&o), String::from_utf8_lossy(&e));
+        assert_eq!(code, PASSED, "{o}{e}");
+        assert!(e.contains("  1  SAM Reader 1\n"), "{e}");
+        assert!(e.contains("Reader of sam (its number or name): "), "{e}");
+        assert!(e.contains("No reader matches \"7\""), "{e}");
+        // A .apdu script has no aliases.
+        let apdu = scenario_file("aliases", "card: 00 84 00 00 08\n");
+        let (code, _, err) = cli(&f, &args(&format!("run {} --reader sam=1", apdu.display())));
+        assert_eq!(code, NOT_RUN);
+        assert!(err.contains("aliases are for JavaScript scripts"), "{err}");
+        assert!(matches!(
+            parse(&args("run x.js --reader sam=1 --reader sam=2")),
+            Err(e) if e.contains("given twice")
+        ));
+        if let Some(d) = p.parent() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The examples run on the demo's reader and card, as their comments say.
+    #[test]
+    fn the_javascript_examples_run_with_the_demo() {
+        let f = crate::demo::system();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join("js");
+        let p = dir.join("card-and-sam.js");
+        let (code, out, err) = run_line(&f, &p, "--reader sam=SAM");
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(out.contains("sam is ApduStudio Demo SAM 0"), "{out}");
+        assert!(
+            out.contains("Result: 3 commands, 3 passed, 0 failed"),
+            "{out}"
+        );
     }
 
     #[test]
