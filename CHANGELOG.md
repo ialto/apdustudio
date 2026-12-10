@@ -32,5 +32,5 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
-[1.1.0]: https://github.com/Ialto-Paris/apdustudio/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/Ialto-Paris/apdustudio/releases/tag/v1.0.0
+[1.1.0]: https://github.com/ialto/apdustudio/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/ialto/apdustudio/releases/tag/v1.0.0
