@@ -366,6 +366,115 @@ declare module "apdustudio/crypto" {
   export function sha512(data: BytesLike): Uint8Array;
   /** HMAC (RFC 2104). */
   export function hmac(hash: "sha1" | "sha224" | "sha256" | "sha384" | "sha512", key: BytesLike, data: BytesLike): Uint8Array;
+
+  type HashName = "sha1" | "sha224" | "sha256" | "sha384" | "sha512";
+
+  /** An RSA public key: the modulus and the public exponent. */
+  interface RsaPublicKey {
+    n: BytesLike;
+    e: BytesLike;
+  }
+  /** An RSA private key. p and q are found again from n, e and d when missing (e of 65537 or more). */
+  interface RsaPrivateKey extends RsaPublicKey {
+    d: BytesLike;
+    p?: BytesLike;
+    q?: BytesLike;
+    dp?: BytesLike;
+    dq?: BytesLike;
+    qinv?: BytesLike;
+  }
+  /** A key pair as generate and fromPkcs8 give it. */
+  interface RsaKeyPair {
+    n: Uint8Array;
+    e: Uint8Array;
+    d: Uint8Array;
+    p: Uint8Array;
+    q: Uint8Array;
+    dp: Uint8Array;
+    dq: Uint8Array;
+    qinv: Uint8Array;
+  }
+  interface RsaSignOptions {
+    /** PKCS#1 v1.5 by default. */
+    scheme?: "pkcs1" | "pss";
+    /** SHA-256 by default. */
+    hash?: HashName;
+    /** `data` is the hash itself. */
+    hashed?: boolean;
+    /** PSS: the salt's length in bytes; the hash's length when signing, found when verifying. */
+    salt?: number;
+  }
+  interface OaepOptions {
+    /** SHA-256 by default, for the label and MGF1. */
+    hash?: HashName;
+    label?: BytesLike;
+  }
+
+  /** RSA. */
+  export const rsa: {
+    /** A new key pair: 1024 to 8192 bits (2048 by default), e 65537 by default. */
+    generate(bits?: number, e?: number): RsaKeyPair;
+    /** data ^ e mod n, the raw operation (EMV's certificates): data is a number below n. */
+    public(key: { n: BytesLike; e: BytesLike }, data: BytesLike): Uint8Array;
+    /** data ^ d mod n, the raw operation. */
+    private(key: { n: BytesLike; d: BytesLike }, data: BytesLike): Uint8Array;
+    sign(key: RsaPrivateKey, data: BytesLike, options?: RsaSignOptions): Uint8Array;
+    verify(key: RsaPublicKey, data: BytesLike, signature: BytesLike, options?: RsaSignOptions): boolean;
+    /** OAEP. */
+    encrypt(key: RsaPublicKey, data: BytesLike, options?: OaepOptions): Uint8Array;
+    decrypt(key: RsaPrivateKey, data: BytesLike, options?: OaepOptions): Uint8Array;
+    /** A public key from its SubjectPublicKeyInfo (DER). */
+    fromSpki(der: BytesLike): { n: Uint8Array; e: Uint8Array };
+    toSpki(key: RsaPublicKey): Uint8Array;
+    /** A private key from PKCS#8 (DER, not encrypted). */
+    fromPkcs8(der: BytesLike): RsaKeyPair;
+    toPkcs8(key: RsaPrivateKey): Uint8Array;
+  };
+
+  /** A curve's name; "secp256r1", "prime256v1", "bp256" and the like are accepted too. */
+  type CurveName = "P-256" | "P-384" | "P-521" | "brainpoolP256r1" | "brainpoolP384r1" | (string & {});
+  /** A key pair on a curve: d the private scalar, Q the public point (SEC1: 04 x y). */
+  interface EcKeyPair {
+    curve: CurveName;
+    d: Uint8Array;
+    Q: Uint8Array;
+  }
+  interface EcdsaOptions {
+    /** The hash of the curve's size by default: SHA-256, SHA-384, SHA-512 for P-521. */
+    hash?: HashName;
+    /** `data` is the hash itself. */
+    hashed?: boolean;
+    /** r and s side by side ("raw", the default), or DER. */
+    format?: "raw" | "der";
+  }
+
+  /** Elliptic curves. Points are SEC1 bytes: 04 x y, or 02 or 03 x (compressed). */
+  export const ec: {
+    readonly curves: readonly ["P-256", "P-384", "P-521", "brainpoolP256r1", "brainpoolP384r1"];
+    /** A new key pair on `curve`. */
+    generate(curve: CurveName): EcKeyPair;
+    /** Q of a private key. */
+    public(key: { curve: CurveName; d: BytesLike }, options?: { compressed?: boolean }): Uint8Array;
+    /** ECDH's shared secret, the x coordinate, with the other party's Q (or its key). */
+    ecdh(key: { curve: CurveName; d: BytesLike }, other: BytesLike | { Q: BytesLike }): Uint8Array;
+    /** ECDSA. */
+    sign(key: { curve: CurveName; d: BytesLike }, data: BytesLike, options?: EcdsaOptions): Uint8Array;
+    verify(key: { curve: CurveName; Q: BytesLike }, data: BytesLike, signature: BytesLike, options?: EcdsaOptions): boolean;
+    /** k × P, or k × G without P (uncompressed). */
+    mul(curve: CurveName, k: BytesLike, P?: BytesLike): Uint8Array;
+    /** P + Q (uncompressed). */
+    add(curve: CurveName, P: BytesLike, Q: BytesLike): Uint8Array;
+    /** P checked and written again, uncompressed unless `compressed`. */
+    point(curve: CurveName, P: BytesLike, options?: { compressed?: boolean }): Uint8Array;
+    /** The curve's order n. */
+    order(curve: CurveName): Uint8Array;
+    /** A public key from its SubjectPublicKeyInfo (DER). */
+    fromSpki(der: BytesLike): { curve: CurveName; Q: Uint8Array };
+    toSpki(key: { curve: CurveName; Q: BytesLike }): Uint8Array;
+    /** A private key from PKCS#8 (DER, not encrypted). */
+    fromPkcs8(der: BytesLike): EcKeyPair;
+    toPkcs8(key: { curve: CurveName; d: BytesLike }): Uint8Array;
+  };
 }
 
 declare module "apdustudio/decode" {

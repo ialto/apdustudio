@@ -268,6 +268,16 @@ impl Hash {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Hash::Sha1 => "SHA-1",
+            Hash::Sha224 => "SHA-224",
+            Hash::Sha256 => "SHA-256",
+            Hash::Sha384 => "SHA-384",
+            Hash::Sha512 => "SHA-512",
+        }
+    }
+
     fn block_size(self) -> usize {
         match self {
             Hash::Sha1 | Hash::Sha224 | Hash::Sha256 => 64,

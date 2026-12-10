@@ -1,6 +1,6 @@
 [package]
 name = "apdu-studio"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "ApduStudio - PC/SC smart card test utility"
 authors = ["Ialto"]
@@ -28,9 +28,20 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rquickjs = { version = "0.15", features = ["loader", "array-buffer", "classes", "properties"] }
 des = "0.9.0"
 aes = "0.9.4"
-sha1 = "0.11.0"
-sha2 = "0.11.3"
-getrandom = "0.4.4"
+sha1 = { version = "0.11.0", features = ["oid"] }
+sha2 = { version = "0.11.3", features = ["oid"] }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+# RSA and elliptic curves (apdustudio/crypto's rsa and ec), RustCrypto's generation of des and
+# sha2. No precomputed tables: scripts sign and agree on keys a few times per run, and the
+# tables would weigh more than they save.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom", "pkcs1v15", "hazmat"] }
+elliptic-curve = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdh", "sec1", "pkcs8"] }
+ecdsa = { version = "0.17", default-features = false, features = ["std", "algorithm", "der", "pkcs8"] }
+p256 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
+p384 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
+p521 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
+bp256 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "sha256", "pkcs8"] }
+bp384 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "sha384", "pkcs8"] }
 
 # Puts the icon into the Windows executable (build.rs; does nothing for other systems).
 [build-dependencies]

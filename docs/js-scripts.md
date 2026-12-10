@@ -1,10 +1,11 @@
 # JavaScript scripts: design
 
-Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.4.0 implements its first three
+Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.5.0 implements its first four
 parts: [js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
-[What 1.2.0 implements](#what-120-implements), [What 1.3.0 implements](#what-130-implements)
-and [What 1.4.0 implements](#what-140-implements) say where they depart from this design. The
-names and signatures below are indicative for what is still to come.
+[What 1.2.0 implements](#what-120-implements), [What 1.3.0 implements](#what-130-implements),
+[What 1.4.0 implements](#what-140-implements) and [What 1.5.0 implements](#what-150-implements)
+say where they depart from this design. The names and signatures below are indicative for what
+is still to come.
 
 ## Why
 
@@ -539,6 +540,33 @@ design:
   `controlCode(n)` gives the system's `SCARD_CTL_CODE(n)`.
 - The API stays version 1: 1.4.0 only adds. A script that uses several readers, run by an older
   ApduStudio, stops at `reader("sam")` with an error that says this version has one reader.
+
+## What 1.5.0 implements
+
+The 1.5.0 row of the table above, with these differences from the design:
+
+- RSA and the curves are two objects of `apdustudio/crypto`, `rsa` and `ec`, with keys as
+  objects of bytes (`{ n, e, d, p, q, dp, dq, qinv }`, `{ curve, d, Q }`), read from and written
+  to SPKI and PKCS#8 (DER).
+  - `rsa.public` and `rsa.private` are the raw operation, for EMV's certificates and ISO/IEC
+    9796-2 signatures, which the libraries unpad; they take any key, the others 512 to 16384
+    bits. A private key without `p` and `q` is enough when `e` is 65537 or more.
+  - Signatures are PKCS#1 v1.5 with SHA-256 unless told otherwise; ECDSA hashes with the hash of
+    the curve's size, is deterministic (RFC 6979), and gives r and s side by side (`format:
+    "der"` for DER). `hashed: true` signs a hash already made.
+  - Beyond the design: `ec.mul`, `ec.add`, `ec.point` and `ec.order`, for the protocols that
+    compute on points (PACE's generic mapping); and P-521.
+  - An unknown option is an error, not a silent default.
+- The console is a mode of the command line (**APDU** | **JS**), not a pane of its own: the
+  entries, their values and their `console` lines go to the exchanges, between the commands
+  they sent. `apdustudio`, `apdustudio/crypto` and `apdustudio/ui` give globals; `decode` and
+  `fs` stay modules by name, their names hiding others (`tlv`, `resolve`). Its engine lasts for
+  the window's session, until **Reset**; it is the one `eval` will use (1.6.0). An entry uses the
+  connected card only: `meta.readers` is for scripts.
+- `--watch` looks at the script and the modules it imported every 250 ms rather than asking the
+  system to tell it: no dependency, and editors that save by replacing the file are seen alike.
+  It waits for the files to stay still for 150 ms, so a save in several writes runs once.
+- The API stays version 1: 1.5.0 only adds.
 
 ## Decided
 

@@ -17,7 +17,7 @@ use super::editor;
 use super::transcript::{Channel, Decoded, Level, Verdict, Via, SCRIPT};
 use super::ApduStudio;
 use crate::card;
-use crate::js::engine::{self, Handle, Options};
+use crate::js::engine::{self, Console, Handle, Options};
 use crate::js::host::{
     End, Exchange, Field, Kind, Location, Meta, Note, Outgoing, ReaderInfo, Reconnect, Request,
     Value, View,
@@ -100,9 +100,39 @@ pub(super) struct JsRun {
     aliases: Vec<String>,
     /// The readers chosen in the run's form for the aliases after the first.
     chosen: Vec<String>,
+    /// An entry of the console: where its engine takes the next entries.
+    console: Option<Sender<String>>,
+    /// Stop was asked.
+    stopped: bool,
 }
 
 impl JsRun {
+    /// An entry of the console, evaluated by `engine`.
+    pub(super) fn console(engine: Console, session: Session) -> JsRun {
+        let Console { handle, input } = engine;
+        JsRun {
+            handle,
+            session: Some(session),
+            waiting: false,
+            ids: Vec::new(),
+            aliases: Vec::new(),
+            chosen: Vec::new(),
+            console: Some(input),
+            stopped: false,
+        }
+    }
+
+    /// The console's engine back, after its entry; and whether Stop was asked.
+    pub(super) fn into_console(self) -> (Option<Console>, bool) {
+        let JsRun {
+            handle,
+            console,
+            stopped,
+            ..
+        } = self;
+        (console.map(|input| Console { handle, input }), stopped)
+    }
+
     /// The alias names the connected card: none, or the first of `meta.readers`.
     fn is_first(&self, alias: Option<&str>) -> bool {
         alias.is_none() || alias == self.aliases.first().map(String::as_str)
@@ -125,7 +155,7 @@ fn first_text(f: &Field, values: &HashMap<String, String>) -> String {
 impl ApduStudio {
     /// What a run of the script at `path` may use: the library folders of the settings, and
     /// the files the person allowed.
-    fn js_options(&self, granted: &[(bool, PathBuf)]) -> Options {
+    pub(super) fn js_options(&self, granted: &[(bool, PathBuf)]) -> Options {
         Options {
             libs: self.settings.libraries.clone(),
             allow_read: granted
@@ -259,6 +289,8 @@ impl ApduStudio {
             ids: Vec::new(),
             aliases: Vec::new(),
             chosen: Vec::new(),
+            console: None,
+            stopped: false,
         });
         self.running = true;
         self.stop_requested = false;
@@ -275,6 +307,7 @@ impl ApduStudio {
         };
         if stop || self.stop_requested {
             self.stop_requested = false;
+            r.stopped = true;
             r.handle.stop();
             // Its questions are dropped unanswered: the script stops there.
             let before = self.dialogs.len();
@@ -310,11 +343,18 @@ impl ApduStudio {
                 })
             };
             match next {
+                Ok(Request::Evaluated(value)) => return self.finish_console(r, Ok(value)),
+                Ok(Request::Finished(end)) if r.console.is_some() => {
+                    return self.finish_console(r, Err(end))
+                }
                 Ok(Request::Finished(end)) => return self.finish_js(r, end),
                 Ok(req) => self.serve_js(&mut r, req),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     let end = End::NotStarted("the script's thread ended without a word".into());
+                    if r.console.is_some() {
+                        return self.finish_console(r, Err(end));
+                    }
                     return self.finish_js(r, end);
                 }
             }
@@ -575,7 +615,7 @@ impl ApduStudio {
                 }
                 let _ = reply.send(more);
             }
-            Request::Finished(_) => {}
+            Request::Evaluated(_) | Request::Finished(_) => {}
         }
     }
 
@@ -946,11 +986,9 @@ impl ApduStudio {
         }
     }
 
-    /// The script ended: its report's end, and why it stopped.
-    fn finish_js(&mut self, mut r: JsRun, end: End) {
-        self.dialogs.retain(|d| !d.is_script_question());
-        // The readers other than the connected card's are disconnected, the cards left as
-        // they are.
+    /// The run's readers other than the connected card's are disconnected, the cards left as
+    /// they are.
+    pub(super) fn close_run_readers(&mut self) {
         self.worker.call_quiet(
             |d| {
                 d.readers
@@ -965,6 +1003,12 @@ impl ApduStudio {
                 }
             },
         );
+    }
+
+    /// The script ended: its report's end, and why it stopped.
+    fn finish_js(&mut self, mut r: JsRun, end: End) {
+        self.dialogs.retain(|d| !d.is_script_question());
+        self.close_run_readers();
         let summary = self.with_session(&mut r, |s, log| s.finish(&end, log));
         if let Some(js) = self.js.as_mut() {
             js.progress = None;

@@ -1,17 +1,17 @@
 # JavaScript scripts: reference
 
-The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.4.0). `apdustudio.d.ts`
+The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.5.0). `apdustudio.d.ts`
 declares the same API with types: `apdustudio-cli init` writes it beside your scripts (see
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
 - [A script](#a-script)
 - [`apdustudio`](#apdustudio): bytes, TLV, bits, the card, several readers, checks
-- [`apdustudio/crypto`](#apdustudiocrypto): random, ciphers, MACs, hashes
+- [`apdustudio/crypto`](#apdustudiocrypto): random, ciphers, MACs, hashes, RSA, elliptic curves
 - [`apdustudio/decode`](#apdustudiodecode): decoded structures, tag dictionaries, registered decoders
 - [`apdustudio/ui`](#apdustudioui): questions, forms, progress, views
 - [`apdustudio/fs`](#apdustudiofs): files
 - [`console`](#console)
-- [Running](#running): the window, the terminal, JSON lines, exit codes
+- [Running](#running): the window, the console, the terminal, `--watch`, JSON lines, exit codes
 - [Errors](#errors), [Limits](#limits), [Editors](#editors), [Libraries](#libraries)
 
 ## A script
@@ -326,6 +326,80 @@ const retail = mac.alg3(kmac, pad.iso9797m2(concat(header, data)));
 const tag = cmac.aes(key, data).slice(0, 8);
 ```
 
+### RSA
+
+Keys are objects of bytes (or hex text): public `{ n, e }`, private `{ n, e, d, p, q, dp, dq,
+qinv }`. A private key without `p` and `q` is enough when `e` is 65537 or more: they are found
+again.
+
+| Function | Does |
+|---|---|
+| `rsa.generate(bits = 2048, e = 65537)` | A new key pair, 1024 to 8192 bits |
+| `rsa.public(key, data)` | `data` ^ e mod n, the raw operation: `data` is a number below n (EMV's certificates) |
+| `rsa.private(key, data)` | `data` ^ d mod n, with `{ n, d }` |
+| `rsa.sign(key, data, options?)` | A signature: PKCS#1 v1.5 or PSS |
+| `rsa.verify(key, data, signature, options?)` | `true` or `false` |
+| `rsa.encrypt(key, data, options?)`, `rsa.decrypt(key, data, options?)` | OAEP |
+| `rsa.fromSpki(der)`, `rsa.toSpki(key)` | A public key in a SubjectPublicKeyInfo (DER) |
+| `rsa.fromPkcs8(der)`, `rsa.toPkcs8(key)` | A private key in PKCS#8 (DER, not encrypted) |
+
+| Option | Of | Default |
+|---|---|---|
+| `scheme` | sign, verify | `"pkcs1"` (PKCS#1 v1.5), or `"pss"` |
+| `hash` | sign, verify, encrypt, decrypt | `"sha256"`; `"sha1"` to `"sha512"` |
+| `hashed` | sign, verify | `false`; `true`: `data` is the hash itself |
+| `salt` | sign, verify (PSS) | The hash's length when signing; found when verifying |
+| `label` | encrypt, decrypt | None |
+
+The raw operations take any key a card uses, small or old; the others take 512 to 16384 bits.
+An unknown option is an error.
+
+```js
+import { rsa } from "apdustudio/crypto";
+const recovered = rsa.public({ n: caModulus, e: "03" }, issuerCertificate);
+const key = rsa.generate(2048);
+const signature = rsa.sign(key, data, { scheme: "pss" });
+expect(rsa.verify(rsa.fromSpki(spki), data, signature, { scheme: "pss" })).toBe(true);
+```
+
+### Elliptic curves
+
+`ec.curves`: `"P-256"`, `"P-384"`, `"P-521"`, `"brainpoolP256r1"`, `"brainpoolP384r1"` (also
+`"secp256r1"`, `"prime256v1"`, `"bp256"` and the like). Keys are `{ curve, d, Q }`: `d` the private
+scalar, `Q` the public point. Points are SEC1 bytes: `04 x y`, or `02`/`03 x` compressed.
+
+| Function | Does |
+|---|---|
+| `ec.generate(curve)` | A new key pair |
+| `ec.public(key, options?)` | `Q` of `{ curve, d }`; option `compressed` |
+| `ec.ecdh(key, other)` | ECDH's shared secret, the x coordinate; `other` is a point or a key with `Q` |
+| `ec.sign(key, data, options?)` | ECDSA, deterministic (RFC 6979) |
+| `ec.verify(key, data, signature, options?)` | `true` or `false`, with `{ curve, Q }` |
+| `ec.mul(curve, k, P?)` | k × P, or k × G without `P` |
+| `ec.add(curve, P, Q)` | P + Q |
+| `ec.point(curve, P, options?)` | `P` checked and written again; option `compressed` |
+| `ec.order(curve)` | The order n |
+| `ec.fromSpki(der)`, `ec.toSpki(key)` | A public key in a SubjectPublicKeyInfo (DER) |
+| `ec.fromPkcs8(der)`, `ec.toPkcs8(key)` | A private key in PKCS#8 (DER, not encrypted) |
+
+| Option | Of | Default |
+|---|---|---|
+| `hash` | sign, verify | The curve's size: `"sha256"`, `"sha384"`, `"sha512"` for P-521 |
+| `hashed` | sign, verify | `false`; `true`: `data` is the hash itself |
+| `format` | sign, verify | `"raw"` (r then s, each the curve's size), or `"der"` |
+
+`mul` and `add` are for the protocols that compute on points, such as PACE's generic mapping;
+a result at infinity is an error.
+
+```js
+import { ec, sha256 } from "apdustudio/crypto";
+const mine = ec.generate("brainpoolP256r1");
+const shared = ec.ecdh(mine, cardPublicPoint);
+const signature = ec.sign(mine, data, { format: "der" });
+// PACE, generic mapping: G' = s × G + H.
+const G2 = ec.add(curve, ec.mul(curve, s), ec.mul(curve, mine.d, cardMappingPoint));
+```
+
 ## `apdustudio/decode`
 
 ```js
@@ -583,6 +657,30 @@ console.log("challenge", r.data); // challenge 01 02 03 04 05 06 07 08
   at once.
 - **Save** doesn't apply: the script is edited in your editor.
 
+### The console
+
+The command line's **JS** mode evaluates JavaScript with the connected card, as a browser's
+developer tools do with a page. **APDU** brings back the APDU command line.
+
+```js
+let r = reader().send("00 A4 04 00 07 A0000000041010 00")
+tlv.find(r.data, 0x84).value
+const sig = rsa.public(caKey, certificate)
+const intercode = await import("calypso/intercode.js")
+```
+
+- Enter evaluates; Shift+Enter starts a new line; ↑ and ↓ go through the entries.
+- The functions of `apdustudio`, `apdustudio/crypto` and `apdustudio/ui` are globals, and the
+  modules too, by name: `crypto`, `decode`, `ui`, `fs` (`decode.atr(...)`, `fs.readText(...)`).
+  `import(...)` loads a library or a file, from the library folders or the open script's folder.
+- The entry, its value and its `console` lines show in the exchanges, between the commands it
+  sent; the log has them too. An error shows with its place.
+- Variables and functions last from one entry to the next; `await` works at the top level.
+  **Reset** starts a new console, as a change of the library folders does.
+- An entry is a short run: its commands are judged as a script's, its questions and file
+  permissions are asked, and Esc stops it. It uses the connected card (`reader()`): connect
+  first, or its commands fail ("No card connection"); what doesn't send needs no card.
+
 ### In a terminal
 
 ```sh
@@ -601,6 +699,7 @@ apdustudio-cli run read-application.js --param aid=A0000000041010 --lib ~/cards 
 | `--no-input` | Never ask: what isn't given takes its default, else stops the run |
 | `--json` | JSON lines instead of the report (also for `.apdu` scripts) |
 | `--timeout SECONDS` | Stop the run after that time (also for `.apdu` scripts) |
+| `--watch` | Run again each time the script, or a module it imports, is saved (also for `.apdu` scripts); Ctrl+C ends |
 
 With a terminal, a parameter without `--param` is asked, its default offered; without one (a
 pipe, CI, an agent), it takes its default, and a parameter without default stops the run before
@@ -609,6 +708,10 @@ its first command (exit code 2).
 The window's other options keep their meaning (`--reader`, `--iterations`, `--follow-up`,
 `--log`, `--demo`...). `--no-atr-check` doesn't apply to JavaScript scripts, which check the ATR
 themselves.
+
+`--watch` is for writing a script beside a card: after each run, `apdustudio-cli` waits for the
+script, or a module it imported, to be saved, and runs it again, connecting anew. The standard
+error says what it waits for; Ctrl+C ends. `--log` holds the last run.
 
 ### Exit codes
 
@@ -639,6 +742,7 @@ people go to the standard error. Bytes are hex text with spaces. Each object has
 | `progress` | `done`, `total`, `text` | `progress()` |
 | `error` | `message`, `stack`, `file`, `line`, `column` (the script's errors); `message`, `exit` (a run that couldn't start) | On an error |
 | `summary` | `commands`, `passed`, `warnings`, `failed`, `checks_failed`, `stopped` (why, or `null`), `exit` | At the end |
+| `watch` | `changed` (the file saved) | With `--watch`, before each new run |
 
 A field without a value is `null` (`response` and `sw` when there was an `error`, `step` without
 one). The fields may grow in later versions; a reader of these lines should ignore those it

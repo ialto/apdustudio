@@ -13,6 +13,7 @@
 //! - `widgets`: the theme and small drawing helpers.
 
 mod actions;
+mod console;
 mod decoders;
 mod detail;
 mod dialogs;
@@ -150,8 +151,10 @@ pub struct ApduStudio {
     dialogs: VecDeque<Dialog>,
     /// The open JavaScript script (the scenario is then empty).
     js: Option<script::JsScript>,
-    /// The JavaScript run going on.
+    /// The JavaScript run going on, or the console's entry.
     js_run: Option<script::JsRun>,
+    /// The command line's JavaScript mode.
+    console: console::JsConsole,
     /// The scenario run; away on the reader thread while one of its steps runs.
     run: Option<Run>,
     /// A scenario run is going on.
@@ -299,6 +302,7 @@ impl ApduStudio {
             dialogs: VecDeque::new(),
             js: None,
             js_run: None,
+            console: console::JsConsole::default(),
             run: None,
             running: false,
             stop_requested: false,

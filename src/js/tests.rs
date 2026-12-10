@@ -202,12 +202,28 @@ fn run_with(
     opts: Options,
     setup: impl FnOnce(&mut TestHost),
 ) -> Ran {
+    let mut host = test_host(f, iterations);
+    setup(&mut host);
+    let handle = engine::start(script, opts);
+    let end = host::serve(&handle.requests, &mut host);
+    host.readers.close(Disp::Leave);
+    let log = &mut host.log;
+    let summary = host.session.finish(&end, &mut |l| log.push_str(l));
+    Ran {
+        end,
+        report: summary.report,
+        host,
+    }
+}
+
+/// A host connected to the fake reader's card.
+fn test_host(f: &FakeSystem, iterations: u32) -> TestHost {
     let link = f
         .clone()
         .connect(READER, Share::Shared, Proto::Any)
         .expect("fake connect");
     let (session, first) = Session::start("t.js", iterations, SETTINGS);
-    let mut host = TestHost {
+    TestHost {
         session,
         system: f.clone(),
         link: Some(link),
@@ -226,17 +242,6 @@ fn run_with(
         shown: Vec::new(),
         calls: Vec::new(),
         log: first,
-    };
-    setup(&mut host);
-    let handle = engine::start(script, opts);
-    let end = host::serve(&handle.requests, &mut host);
-    host.readers.close(Disp::Leave);
-    let log = &mut host.log;
-    let summary = host.session.finish(&end, &mut |l| log.push_str(l));
-    Ran {
-        end,
-        report: summary.report,
-        host,
     }
 }
 
@@ -630,6 +635,67 @@ export default function () {
   expect(sha256(bytes("616263")).length).toBe(32);
   expect(hmac("sha256", "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "4869205468657265")).toEqual(bytes("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
   expect(random(8)).toHaveLength(8);
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(!r.report.contains("failed:"), "{}", r.report);
+}
+
+#[test]
+fn rsa_and_curves_sign_agree_and_compute() {
+    let dir = folder("pk");
+    let f = card();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { bytes, hex, concat, equal, expect } from "apdustudio";
+import { rsa, ec, sha256 } from "apdustudio/crypto";
+export default function () {
+  // The textbook key: 65^17 mod 3233 = 2790, and back.
+  expect(rsa.public({ n: "0CA1", e: "11" }, "0041")).toEqual(bytes("0AE6"));
+  expect(rsa.private({ n: "0CA1", d: "0AC1" }, "0AE6")).toEqual(bytes("0041"));
+  const k = rsa.generate(1024);
+  expect(k.n).toHaveLength(128);
+  for (const scheme of ["pkcs1", "pss"]) {
+    const sig = rsa.sign(k, "616263", { scheme, hash: "sha1" });
+    expect(rsa.verify({ n: k.n, e: k.e }, "616263", sig, { scheme, hash: "sha1" })).toBe(true);
+    expect(rsa.verify(k, "616264", sig, { scheme, hash: "sha1" })).toBe(false);
+  }
+  expect(rsa.sign(k, sha256("616263"), { hashed: true })).toEqual(rsa.sign(k, "616263"));
+  expect(rsa.decrypt(k, rsa.encrypt(k, "1234", { label: "4C" }), { label: "4C" })).toEqual(bytes("1234"));
+  expect(rsa.fromSpki(rsa.toSpki(k)).n).toEqual(k.n);
+  expect(rsa.fromPkcs8(rsa.toPkcs8(k)).d).toEqual(k.d);
+  expect(() => rsa.sign(k, "00", { saltLength: 20 })).toThrow("unknown option saltLength");
+  expect(() => rsa.public({ n: "0CA1" }, "00")).toThrow("the key has no e");
+
+  // RFC 6979, A.2.5.
+  const d = "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721";
+  const key = { curve: "P-256", d, Q: ec.public({ curve: "P-256", d }) };
+  expect(hex(key.Q, "").slice(2, 10)).toBe("60FED4BA");
+  expect(hex(ec.sign(key, "73616D706C65"), "").slice(0, 8)).toBe("EFD48B2A");
+  for (const curve of ec.curves) {
+    const a = ec.generate(curve);
+    const b = ec.generate(curve);
+    expect(ec.ecdh(a, b)).toEqual(ec.ecdh(b, a.Q));
+    const sig = ec.sign(a, "01", { format: "der" });
+    expect(sig[0]).toBe(0x30);
+    expect(ec.verify({ curve, Q: a.Q }, "01", sig, { format: "der" })).toBe(true);
+    expect(ec.verify(a, "02", sig, { format: "der" })).toBe(false);
+    // PACE's generic mapping: G' = s G + H, then keys on G'.
+    const H = ec.mul(curve, b.d, a.Q);
+    const G2 = ec.add(curve, ec.mul(curve, "0102"), H);
+    const pa = ec.mul(curve, a.d, G2);
+    const pb = ec.mul(curve, b.d, G2);
+    expect(equal(ec.mul(curve, a.d, pb), ec.mul(curve, b.d, pa))).toBe(true);
+    const short = ec.point(curve, a.Q, { compressed: true });
+    expect(short).toHaveLength((a.Q.length + 1) / 2);
+    expect(ec.point(curve, short)).toEqual(a.Q);
+    expect(ec.fromPkcs8(ec.toPkcs8(a)).Q).toEqual(a.Q);
+    expect(ec.fromSpki(ec.toSpki(a)).curve).toBe(curve);
+  }
+  expect(() => ec.generate("P-192")).toThrow("unknown curve");
 }
 "#,
     );
@@ -1212,4 +1278,58 @@ export default function () {
         "{}",
         r.report
     );
+}
+
+#[test]
+fn the_console_keeps_its_variables_and_reaches_the_card() {
+    let dir = folder("console");
+    let f = card();
+    let mut host = test_host(&f, 1);
+    let c = engine::console(&dir, Options::default());
+    let mut eval = |code: &str| {
+        assert!(c.eval(code));
+        match host::serve_until(&c.handle.requests, &mut host) {
+            host::Served::Evaluated(v) => v,
+            host::Served::Finished(end) => panic!("the console ended: {end:?}"),
+        }
+    };
+    let some = |s: &str| Ok(Some(s.to_string()));
+    assert_eq!(eval("let n = 6"), Ok(None));
+    assert_eq!(eval("n * 7"), some("42"));
+    assert_eq!(eval("const k = bytes('0A0B'); k"), some("0A 0B"));
+    assert_eq!(eval("hex(k)"), some("\"0A 0B\""));
+    assert_eq!(eval("({ value: 1, k })"), some("{ value: 1, k: <0A 0B> }"));
+    assert_eq!(eval("await Promise.resolve(n + 1)"), some("7"));
+    assert_eq!(eval("Promise.resolve(n + 2)"), some("8"));
+    std::fs::write(dir.join("lib.js"), "export const twice = (x) => 2 * x;\n").unwrap();
+    assert_eq!(
+        eval("const lib = await import('./lib.js'); lib.twice(n)"),
+        some("12")
+    );
+    assert_eq!(
+        eval("reader().send('0084000008').data"),
+        some("01 02 03 04 05 06 07 08")
+    );
+    assert_eq!(eval("sha256('').length + ec.curves.length"), some("37"));
+    assert_eq!(
+        eval("typeof decode.atr + typeof fs.readText"),
+        some("\"functionfunction\"")
+    );
+    assert_eq!(eval("console.log('seen', k)"), Ok(None));
+    let e = eval("function f() { throw new Error('boom') }\nf()").unwrap_err();
+    assert!(e.starts_with("Error: boom"), "{e}");
+    assert!(e.contains("console:1"), "{e}");
+    let e = eval("n +").unwrap_err();
+    assert!(e.starts_with("SyntaxError"), "{e}");
+    assert_eq!(eval("n"), some("6"));
+    // Stop ends the entry, not the console.
+    let stop = c.handle.stopper();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop();
+    });
+    assert!(eval("for (;;) {}").is_err());
+    t.join().unwrap();
+    assert_eq!(eval("n"), some("6"));
+    assert!(host.log.contains("seen 0A 0B"), "{}", host.log);
 }

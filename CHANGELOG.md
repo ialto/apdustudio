@@ -7,6 +7,23 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [1.5.0] - 2026-12-10
+
+### Added
+
+- RSA and elliptic curves in `apdustudio/crypto` (see `docs/js-api.md`):
+  - `rsa`: key generation, the raw operation (`rsa.public`, `rsa.private`, for EMV's
+    certificates), PKCS#1 v1.5 and PSS signatures, OAEP, and keys in SPKI and PKCS#8.
+  - `ec`, on NIST P-256, P-384, P-521, brainpoolP256r1 and brainpoolP384r1: key generation,
+    ECDH, ECDSA (raw or DER signatures), the points' arithmetic (`ec.mul`, `ec.add`, for PACE),
+    and keys in SPKI and PKCS#8.
+- A JavaScript console in the window: the command line's **JS** mode evaluates JavaScript with
+  the connected card, the API's functions as globals. Its entries, their values and their
+  `console` lines show in the exchanges between the commands they sent; its variables last
+  until **Reset**; `await` and `import(...)` work at the top level; Esc stops an entry.
+- `apdustudio-cli run --watch` runs the script again each time it, or a module it imports, is
+  saved; with `--json`, a `watch` line comes before each new run.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added
@@ -132,6 +149,7 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[1.5.0]: https://github.com/ialto/apdustudio/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ialto/apdustudio/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/ialto/apdustudio/compare/v1.1.0...v1.2.0

@@ -10,10 +10,11 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rquickjs::context::EvalOptions;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::{Context, Ctx, Function, JsLifetime, Module, Object, Runtime, Value};
@@ -57,6 +58,8 @@ pub struct Options {
     pub memory: usize,
     /// Stops the run after this time (`--timeout`).
     pub timeout: Option<Duration>,
+    /// Gets the files of the modules the script imports, as they load (`--watch`).
+    pub loaded: Option<Arc<Mutex<Vec<PathBuf>>>>,
 }
 
 impl Default for Options {
@@ -68,6 +71,7 @@ impl Default for Options {
             allow_write: Vec::new(),
             memory: MEMORY,
             timeout: None,
+            loaded: None,
         }
     }
 }
@@ -85,6 +89,13 @@ impl Handle {
     /// ends with `End::Stopped`.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops it from another thread.
+    #[cfg(test)]
+    pub fn stopper(&self) -> impl Fn() + Send + 'static {
+        let stop = self.stop.clone();
+        move || stop.store(true, Ordering::Relaxed)
     }
 }
 
@@ -159,6 +170,164 @@ pub fn describe(path: &Path, opts: Options) -> Result<(Meta, Vec<Field>), String
             }
         }
     }
+}
+
+/// The window's interactive console: one engine for the window's session, whose variables
+/// last from one entry to the next, with ApduStudio's modules as globals.
+pub struct Console {
+    /// What an entry asks while it runs (commands, questions); each entry ends with
+    /// `Request::Evaluated`, and the engine with `Request::Finished`.
+    pub handle: Handle,
+    /// The entries to evaluate.
+    pub input: Sender<String>,
+}
+
+impl Console {
+    /// Evaluates `code`; false when the engine has ended.
+    pub fn eval(&self, code: &str) -> bool {
+        self.input.send(code.to_string()).is_ok()
+    }
+}
+
+/// The console's globals: the functions of `apdustudio`, `apdustudio/crypto` and
+/// `apdustudio/ui`, and the modules by name (`decode` and `fs` only so: their names would hide
+/// others). `result` writes an entry's value as the console shows it.
+const CONSOLE_SETUP: &str = r#"
+import * as api from "apdustudio";
+import * as crypto from "apdustudio/crypto";
+import * as decode from "apdustudio/decode";
+import * as ui from "apdustudio/ui";
+import * as fs from "apdustudio/fs";
+Object.assign(globalThis, api, crypto, ui, { crypto, decode, ui, fs });
+export function result(v) {
+  return typeof v === "string" ? JSON.stringify(v) : api.format(v);
+}
+"#;
+
+/// Starts the console's engine. `dir` is the folder of its relative imports and paths.
+pub fn console(dir: &Path, opts: Options) -> Console {
+    let (tx, rx) = mpsc::channel();
+    let (input, entries) = mpsc::channel::<String>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let base = dir.join("console");
+    let sender = tx.clone();
+    let thread = std::thread::Builder::new()
+        .name("console".into())
+        .stack_size(THREAD_STACK)
+        .spawn(move || {
+            let end = console_loop(&base, &opts, sender.clone(), flag, entries);
+            let _ = sender.send(Request::Finished(end));
+        });
+    let thread = match thread {
+        Ok(t) => Some(t),
+        Err(e) => {
+            let _ = tx.send(Request::Finished(End::NotStarted(format!(
+                "the console's thread can't start: {e}"
+            ))));
+            None
+        }
+    };
+    Console {
+        handle: Handle {
+            requests: rx,
+            stop,
+            thread,
+        },
+        input,
+    }
+}
+
+/// Evaluates the console's entries as they come, until the console is dropped.
+fn console_loop(
+    base: &Path,
+    opts: &Options,
+    tx: Sender<Request>,
+    stop: Arc<AtomicBool>,
+    entries: Receiver<String>,
+) -> End {
+    let (_rt, ctx, places) = match engine(base, opts, &stop, None) {
+        Ok(e) => e,
+        Err(why) => return End::NotStarted(why),
+    };
+    ctx.with(|ctx| {
+        let state = State {
+            tx: tx.clone(),
+            stop: stop.clone(),
+            deadline: None,
+            places: RefCell::new(places),
+            // An entry may use the card and ask at once.
+            running: Cell::new(true),
+            decoder: false,
+            aliases: RefCell::new(Vec::new()),
+        };
+        if ctx.store_userdata(state).is_err() {
+            return End::NotStarted("the JavaScript engine can't start".into());
+        }
+        let setup = set_console(&ctx).and_then(|_| {
+            let (module, promise) =
+                Module::declare(ctx.clone(), "apdustudio:console-setup", CONSOLE_SETUP)?.eval()?;
+            promise.finish::<()>()?;
+            module.namespace()?.get::<_, Function>("result")
+        });
+        let result = match setup {
+            Ok(f) => f,
+            Err(e) => return failure(&ctx, e),
+        };
+        let name = base.to_string_lossy().into_owned();
+        while let Ok(code) = entries.recv() {
+            // A Stop ends the entry it came in, not the console.
+            stop.store(false, Ordering::Relaxed);
+            let value = evaluate(&ctx, &code, &name, &result);
+            if tx.send(Request::Evaluated(value)).is_err() {
+                break;
+            }
+        }
+        End::Done
+    })
+}
+
+/// Evaluates an entry as global code, its `let` and `const` kept for the next ones; `await`
+/// may be used at its top level. Returns its value as `result` writes it, None for
+/// `undefined`.
+fn evaluate<'js>(
+    ctx: &Ctx<'js>,
+    code: &str,
+    name: &str,
+    result: &Function<'js>,
+) -> Result<Option<String>, String> {
+    let mut opts = EvalOptions::default();
+    opts.strict = false;
+    opts.promise = true;
+    opts.backtrace_barrier = true;
+    opts.filename = Some(name.to_string());
+    let value = (|| -> rquickjs::Result<Option<String>> {
+        let v: Value = ctx.eval_with_options(code, opts)?;
+        let v = match v.as_promise() {
+            // With top-level await, the entry's value comes as { value }.
+            Some(p) => p.finish::<Value>()?,
+            None => v,
+        };
+        let v = match v.as_object() {
+            Some(o) if o.contains_key("value")? => o.get("value")?,
+            _ => v,
+        };
+        // A promise is shown settled: import("lib.js") gives the module.
+        let v = match v.as_promise() {
+            Some(p) => p.finish::<Value>()?,
+            None => v,
+        };
+        if v.is_undefined() {
+            return Ok(None);
+        }
+        Ok(Some(result.call((v,))?))
+    })();
+    value.map_err(|e| match failure(ctx, e) {
+        End::Failed { message, stack, .. } if stack.is_empty() => message,
+        End::Failed { message, stack, .. } => format!("{message}\n{}", stack.trim_end()),
+        End::NotStarted(why) => why,
+        End::Done | End::Stopped => STOPPED.into(),
+    })
 }
 
 /// What the bindings share, in the context's user data.
@@ -254,6 +423,8 @@ impl State {
 /// Finds the scripts' modules.
 pub(super) struct Modules {
     pub(super) libs: Vec<PathBuf>,
+    /// Gets the files loaded (`Options::loaded`).
+    pub(super) loaded: Option<Arc<Mutex<Vec<PathBuf>>>>,
 }
 
 fn is_built_in(name: &str) -> bool {
@@ -346,21 +517,29 @@ impl Loader for Modules {
         if let Some((_, src)) = BUILT_IN.iter().find(|(n, _)| *n == name) {
             return Module::declare(ctx.clone(), name, *src);
         }
+        if let Some(files) = &self.loaded {
+            if let Ok(mut f) = files.lock() {
+                f.push(PathBuf::from(name));
+            }
+        }
         let src = std::fs::read_to_string(name)
             .map_err(|e| rquickjs::Error::new_loading_message(name, e.to_string()))?;
         Module::declare(ctx.clone(), name, src)
     }
 }
 
-/// Runs the script on this thread: loads it, asks its parameters, calls its function.
-fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) -> End {
-    let rt = match Runtime::new() {
-        Ok(r) => r,
-        Err(e) => return End::NotStarted(format!("the JavaScript engine can't start: {e}")),
-    };
+/// An engine for the script `path` (its folder, its imports): the runtime, its context, and
+/// the places the script may read and write. It stops when `stop` is set, or at `deadline`.
+fn engine(
+    path: &Path,
+    opts: &Options,
+    stop: &Arc<AtomicBool>,
+    deadline: Option<Instant>,
+) -> Result<(Runtime, Context, Places), String> {
+    let cant = |e: rquickjs::Error| format!("the JavaScript engine can't start: {e}");
+    let rt = Runtime::new().map_err(cant)?;
     rt.set_memory_limit(opts.memory);
     rt.set_max_stack_size(JS_STACK);
-    let deadline = opts.timeout.map(|t| Instant::now() + t);
     {
         let stop = stop.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
@@ -375,10 +554,21 @@ fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) 
         places.grant(true, p);
     }
     let libs = places.libs.clone();
-    rt.set_loader(Modules { libs: libs.clone() }, Modules { libs });
-    let ctx = match Context::full(&rt) {
-        Ok(c) => c,
-        Err(e) => return End::NotStarted(format!("the JavaScript engine can't start: {e}")),
+    let loader = Modules {
+        libs: libs.clone(),
+        loaded: opts.loaded.clone(),
+    };
+    rt.set_loader(Modules { libs, loaded: None }, loader);
+    let ctx = Context::full(&rt).map_err(cant)?;
+    Ok((rt, ctx, places))
+}
+
+/// Runs the script on this thread: loads it, asks its parameters, calls its function.
+fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) -> End {
+    let deadline = opts.timeout.map(|t| Instant::now() + t);
+    let (_rt, ctx, places) = match engine(path, opts, &stop, deadline) {
+        Ok(e) => e,
+        Err(why) => return End::NotStarted(why),
     };
     let timeout = opts.timeout;
     ctx.with(|ctx| {
