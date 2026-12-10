@@ -54,6 +54,12 @@ impl ApduStudio {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf) {
+        // Windows' own separators: its dialogs don't take a folder written with "/".
+        let path = if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().replace('/', "\\"))
+        } else {
+            path
+        };
         if super::script::is_js(&path) {
             self.open_js(path);
             return;

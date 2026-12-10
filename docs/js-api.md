@@ -182,7 +182,8 @@ if (!card.send("00 20 00 80 04 31 32 33 34").check("90 00")) console.warn("wrong
 `expect(actual)` checks a value, as Jest's `expect` does. Each check appears in the exchanges and
 the report, and counts: a failed check fails the run. `expect` throws an `ExpectationError` on a
 failure, so the run stops: a script that went on would compute on wrong data. `expect.soft`
-counts the failure and goes on.
+counts the failure and goes on. Whole numbers from 10 on show their hex too, as a card's values
+are read: `toBe 111 (0x6F)`.
 
 | Matcher | Passes when |
 |---|---|

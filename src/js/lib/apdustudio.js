@@ -420,16 +420,24 @@ function same(a, b) {
   return false;
 }
 
+// A value in a check. Whole numbers from 10 on show their hex too, as a card's values are read:
+// "toBe 111 (0x6F)".
+function shown(v) {
+  if (typeof v === "number" && Number.isInteger(v) && v >= 10) return `${v} (0x${v.toString(16).toUpperCase()})`;
+  return format(v, 1);
+}
+
 function matchers(actual, soft, negated) {
-  const verify = (passed, what, expected, shown = true) => {
+  // `plain`: the expected value is a count (toHaveLength), shown in decimal only.
+  const verify = (passed, what, expected, withExpected = true, plain = false) => {
     const ok = negated ? !passed : passed;
     const name = negated ? `not.${what}` : what;
-    const exp = shown ? ` ${format(expected, 1)}` : "";
-    const got = ok ? "" : `, received ${format(actual, 1)}`;
+    const exp = withExpected ? ` ${plain ? format(expected, 1) : shown(expected)}` : "";
+    const got = ok ? "" : `, received ${plain ? format(actual?.length, 1) : shown(actual)}`;
     const at = where();
     const text = `${name}${exp}${got}${at ? ` (${at})` : ""}`;
     native.check(ok, text);
-    if (!ok && !soft) throw new ExpectationError(`expected ${format(actual, 1)} ${name}${exp}${at ? ` (${at})` : ""}`);
+    if (!ok && !soft) throw new ExpectationError(`expected ${shown(actual)} ${name}${exp}${at ? ` (${at})` : ""}`);
   };
   const m = {
     toBe: (e) => verify(Object.is(actual, e), "toBe", e),
@@ -458,7 +466,7 @@ function matchers(actual, soft, negated) {
       } else passed = actual?.includes?.(e) ?? false;
       verify(passed, "toContain", e);
     },
-    toHaveLength: (n) => verify(actual?.length === n, "toHaveLength", n),
+    toHaveLength: (n) => verify(actual?.length === n, "toHaveLength", n, true, true),
   };
   if (!negated) Object.defineProperty(m, "not", { get: () => matchers(actual, soft, true) });
   return m;

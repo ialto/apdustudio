@@ -575,7 +575,17 @@ impl ApduStudio {
                 ui.label(RichText::new("Steps").color(p.weak));
                 if let Some((done, total, text)) = &progress {
                     let f = if *total > 0.0 { (done / total).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(f).text(text.clone()).show_percentage());
+                    let pct = (f * 100.0).round();
+                    let label = if text.is_empty() {
+                        format!("{pct}%")
+                    } else {
+                        format!("{text}, {pct}%")
+                    };
+                    // The bar's track takes the border's colour: the field's would hide it.
+                    ui.scope(|ui| {
+                        ui.visuals_mut().extreme_bg_color = p.border;
+                        ui.add(egui::ProgressBar::new(f).text(label));
+                    });
                 }
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
@@ -612,7 +622,9 @@ impl ApduStudio {
         let n = self.scenario.commands.len();
         if n == 0 {
             ui.add_space(8.0);
-            ui.label(RichText::new("  Open a script (.apdu), or Add a command.").color(p.weak));
+            ui.label(
+                RichText::new("  Open a script (.apdu or .js), or Add a command.").color(p.weak),
+            );
             return;
         }
         let running_row = if self.running { Some(self.index) } else { None };

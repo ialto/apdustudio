@@ -286,6 +286,8 @@ import { expect } from "apdustudio";
 export default function () {
   expect.soft(1).toBe(2);
   expect.soft([1, 2]).not.toEqual([1, 2]);
+  expect.soft(0x6f).toBe(0x6e);
+  expect.soft([1, 2, 3]).toHaveLength(12);
   console.log("reached");
 }
 "#,
@@ -293,13 +295,26 @@ export default function () {
     assert_eq!(r.end, End::Done);
     assert!(r.report.contains("reached"), "{}", r.report);
     assert!(
-        r.report.contains("Checks: 2, 0 passed, 2 failed"),
+        r.report.contains("Checks: 4, 0 passed, 4 failed"),
         "{}",
         r.report
     );
     assert!(
         r.report
             .contains("check   failed: toBe 2, received 1 (t.js:4:"),
+        "{}",
+        r.report
+    );
+    // Whole numbers from 10 on show their hex too; a length doesn't.
+    assert!(
+        r.report
+            .contains("check   failed: toBe 110 (0x6E), received 111 (0x6F) (t.js:6:"),
+        "{}",
+        r.report
+    );
+    assert!(
+        r.report
+            .contains("check   failed: toHaveLength 12, received 3 (t.js:7:"),
         "{}",
         r.report
     );

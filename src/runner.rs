@@ -130,7 +130,8 @@ pub struct Summary {
     pub failed: u32,
     /// An answer differed from the expected one.
     pub compare_errors: bool,
-    /// A JavaScript script's failed checks (`expect`).
+    /// A JavaScript script's checks (`expect`): passed and failed.
+    pub checks_passed: u32,
     pub checks_failed: u32,
 }
 
@@ -577,8 +578,12 @@ impl Run {
     }
 
     pub fn finished_status(s: &Summary) -> String {
+        let checks = match (s.checks_passed, s.checks_failed) {
+            (0, 0) => String::new(),
+            (p, f) => format!("; checks: {p} passed, {f} failed"),
+        };
         format!(
-            "Run finished: {}.",
+            "Run finished: {}{checks}.",
             Self::counts(s.passed, s.warnings, s.failed)
         )
     }
@@ -619,6 +624,7 @@ impl Run {
             warnings: self.warnings,
             failed: self.failed,
             compare_errors: self.compare_errors,
+            checks_passed: self.checks_passed,
             checks_failed: self.checks_failed,
         }
     }
