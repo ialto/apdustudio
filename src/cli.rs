@@ -1,37 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Ialto
 
-//! `apdustudio-cli`: runs a script without a window, for scripts and test benches. It
-//! prints the run's report as it goes and ends with an exit code a script can test: 0 when
-//! no command failed (a warning doesn't fail a run), 1 when one failed, 2 when the run couldn't
-//! start, 64 for a mistake in the command line. It uses the same runner as the window, so a scenario passes or fails in
-//! both alike.
+//! `apdustudio-cli`: runs a script without a window, for scripts, test benches and agents. It
+//! prints the run's report as it goes (or JSON lines with `--json`) and ends with an exit code
+//! a script can test: 0 when no command or check failed (a warning doesn't fail a run), 1 when
+//! one failed, 2 when the run couldn't start, 3 when a JavaScript script stopped on an error of
+//! its own, 64 for a mistake in the command line. It uses the same runner as the window, so a
+//! script passes or fails in both alike.
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::card;
 use crate::journal::Journal;
+use crate::js::engine::{self, Options};
+use crate::js::host::{
+    self, End, Exchange, Failure, Field, Host, Kind, Meta, Note, ReaderInfo, Value,
+};
+use crate::js::session::Session;
 use crate::reader::{CardLink, Disp, Proto, Share, State, SystemOpener};
-use crate::runner::{self, AtrCheck, Run, Step};
-use crate::scenario;
+use crate::runner::{self, AtrCheck, Done, Mark, Outcome, Run, Step, Summary};
+use crate::scenario::{self, Target};
 
-/// No command failed; some may have a warning status word (`runner::Mark::Warning`).
+/// No command or check failed; some commands may have a warning status word
+/// (`runner::Mark::Warning`).
 pub const PASSED: u8 = 0;
-/// At least one command failed (an unexpected answer, an error status word with no answer
-/// expected, no answer at all, a skipped command).
+/// At least one command or check failed (an unexpected answer, an error status word with no
+/// answer expected, no answer at all, a skipped command, a failed `expect`).
 pub const FAILED: u8 = 1;
-/// The run couldn't start: no service, no reader, no card, an unreadable file, another ATR.
+/// The run couldn't start: no service, no reader, no card, an unreadable file, another ATR, a
+/// parameter with no value.
 pub const NOT_RUN: u8 = 2;
+/// The script stopped on an error of its own: an exception, a question with no answer, the
+/// time limit (`--timeout`).
+pub const SCRIPT_ERROR: u8 = 3;
 /// The command line is wrong.
 pub const USAGE_ERROR: u8 = 64;
 
 pub const USAGE: &str = "\
-Runs ApduStudio scripts (.apdu files) from a terminal or another program.
+Runs ApduStudio scripts (.apdu and .js files) from a terminal or another program.
 
 Usage:
   apdustudio-cli run FILE [options]   Run a script on the card in a reader
   apdustudio-cli readers              List the readers, and the card in each
+  apdustudio-cli init [DIR]           Write apdustudio.d.ts and jsconfig.json in DIR
+                                      (default: here), for an editor to check .js scripts
   apdustudio-cli --help | --version
 
 Add --demo to any command to use a simulated reader and card instead of PC/SC.
@@ -47,12 +61,26 @@ Options of run:
   --no-atr-check       Run even if the card's ATR isn't the script's atr: line
   --log FILE           Write the log, in the window's format, to FILE
   --disconnect D       leave (default), reset or unpower the card at the end
+  --json               Write the run as JSON lines (exchanges, messages, checks,
+                       files, summary) instead of the report
+  --timeout SECONDS    Stop the run after that time (exit code 3)
+
+Options of run for JavaScript scripts (.js):
+  --param NAME=VALUE   A parameter's value, or a question's answer
+  --lib DIR            A library folder, for imports such as \"calypso/intercode.js\";
+                       those set in the window follow
+  --out DIR            The output folder (default: out/ beside the script)
+  --allow-read PATH    Let the script read PATH (a file, or a folder and its files)
+  --allow-write PATH   Let the script write PATH
+  --no-input           Never ask: a value that isn't given takes its default, else
+                       stops the run
 
 With no expected answer, a command fails on an error status word (64xx to 6Fxx)
 and has a warning on 62xx, 63xx or a status word outside ISO/IEC 7816-4.
 
-Exit codes: 0 no command failed (warnings don't fail a run), 1 a command failed,
-2 the run couldn't start, 64 the command line is wrong.
+Exit codes: 0 no command or check failed (warnings don't fail a run), 1 a command
+or a check failed, 2 the run couldn't start, 3 the script stopped on an error of
+its own, 64 the command line is wrong.
 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,14 +94,29 @@ struct RunArgs {
     check_atr: bool,
     log: Option<PathBuf>,
     disconnect: Disp,
+    json: bool,
+    timeout: Option<Duration>,
+    params: Vec<(String, String)>,
+    libs: Vec<PathBuf>,
+    out: Option<PathBuf>,
+    allow_read: Vec<PathBuf>,
+    allow_write: Vec<PathBuf>,
+    no_input: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     Readers,
+    Init(PathBuf),
     Help,
     Version,
+}
+
+/// Whether `p` is a JavaScript script.
+fn is_js(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs"))
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
@@ -87,6 +130,16 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 None => Ok(Command::Readers),
                 Some(a) => Err(format!("readers takes no argument: {a}")),
             }
+        }
+        Some("init") => {
+            let dir = it
+                .next()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            return match it.next() {
+                None => Ok(Command::Init(dir)),
+                Some(a) => Err(format!("init takes one folder: {a}")),
+            };
         }
         Some("run") => {}
         Some(other) => return Err(format!("unknown command: {other}")),
@@ -102,6 +155,14 @@ fn parse(args: &[String]) -> Result<Command, String> {
         check_atr: true,
         log: None,
         disconnect: Disp::Leave,
+        json: false,
+        timeout: None,
+        params: Vec::new(),
+        libs: Vec::new(),
+        out: None,
+        allow_read: Vec::new(),
+        allow_write: Vec::new(),
+        no_input: false,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
@@ -145,13 +206,47 @@ fn parse(args: &[String]) -> Result<Command, String> {
             "--follow-up" => a.follow_up = true,
             "--no-atr-check" => a.check_atr = false,
             "--log" => a.log = Some(PathBuf::from(value("--log")?)),
+            "--json" => a.json = true,
+            "--no-input" => a.no_input = true,
+            "--timeout" => {
+                let v = value("--timeout")?;
+                let secs: f64 = v
+                    .parse()
+                    .ok()
+                    .filter(|s: &f64| s.is_finite() && *s > 0.0)
+                    .ok_or_else(|| format!("--timeout takes a number of seconds above 0: {v}"))?;
+                a.timeout = Some(Duration::from_secs_f64(secs));
+            }
+            "--param" => {
+                let v = value("--param")?;
+                let (name, val) = v
+                    .split_once('=')
+                    .ok_or_else(|| format!("--param takes NAME=VALUE: {v}"))?;
+                a.params.push((name.trim().to_string(), val.to_string()));
+            }
+            "--lib" => a.libs.push(PathBuf::from(value("--lib")?)),
+            "--out" => a.out = Some(PathBuf::from(value("--out")?)),
+            "--allow-read" => a.allow_read.push(PathBuf::from(value("--allow-read")?)),
+            "--allow-write" => a.allow_write.push(PathBuf::from(value("--allow-write")?)),
             s if s.starts_with('-') => return Err(format!("unknown option: {s}")),
             s if file.is_none() => file = Some(PathBuf::from(s)),
             s => return Err(format!("one script at a time: {s}")),
         }
     }
-    a.file = file.ok_or("run needs a script (.apdu file)")?;
-    Ok(Command::Run(a))
+    a.file = file.ok_or("run needs a script (.apdu or .js file)")?;
+    let js_only = !a.params.is_empty()
+        || !a.libs.is_empty()
+        || a.out.is_some()
+        || !a.allow_read.is_empty()
+        || !a.allow_write.is_empty()
+        || a.no_input;
+    if js_only && !is_js(&a.file) {
+        return Err(
+            "--param, --lib, --out, --allow-read, --allow-write and --no-input are for JavaScript scripts (.js)"
+                .into(),
+        );
+    }
+    Ok(Command::Run(Box::new(a)))
 }
 
 /// The reader `wanted` names among `readers`: its exact name, its number, or the only one
@@ -184,8 +279,15 @@ fn pick_reader(readers: &[String], wanted: Option<&str>) -> Result<String, Strin
 }
 
 /// Runs the command line `args` (without the program's name) on the smart card service that
-/// `open` gives; writes to `out` and `err`, and returns the exit code.
-pub fn main(args: &[String], open: SystemOpener, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+/// `open` gives. Questions are read from `input` (None: no terminal to ask); the report goes
+/// to `out`, questions, progress and errors to `err`. Returns the exit code.
+pub fn main(
+    args: &[String],
+    open: SystemOpener,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let cmd = match parse(args) {
         Ok(c) => c,
         Err(e) => {
@@ -208,14 +310,73 @@ pub fn main(args: &[String], open: SystemOpener, out: &mut dyn Write, err: &mut 
             PASSED
         }
         Command::Readers => list_readers(open, out, err),
-        Command::Run(a) => match run(&a, open, out) {
-            Ok(code) => code,
+        Command::Init(dir) => match init(&dir) {
+            Ok(written) => {
+                for f in written {
+                    let _ = writeln!(out, "wrote {}", f.display());
+                }
+                PASSED
+            }
             Err(e) => {
                 let _ = writeln!(err, "apdustudio-cli: {e}");
                 NOT_RUN
             }
         },
+        Command::Run(a) => {
+            let ran = if is_js(&a.file) {
+                run_js(&a, open, input, out, err)
+            } else {
+                run(&a, open, out)
+            };
+            match ran {
+                Ok(code) => code,
+                Err(e) => {
+                    if a.json {
+                        let line = json(&[
+                            ("type", J::s("error")),
+                            ("message", J::s(&e)),
+                            ("exit", J::I(NOT_RUN as i64)),
+                        ]);
+                        let _ = writeln!(out, "{line}");
+                    }
+                    let _ = writeln!(err, "apdustudio-cli: {e}");
+                    NOT_RUN
+                }
+            }
+        }
     }
+}
+
+/// The declarations of the API (`apdustudio.d.ts`), for editors and agents.
+pub const DTS: &str = include_str!("js/apdustudio.d.ts");
+
+const JSCONFIG: &str = r#"{
+  "compilerOptions": {
+    "checkJs": true,
+    "module": "es2022",
+    "target": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["es2022"],
+    "types": []
+  },
+  "include": ["**/*.js", "apdustudio.d.ts"]
+}
+"#;
+
+/// Writes `apdustudio.d.ts`, and `jsconfig.json` if there is none, in `dir`.
+fn init(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let mut written = Vec::new();
+    let dts = dir.join("apdustudio.d.ts");
+    std::fs::write(&dts, DTS).map_err(|e| format!("can't write {}: {e}", dts.display()))?;
+    written.push(dts);
+    let cfg = dir.join("jsconfig.json");
+    if !cfg.exists() {
+        std::fs::write(&cfg, JSCONFIG)
+            .map_err(|e| format!("can't write {}: {e}", cfg.display()))?;
+        written.push(cfg);
+    }
+    Ok(written)
 }
 
 fn list_readers(open: SystemOpener, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -256,7 +417,197 @@ fn hex(b: &[u8]) -> String {
         .join(" ")
 }
 
-/// Runs the script; Err when it couldn't start.
+// ---------------------------------------------------------------- JSON lines
+
+/// A value of `--json`'s lines.
+enum J {
+    S(String),
+    I(i64),
+    F(f64),
+    B(bool),
+    Null,
+}
+
+impl J {
+    fn s(t: &str) -> J {
+        J::S(t.to_string())
+    }
+
+    fn opt(t: Option<&str>) -> J {
+        t.map(J::s).unwrap_or(J::Null)
+    }
+}
+
+fn json_text(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// One JSON object, on one line.
+fn json(fields: &[(&str, J)]) -> String {
+    let parts: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| {
+            let v = match v {
+                J::S(t) => json_text(t),
+                J::I(n) => n.to_string(),
+                J::F(x) if x.is_finite() => format!("{}", (x * 1000.0).round() / 1000.0),
+                J::F(_) | J::Null => "null".into(),
+                J::B(b) => b.to_string(),
+            };
+            format!("{}:{v}", json_text(k))
+        })
+        .collect();
+    format!("{{{}}}", parts.join(","))
+}
+
+fn verdict(m: Mark) -> &'static str {
+    match m {
+        Mark::Passed => "passed",
+        Mark::Warning => "warning",
+        Mark::Failed => "failed",
+    }
+}
+
+/// An exchange's JSON line.
+fn exchange_json(iteration: u32, done: &Done, step: &str, expected: Option<&str>) -> String {
+    let mut f = vec![
+        ("type", J::s("exchange")),
+        ("iteration", J::I(iteration as i64)),
+        ("number", J::I(done.index as i64 + 1)),
+        ("step", if step.is_empty() { J::Null } else { J::s(step) }),
+    ];
+    match &done.outcome {
+        Outcome::Skipped(why) => {
+            f.push(("verdict", J::s("failed")));
+            f.push(("problem", J::s(why)));
+        }
+        Outcome::Sent {
+            target,
+            apdu,
+            reply,
+            mismatch,
+            ..
+        } => {
+            f.push(("target", J::s(target.keyword())));
+            f.push(("command", J::S(hex(apdu))));
+            match reply {
+                Ok((r, took)) => {
+                    f.push(("response", J::S(hex(r))));
+                    let sw = (*target == Target::Card && r.len() >= 2)
+                        .then(|| format!("{:02X}{:02X}", r[r.len() - 2], r[r.len() - 1]));
+                    f.push(("sw", J::opt(sw.as_deref())));
+                    f.push(("ms", J::F(took.as_secs_f64() * 1000.0)));
+                }
+                Err(e) => f.push(("error", J::s(e))),
+            }
+            f.push(("expected", J::opt(expected)));
+            f.push(("verdict", J::s(verdict(done.mark))));
+            f.push(("problem", J::opt(mismatch.as_deref())));
+        }
+    }
+    json(&f)
+}
+
+fn summary_json(s: &Summary, stopped: Option<&str>, exit: u8) -> String {
+    json(&[
+        ("type", J::s("summary")),
+        ("commands", J::I((s.passed + s.warnings + s.failed) as i64)),
+        ("passed", J::I(s.passed as i64)),
+        ("warnings", J::I(s.warnings as i64)),
+        ("failed", J::I(s.failed as i64)),
+        ("checks_failed", J::I(s.checks_failed as i64)),
+        ("stopped", J::opt(stopped)),
+        ("exit", J::I(exit as i64)),
+    ])
+}
+
+// ---------------------------------------------------------------- runs
+
+/// The connected card: the reader's name, the link and the ATR (None if unreadable).
+struct Connected {
+    name: String,
+    link: Box<dyn CardLink>,
+    atr: Option<Vec<u8>>,
+}
+
+fn connect(a: &RunArgs, open: SystemOpener) -> Result<Connected, String> {
+    let mut system = open().map_err(card::error_text)?;
+    let readers = system.readers().map_err(card::error_text)?;
+    let name = pick_reader(&readers, a.reader.as_deref())?;
+    let link = system
+        .connect(&name, a.share, a.proto)
+        .map_err(|e| format!("{name}: {}", card::error_text(e)))?;
+    let atr = link.status().ok().map(|s| s.atr);
+    Ok(Connected { name, link, atr })
+}
+
+/// The library folders set in the window, after those of --lib. The tests don't read the
+/// settings of the machine they run on.
+fn saved_libraries() -> Vec<PathBuf> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    crate::settings::default_path()
+        .map(|p| crate::settings::load(&p).0.libraries)
+        .unwrap_or_default()
+}
+
+/// Says which card the run uses: the report's first lines, or a JSON line.
+fn announce(a: &RunArgs, c: &Connected, out: &mut dyn Write) {
+    let atr = c.atr.as_deref().map(hex);
+    if a.json {
+        let line = json(&[
+            ("type", J::s("start")),
+            ("script", J::S(a.file.display().to_string())),
+            ("reader", J::s(&c.name)),
+            ("atr", J::opt(atr.as_deref())),
+        ]);
+        let _ = writeln!(out, "{line}");
+    } else {
+        let _ = writeln!(
+            out,
+            "Reader: {}\nATR: {}\n",
+            c.name,
+            atr.as_deref().unwrap_or("(unreadable)")
+        );
+    }
+}
+
+fn settings(a: &RunArgs) -> runner::Settings {
+    runner::Settings {
+        response_buffer: 65536,
+        no_time: false,
+        follow_up: a.follow_up,
+    }
+}
+
+/// The log's first lines.
+fn log_head(name: &str) -> String {
+    format!(
+        "{} {} log\nReader: {name}\n\n",
+        crate::app::APP_NAME,
+        crate::app::APP_VERSION
+    )
+}
+
+/// Why a run passed its time limit.
+const TIMED_OUT: &str = "Stopped: the run passed its time limit (--timeout).";
+
+/// Runs a `.apdu` script; Err when it couldn't start.
 fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, String> {
     let sc =
         scenario::load(&a.file).map_err(|e| format!("can't read {}: {e}", a.file.display()))?;
@@ -267,20 +618,13 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
         Some(p) => Some(open_log(p)?),
         None => None,
     };
-    let mut system = open().map_err(card::error_text)?;
-    let readers = system.readers().map_err(card::error_text)?;
-    let name = pick_reader(&readers, a.reader.as_deref())?;
-    let mut link = system
-        .connect(&name, a.share, a.proto)
-        .map_err(|e| format!("{name}: {}", card::error_text(e)))?;
-    let atr = link.status().ok().map(|s| s.atr);
-    let _ = writeln!(
-        out,
-        "Reader: {name}\nATR: {}\n",
-        atr.as_deref()
-            .map(hex)
-            .unwrap_or_else(|| "(unreadable)".into())
-    );
+    let c = connect(a, open)?;
+    announce(a, &c, out);
+    let Connected {
+        name,
+        mut link,
+        atr,
+    } = c;
     if a.check_atr {
         if let Some(exp) = &sc.atr_expected {
             match runner::check_atr(exp, atr) {
@@ -298,11 +642,7 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
             }
         }
     }
-    let settings = runner::Settings {
-        response_buffer: 65536,
-        no_time: false,
-        follow_up: a.follow_up,
-    };
+    let settings = settings(a);
     let file = a.file.display().to_string();
     let (mut run, first) = Run::start(&file, a.iterations);
     let mut log = |text: &str| {
@@ -310,27 +650,412 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
             let _ = j.write(text);
         }
     };
-    log(&format!(
-        "{} {} log\nReader: {name}\n\n",
-        crate::app::APP_NAME,
-        crate::app::APP_VERSION
-    ));
+    log(&log_head(&name));
     log(&first);
+    let started = Instant::now();
     let mut printed = 0usize;
+    let mut iteration = 1u32;
+    let mut timed_out = false;
+    let exchange = |iteration: u32, done: &Done| {
+        let cmd = sc.commands.get(done.index);
+        exchange_json(
+            iteration,
+            done,
+            cmd.map(|c| c.description.trim()).unwrap_or_default(),
+            cmd.and_then(|c| c.expected.as_deref()),
+        )
+    };
     let summary = loop {
+        if a.timeout.is_some_and(|t| started.elapsed() >= t) {
+            timed_out = true;
+            break run.stop(TIMED_OUT, settings, &mut log);
+        }
         let step = run.step(&sc.commands, Some(link.as_mut()), settings, &mut log);
-        // The report grows by each command's lines: print what's new.
-        let report = run.report();
-        let _ = write!(out, "{}", report.get(printed..).unwrap_or_default());
-        printed = report.len();
+        if a.json {
+            match &step {
+                Step::Command { done, .. } => {
+                    let _ = writeln!(out, "{}", exchange(iteration, done));
+                }
+                Step::Iteration { .. } => iteration += 1,
+                Step::Finished { last, .. } => {
+                    if let Some(done) = last {
+                        let _ = writeln!(out, "{}", exchange(iteration, done));
+                    }
+                }
+            }
+        } else {
+            // The report grows by each command's lines: print what's new.
+            let report = run.report();
+            let _ = write!(out, "{}", report.get(printed..).unwrap_or_default());
+            printed = report.len();
+        }
         if let Step::Finished { summary, .. } = step {
             break summary;
         }
     };
-    let _ = write!(out, "{}", summary.report.get(printed..).unwrap_or_default());
-    let _ = writeln!(out);
+    let code = if timed_out {
+        SCRIPT_ERROR
+    } else if summary.failed == 0 {
+        PASSED
+    } else {
+        FAILED
+    };
+    if a.json {
+        let line = summary_json(&summary, timed_out.then_some(TIMED_OUT), code);
+        let _ = writeln!(out, "{line}");
+    } else {
+        let _ = write!(out, "{}", summary.report.get(printed..).unwrap_or_default());
+        let _ = writeln!(out);
+    }
     finish(link, a.disconnect, out);
-    Ok(if summary.failed == 0 { PASSED } else { FAILED })
+    Ok(code)
+}
+
+/// Serves a JavaScript script's requests in the terminal.
+struct Terminal<'a, 'i> {
+    args: &'a RunArgs,
+    session: Session,
+    link: Box<dyn CardLink>,
+    reader: String,
+    /// Which `--param`s were used.
+    used: Vec<bool>,
+    input: Option<&'a mut (dyn BufRead + 'i)>,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+    journal: Option<Journal>,
+    /// How much of the report is printed.
+    printed: usize,
+    iteration: u32,
+    /// The current step, for the JSON lines.
+    step: String,
+}
+
+/// Writes to the log, if there is one.
+fn logger(journal: &mut Option<Journal>) -> impl FnMut(&str) + '_ {
+    move |t: &str| {
+        if let Some(j) = journal.as_mut() {
+            let _ = j.write(t);
+        }
+    }
+}
+
+impl Terminal<'_, '_> {
+    /// Prints the report's new lines (not with `--json`).
+    fn flush(&mut self) {
+        if !self.args.json {
+            let report = self.session.report();
+            let _ = write!(
+                self.out,
+                "{}",
+                report.get(self.printed..).unwrap_or_default()
+            );
+            self.printed = report.len();
+        }
+    }
+
+    /// A JSON line (with `--json`).
+    fn line(&mut self, fields: &[(&str, J)]) {
+        if self.args.json {
+            let _ = writeln!(self.out, "{}", json(fields));
+        }
+    }
+
+    /// The `--param` given for `name`, if any.
+    fn given(&mut self, name: &str) -> Option<String> {
+        let i = self.args.params.iter().rposition(|(n, _)| n == name)?;
+        self.used[i] = true;
+        Some(self.args.params[i].1.clone())
+    }
+
+    /// Asks `f` in the terminal until a valid answer comes.
+    fn question(&mut self, f: &Field) -> Result<Value, String> {
+        let Some(input) = self.input.as_mut() else {
+            return Err("no terminal to ask".into());
+        };
+        loop {
+            let default = f
+                .default
+                .as_deref()
+                .map(|d| format!(" [{d}]"))
+                .unwrap_or_default();
+            let _ = write!(self.err, "{} ({}){default}: ", f.label, f.hint());
+            let _ = self.err.flush();
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => return Err(format!("no answer to \"{}\"", f.label)),
+                Ok(_) => {}
+            }
+            let typed = line.trim_end_matches(['\r', '\n']);
+            let text = match (typed.trim().is_empty(), &f.default) {
+                (true, Some(d)) => d.clone(),
+                (true, None) if f.kind != Kind::Text => continue,
+                _ => typed.to_string(),
+            };
+            match f.parse(&text) {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    let _ = writeln!(self.err, "  {e}");
+                }
+            }
+        }
+    }
+
+    /// `f`'s value: `--param`, else a question in a terminal, else its default.
+    fn value(&mut self, f: &Field, what: &str) -> Result<Value, String> {
+        if let Some(text) = self.given(&f.name) {
+            return f
+                .parse(&text)
+                .map_err(|e| format!("--param {}: {e}", f.name));
+        }
+        if self.input.is_some() && !self.args.no_input {
+            return self.question(f);
+        }
+        match &f.default {
+            Some(d) => f.parse(d),
+            None => Err(format!(
+                "{what} \"{}\" has no value: give it with --param {}=VALUE",
+                f.label, f.name
+            )),
+        }
+    }
+}
+
+impl Host for Terminal<'_, '_> {
+    fn params(&mut self, meta: &Meta, fields: &[Field]) -> Result<Vec<Value>, String> {
+        if !meta.description.is_empty() {
+            self.line(&[
+                ("type", J::s("script")),
+                ("description", J::s(&meta.description)),
+            ]);
+        }
+        fields
+            .iter()
+            .map(|f| self.value(f, "the parameter"))
+            .collect()
+    }
+
+    fn send(
+        &mut self,
+        target: Target,
+        apdu: &[u8],
+        expected: Option<&str>,
+        follow_up: Option<bool>,
+    ) -> Result<Exchange, String> {
+        let (ex, done) = self.session.send(
+            target,
+            apdu,
+            expected,
+            follow_up,
+            Some(self.link.as_mut()),
+            &mut logger(&mut self.journal),
+        );
+        if self.args.json {
+            let step = std::mem::take(&mut self.step);
+            let line = exchange_json(self.iteration, &done, &step, expected);
+            let _ = writeln!(self.out, "{line}");
+        }
+        self.flush();
+        Ok(ex)
+    }
+
+    fn amend(&mut self, number: u32, expected: &str) -> Result<Option<String>, String> {
+        let (why, done) = self
+            .session
+            .amend(number, expected, &mut logger(&mut self.journal))?;
+        self.line(&[
+            ("type", J::s("amend")),
+            ("iteration", J::I(self.iteration as i64)),
+            ("number", J::I(number as i64)),
+            ("expected", J::s(expected)),
+            ("verdict", J::s(verdict(done.mark))),
+            ("problem", J::opt(why.as_deref())),
+        ]);
+        self.flush();
+        Ok(why)
+    }
+
+    fn reader(&mut self) -> Result<ReaderInfo, String> {
+        let atr = self.link.status().map_err(card::error_text)?.atr;
+        Ok(ReaderInfo {
+            name: self.reader.clone(),
+            atr,
+        })
+    }
+
+    fn step(&mut self, text: &str) {
+        self.session.step(text);
+        self.step = text.trim().to_string();
+    }
+
+    fn note(&mut self, note: Note, text: &str) {
+        self.session
+            .note(note, text, &mut logger(&mut self.journal));
+        let kind = if note == Note::File {
+            "file"
+        } else {
+            "message"
+        };
+        self.line(&[
+            ("type", J::s(kind)),
+            ("level", J::s(note.label())),
+            ("text", J::s(text)),
+        ]);
+        self.flush();
+    }
+
+    fn check(&mut self, passed: bool, text: &str) {
+        self.session
+            .check(passed, text, &mut logger(&mut self.journal));
+        self.line(&[
+            ("type", J::s("check")),
+            ("passed", J::B(passed)),
+            ("text", J::s(text)),
+        ]);
+        self.flush();
+    }
+
+    fn ask(&mut self, field: &Field) -> Result<Value, String> {
+        self.value(field, "the question")
+    }
+
+    fn allow(&mut self, _: bool, _: &Path) -> bool {
+        // In a terminal, --allow-read and --allow-write allow; nothing is asked.
+        false
+    }
+
+    fn progress(&mut self, done: f64, total: f64, text: &str) {
+        if self.args.json {
+            self.line(&[
+                ("type", J::s("progress")),
+                ("done", J::F(done)),
+                ("total", J::F(total)),
+                ("text", J::s(text)),
+            ]);
+        } else {
+            let sep = if text.is_empty() { "" } else { ": " };
+            let _ = writeln!(self.err, "progress {done} of {total}{sep}{text}");
+        }
+    }
+
+    fn iteration_done(&mut self) -> bool {
+        let (more, _) = self.session.iteration_done(&mut logger(&mut self.journal));
+        if more {
+            self.iteration += 1;
+        }
+        self.flush();
+        more
+    }
+}
+
+/// Runs a JavaScript script; Err when it couldn't start.
+fn run_js<'a, 'i>(
+    a: &'a RunArgs,
+    open: SystemOpener,
+    input: Option<&'a mut (dyn BufRead + 'i)>,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+) -> Result<u8, String> {
+    if !a.file.is_file() {
+        return Err(format!("can't read {}: no such file", a.file.display()));
+    }
+    let mut journal = match &a.log {
+        Some(p) => Some(open_log(p)?),
+        None => None,
+    };
+    let c = connect(a, open)?;
+    announce(a, &c, out);
+    let file = a.file.display().to_string();
+    let (session, first) = Session::start(&file, a.iterations, settings(a));
+    {
+        let mut log = logger(&mut journal);
+        log(&log_head(&c.name));
+        log(&first);
+    }
+    let mut t = Terminal {
+        args: a,
+        session,
+        link: c.link,
+        reader: c.name,
+        used: vec![false; a.params.len()],
+        input,
+        out,
+        err,
+        journal,
+        printed: 0,
+        iteration: 1,
+        step: String::new(),
+    };
+    t.flush();
+    let opts = Options {
+        libs: a.libs.iter().cloned().chain(saved_libraries()).collect(),
+        out: a.out.clone(),
+        allow_read: a.allow_read.clone(),
+        allow_write: a.allow_write.clone(),
+        timeout: a.timeout,
+        ..Options::default()
+    };
+    let handle = engine::start(&a.file, opts);
+    let end = host::serve(&handle.requests, &mut t);
+    drop(handle);
+    let summary = t.session.finish(&end, &mut logger(&mut t.journal));
+    let code = match &end {
+        End::Done if summary.failed == 0 && summary.checks_failed == 0 => PASSED,
+        End::Done => FAILED,
+        End::NotStarted(_) => NOT_RUN,
+        End::Stopped => SCRIPT_ERROR,
+        End::Failed {
+            failure: Failure::Check,
+            ..
+        } => FAILED,
+        End::Failed { .. } => SCRIPT_ERROR,
+    };
+    if let End::Failed {
+        failure: Failure::Script,
+        message,
+        stack,
+        at,
+    } = &end
+    {
+        let file = at.as_ref().map(|p| p.file.to_string_lossy().into_owned());
+        t.line(&[
+            ("type", J::s("error")),
+            ("message", J::s(message)),
+            ("stack", J::s(stack)),
+            ("file", J::opt(file.as_deref())),
+            ("line", at.as_ref().map_or(J::Null, |p| J::I(p.line as i64))),
+            (
+                "column",
+                at.as_ref().map_or(J::Null, |p| J::I(p.column as i64)),
+            ),
+        ]);
+    }
+    let stopped = match &end {
+        End::Done => None,
+        End::NotStarted(why) => Some(why.clone()),
+        End::Stopped => Some(runner::STOPPED_BY_USER.to_string()),
+        End::Failed { message, .. } => Some(message.clone()),
+    };
+    if a.json {
+        let line = summary_json(&summary, stopped.as_deref(), code);
+        let _ = writeln!(t.out, "{line}");
+    } else {
+        let rest = summary.report.get(t.printed..).unwrap_or_default();
+        let _ = write!(t.out, "{rest}");
+        let _ = writeln!(t.out);
+    }
+    if let End::NotStarted(why) = &end {
+        let _ = writeln!(t.err, "apdustudio-cli: {why}");
+    }
+    for (i, (name, _)) in a.params.iter().enumerate() {
+        if !t.used[i] {
+            let _ = writeln!(
+                t.err,
+                "apdustudio-cli: --param {name} is no parameter or question of the script"
+            );
+        }
+    }
+    finish(t.link, a.disconnect, t.out);
+    Ok(code)
 }
 
 fn open_log(p: &Path) -> Result<Journal, String> {
@@ -366,7 +1091,7 @@ mod tests {
 
     fn cli(f: &FakeSystem, line: &[String]) -> (u8, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = main(line, f.opener(), &mut out, &mut err);
+        let code = main(line, f.opener(), None, &mut out, &mut err);
         (
             code,
             String::from_utf8_lossy(&out).into_owned(),
@@ -537,7 +1262,7 @@ mod tests {
         assert_eq!(code, USAGE_ERROR);
         assert!(
             err.contains(
-                "run needs a script (.apdu file)
+                "run needs a script (.apdu or .js file)
 See apdustudio-cli --help."
             ),
             "{err}"
@@ -545,6 +1270,203 @@ See apdustudio-cli --help."
         if let Some(d) = other.parent() {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// A JavaScript script of its own, in the system's temporary folder.
+    fn js_file(name: &str, source: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("apdu-studio-cli-js-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("t.js");
+        std::fs::write(&p, source).expect("write the script");
+        p
+    }
+
+    fn run_line(f: &FakeSystem, script: &Path, rest: &str) -> (u8, String, String) {
+        let mut line = vec!["run".to_string(), script.display().to_string()];
+        line.extend(args(rest));
+        cli(f, &line)
+    }
+
+    const CHALLENGE: &str = r#"
+import { reader, apdu, expect } from "apdustudio";
+export const meta = { description: "A challenge" };
+export const params = { length: { type: "number", min: 1, max: 8 } };
+export default function ({ length }) {
+  const r = reader().send(apdu(0x00, 0x84, 0x00, 0x00, null, length), { step: "Challenge" }).expect("90 00");
+  expect(r.data).toHaveLength(length);
+  console.log("challenge", r.data);
+}
+"#;
+
+    #[test]
+    fn a_javascript_run_exits_with_its_result() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(
+            &[0x00, 0x84, 0x00, 0x00, 0x08],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+        );
+        f.answer(&[0x00, 0x84, 0x00, 0x00, 0x04], &[0x6D, 0x00]);
+        let p = js_file("challenge", CHALLENGE);
+        let (code, out, err) = run_line(&f, &p, "--param length=8");
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(out.contains("[1] Challenge"), "{out}");
+        assert!(
+            out.contains("log     challenge 01 02 03 04 05 06 07 08"),
+            "{out}"
+        );
+        assert!(out.contains("Checks: 1, 1 passed, 0 failed"), "{out}");
+        // A failed expectation: 1.
+        let (code, out, _) = run_line(&f, &p, "--param length=4");
+        assert_eq!(code, FAILED, "{out}");
+        assert!(out.contains("failed  SW 6D00, expected 9000"), "{out}");
+        // A parameter with no value and nobody to ask: 2; a wrong one too.
+        let (code, _, err) = run_line(&f, &p, "");
+        assert_eq!(code, NOT_RUN);
+        assert!(err.contains("--param length=VALUE"), "{err}");
+        let (code, _, err) = run_line(&f, &p, "--param length=9");
+        assert_eq!(code, NOT_RUN);
+        assert!(err.contains("--param length: at most 8"), "{err}");
+        // A --param that names nothing is said.
+        let (_, _, err) = run_line(&f, &p, "--param length=8 --param lenght=8");
+        assert!(err.contains("--param lenght is no parameter"), "{err}");
+        // An error of the script's own: 3, with its place.
+        let broken = js_file("broken", "export default function () {\n  null.x;\n}\n");
+        let (code, out, _) = run_line(&f, &broken, "");
+        assert_eq!(code, SCRIPT_ERROR, "{out}");
+        assert!(
+            out.contains("Stopped by an error of the script: TypeError"),
+            "{out}"
+        );
+        assert!(out.contains("t.js:2:"), "{out}");
+        // The time limit: 3.
+        let endless = js_file("endless", "export default function () { for (;;) {} }\n");
+        let (code, out, _) = run_line(&f, &endless, "--timeout 0.2");
+        assert_eq!(code, SCRIPT_ERROR, "{out}");
+        assert!(out.contains("time limit"), "{out}");
+        // A question answered with --param, or not at all.
+        let ask = js_file(
+            "ask",
+            "import { prompt } from \"apdustudio/ui\";\nexport default function () { console.log(prompt(\"PIN\", { name: \"pin\", type: \"hex\", bytes: 2 })); }\n",
+        );
+        let (code, out, _) = run_line(&f, &ask, "--param pin=1234");
+        assert_eq!(code, PASSED, "{out}");
+        assert!(out.contains("log     12 34"), "{out}");
+        let (code, out, _) = run_line(&f, &ask, "--no-input");
+        assert_eq!(code, SCRIPT_ERROR, "{out}");
+        assert!(out.contains("the question \"PIN\" has no value"), "{out}");
+        // In a terminal, the question is asked until the answer fits.
+        let mut typed: &[u8] = b"12\n1234\n";
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let line = vec!["run".to_string(), ask.display().to_string()];
+        let code = main(&line, f.opener(), Some(&mut typed), &mut o, &mut e);
+        let (o, e) = (String::from_utf8_lossy(&o), String::from_utf8_lossy(&e));
+        assert_eq!(code, PASSED, "{o}{e}");
+        assert!(e.contains("PIN (2 bytes in hex): "), "{e}");
+        assert!(e.contains("2 bytes are expected, not 1"), "{e}");
+        for s in [p, broken, endless, ask] {
+            if let Some(d) = s.parent() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    #[test]
+    fn json_lines_tell_the_run() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(
+            &[0x00, 0x84, 0x00, 0x00, 0x08],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+        );
+        let p = js_file("json", CHALLENGE);
+        let (code, out, err) = run_line(&f, &p, "--param length=8 --json");
+        assert_eq!(code, PASSED, "{out}{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines[0].starts_with(r#"{"type":"start","script":"#),
+            "{out}"
+        );
+        assert!(
+            lines[0].ends_with(r#""reader":"Test Reader 0","atr":"3B 02 14 50"}"#),
+            "{out}"
+        );
+        assert_eq!(lines[1], r#"{"type":"script","description":"A challenge"}"#);
+        assert!(
+            lines[2].starts_with(
+                r#"{"type":"exchange","iteration":1,"number":1,"step":"Challenge","target":"card","command":"00 84 00 00 08","response":"01 02 03 04 05 06 07 08 90 00","sw":"9000","ms":"#
+            ),
+            "{out}"
+        );
+        assert!(
+            lines[2].ends_with(r#""expected":null,"verdict":"passed","problem":null}"#),
+            "{out}"
+        );
+        assert!(
+            lines[3].starts_with(
+                r#"{"type":"amend","iteration":1,"number":1,"expected":"90 00","verdict":"passed""#
+            ),
+            "{out}"
+        );
+        assert!(
+            lines[4].starts_with(r#"{"type":"check","passed":true,"text":"toHaveLength 8"#),
+            "{out}"
+        );
+        assert_eq!(
+            lines[5],
+            r#"{"type":"message","level":"log","text":"challenge 01 02 03 04 05 06 07 08"}"#
+        );
+        assert_eq!(
+            lines[6],
+            r#"{"type":"summary","commands":1,"passed":1,"warnings":0,"failed":0,"checks_failed":0,"stopped":null,"exit":0}"#
+        );
+        // A .apdu script too.
+        let apdu = scenario_file("json", "step: MF\ncard: 00A40000023F00\nexpect: 9000\n");
+        f.answer(&[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00], &[0x6A, 0x82]);
+        let (code, out, _) = run_line(&f, &apdu, "--json");
+        assert_eq!(code, FAILED);
+        assert!(out.contains(r#""step":"MF","target":"card""#), "{out}");
+        assert!(
+            out.contains(
+                r#""expected":"9000","verdict":"failed","problem":"byte 1 is 6A, expected 90"}"#
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"{"type":"summary","commands":1,"passed":0,"warnings":0,"failed":1"#),
+            "{out}"
+        );
+        // The options of JavaScript scripts are refused for .apdu ones.
+        let (code, _, err) = run_line(&f, &apdu, "--param x=1");
+        assert_eq!(code, USAGE_ERROR);
+        assert!(err.contains("are for JavaScript scripts"), "{err}");
+        for s in [p, apdu] {
+            if let Some(d) = s.parent() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    #[test]
+    fn init_writes_the_declarations_for_editors() {
+        let dir = std::env::temp_dir().join(format!("apdu-studio-cli-init-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = FakeSystem::with_card(READER, &ATR);
+        let (code, out, _) = cli(&f, &["init".into(), dir.display().to_string()]);
+        assert_eq!(code, PASSED);
+        assert!(
+            out.contains("apdustudio.d.ts") && out.contains("jsconfig.json"),
+            "{out}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("apdustudio.d.ts")).unwrap(),
+            DTS
+        );
+        // jsconfig.json is kept once written.
+        std::fs::write(dir.join("jsconfig.json"), "{}").unwrap();
+        let (_, out, _) = cli(&f, &["init".into(), dir.display().to_string()]);
+        assert!(!out.contains("jsconfig.json"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

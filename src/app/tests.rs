@@ -1723,3 +1723,128 @@ fn uid_sends_pc_sc_get_data_and_reads_the_answer() {
     );
     assert!(last_note(&a).contains("04 A2 3B 1C"), "{}", last_note(&a));
 }
+
+/// Serves a JavaScript run until it ends, answering its forms with `answer`.
+fn run_js_to_end(a: &mut ApduStudio, answer: &dyn Fn(&str) -> Option<String>) {
+    a.start_js_run();
+    for _ in 0..2000 {
+        if !a.running {
+            return;
+        }
+        a.step_js(false);
+        a.settle();
+        if let Some(Dialog::Form { .. }) = a.dialogs.front() {
+            let Some(Dialog::Form {
+                fields,
+                mut texts,
+                reply,
+                ..
+            }) = a.dialogs.pop_front()
+            else {
+                unreachable!()
+            };
+            let mut ok = true;
+            for (f, t) in fields.iter().zip(texts.iter_mut()) {
+                match answer(&f.name) {
+                    Some(v) => *t = v,
+                    None => ok = false,
+                }
+            }
+            a.form_answered(fields, texts, reply, ok);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the JavaScript run never finished");
+}
+
+fn js_script(name: &str, source: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("apdustudio-app-js-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("t.js");
+    std::fs::write(&p, source).unwrap();
+    p
+}
+
+#[test]
+fn a_javascript_script_runs_in_the_window() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00], &[0x90, 0x00]);
+    f.answer(&[0x00, 0xB0, 0x00, 0x00, 0x02], &[0x6A, 0x82]);
+    let mut a = connected(&f);
+    let p = js_script(
+        "run",
+        r#"
+import { reader, step, expect } from "apdustudio";
+import { prompt } from "apdustudio/ui";
+export const meta = { description: "Selects the MF" };
+export const params = { file: { label: "File", type: "hex", bytes: 2, default: "3F 00" } };
+export default function ({ file }) {
+  step("Select");
+  reader().send("00A40000 02" + Array.from(file, (b) => b.toString(16).padStart(2, "0")).join("")).expect("90 00");
+  const n = prompt("How many?", { name: "n", type: "number" });
+  expect(n).toBe(2);
+  console.warn("read next");
+  reader().send("00B0000002").expect("90 00");
+}
+"#,
+    );
+    a.open_path(p.clone());
+    let js = a.js.as_ref().expect("a script open");
+    assert_eq!(js.meta.description, "Selects the MF");
+    assert_eq!(js.fields.len(), 1);
+    assert!(js.error.is_none(), "{:?}", js.error);
+    run_js_to_end(&mut a, &|name| match name {
+        "file" => Some("3F00".into()),
+        "n" => Some("2".into()),
+        _ => None,
+    });
+    let notes = a.transcript.notes(Level::Info);
+    assert!(notes.iter().any(|n| n == "Step: Select"), "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.starts_with("Check passed: toBe 2")),
+        "{notes:?}"
+    );
+    assert!(
+        messages(&a).iter().any(|m| m == "read next"),
+        "{:?}",
+        messages(&a)
+    );
+    assert!(
+        messages(&a)
+            .iter()
+            .any(|m| m.starts_with("ExpectationError: [2] expected 90 00")),
+        "{:?}",
+        messages(&a)
+    );
+    // The second command's answer failed its expectation, after it arrived.
+    assert!(matches!(last_reply(&a), Some((Ok(_), Verdict::Failed(_)))));
+    assert!(
+        a.status.starts_with("Run stopped: ExpectationError"),
+        "{}",
+        a.status
+    );
+    assert_eq!(a.js.as_ref().unwrap().steps, ["Select"]);
+    assert!(a.js.as_ref().unwrap().failure.is_some());
+    // The values given are offered again; cancelling the form doesn't run it.
+    run_js_to_end(&mut a, &|_| None);
+    assert!(
+        a.status
+            .starts_with("Not run: the parameters were cancelled"),
+        "{}",
+        a.status
+    );
+    // A mistake shows when the script is opened.
+    std::fs::write(&p, "export default function () { let x = ; }\n").unwrap();
+    a.open_path(p.clone());
+    assert!(
+        a.js.as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("SyntaxError")),
+        "{:?}",
+        a.js.as_ref().unwrap().error
+    );
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}

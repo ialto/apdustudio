@@ -1,6 +1,6 @@
 [package]
 name = "apdu-studio"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "ApduStudio - PC/SC smart card test utility"
 authors = ["Ialto"]
@@ -25,6 +25,12 @@ egui = "0.36"
 pcsc = "2"
 rfd = "0.17"
 image = { version = "0.25", default-features = false, features = ["png"] }
+rquickjs = { version = "0.15", features = ["loader", "array-buffer", "classes", "properties"] }
+des = "0.9.0"
+aes = "0.9.4"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+getrandom = "0.4.4"
 
 # Puts the icon into the Windows executable (build.rs; does nothing for other systems).
 [build-dependencies]

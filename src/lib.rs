@@ -8,11 +8,13 @@
 pub mod app;
 pub mod card;
 pub mod cli;
+pub mod crypto;
 pub mod decode;
 pub mod demo;
 pub mod icon;
 pub mod iso;
 pub mod journal;
+pub mod js;
 pub mod reader;
 pub mod runner;
 pub mod scenario;

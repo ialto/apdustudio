@@ -2,3 +2,5 @@
 /shots/
 *.log
 /dist/
+# What the examples write when they run
+examples/js/out/

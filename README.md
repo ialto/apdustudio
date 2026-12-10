@@ -1,7 +1,9 @@
 # ApduStudio
 
 A tool for testing smart cards through PC/SC, on Windows, Linux and macOS: connect to a card, send
-APDUs, run scripts that check each answer, and keep a log of everything sent and received.
+APDUs, run scripts that check each answer, and keep a log of everything sent and received. Scripts
+are fixed sequences (`.apdu`) or JavaScript (`.js`) when commands must be computed: cryptograms,
+secure messaging, loops, decisions on the card's answers.
 
 Made by [Ialto](https://ialto.com) and distributed under the Apache License 2.0 (see
 [Licence](#licence)).
@@ -98,7 +100,7 @@ What changes from one system to another:
 | `--demo` | A simulated reader and card instead of PC/SC (try it with `examples/demo.apdu`) |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
-| `script.apdu` | Opens this script at start |
+| `script.apdu`, `script.js` | Opens this script at start |
 
 ## The window
 
@@ -206,6 +208,48 @@ expect: 90 00
   in the exchanges, its status word's meaning takes its category's colour.
 - A script holds up to 10,000 commands.
 
+## JavaScript scripts (`.js`)
+
+When a sequence can't be written in advance, a script in JavaScript computes it. ApduStudio
+provides the generic tools (the card, bytes, BER-TLV, cryptography, checks, questions, files);
+what a family of cards needs (GlobalPlatform, Calypso, DESFire, IAS-ECC, EMV...) lives in
+JavaScript libraries that scripts import.
+
+```js
+// @ts-check
+import { reader, apdu, step, expect } from "apdustudio";
+import { cmac, random } from "apdustudio/crypto";
+
+export const meta = { description: "Reads a challenge and computes its MAC", api: 1 };
+export const params = { key: { label: "Test key", type: "hex", bytes: 16 } };
+
+export default function ({ key }) {
+  const card = reader();
+  step("Get a challenge");
+  const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00");
+  expect(r.data).toHaveLength(8);
+  console.log("MAC", cmac.aes(key, r.data));
+}
+```
+
+- Each command is judged, counted and reported as a `.apdu` script's. `expect()` and
+  `.expect()` stop the run on a failure; `expect.soft()` and `.check()` count it and go on.
+- The window opens `.js` files: the Script panel shows the description, the parameters (asked in
+  a form before the run) and the steps. The script is edited in your editor; ApduStudio reads it
+  again when it is saved, and **Open in editor** goes to the line where a run stopped.
+- A script reads in its folder, the library folders and its output folder (`out/` beside it),
+  and writes in its output folder. Elsewhere, the window asks, and `apdustudio-cli` needs
+  `--allow-read` or `--allow-write`.
+- `apdustudio-cli init` writes `apdustudio.d.ts` and `jsconfig.json`, so VS Code completes and
+  checks scripts.
+- The engine is [QuickJS](https://github.com/quickjs-ng/quickjs), through
+  [`rquickjs`](https://crates.io/crates/rquickjs): ES2023 modules, synchronous calls, 256 MB of
+  memory per run.
+
+The reference is [docs/js-api.md](docs/js-api.md); [examples/js/](examples/js/) holds examples
+that run with `--demo`, and [docs/js-scripts.md](docs/js-scripts.md) the design and what later
+versions add.
+
 ## Running scripts from a terminal
 
 `apdustudio-cli`, shipped beside the window's program, runs scripts without a window: from a
@@ -216,6 +260,8 @@ passes or fails in both alike, and `--log` writes the same log.
 apdustudio-cli readers                       # the readers, and the card in each
 apdustudio-cli run tests.apdu --reader Contactless --iterations 3 --log run.log
 apdustudio-cli run examples/demo.apdu --demo # the simulated reader and card
+apdustudio-cli run examples/js/verify-pin.js --demo --param pin=31323335 --json
+apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json, for an editor
 ```
 
 | Option of `run` | Does |
@@ -227,17 +273,26 @@ apdustudio-cli run examples/demo.apdu --demo # the simulated reader and card
 | `--no-atr-check` | Run even if the card's ATR isn't the script's `atr:` line |
 | `--log FILE` | Write the log to FILE |
 | `--disconnect leave\|reset\|unpower` | What to do with the card at the end (default leave) |
+| `--json` | JSON lines instead of the report: exchanges, messages, checks, files, summary |
+| `--timeout SECONDS` | Stop the run after that time |
+| `--param NAME=VALUE` | A JavaScript script's parameter, or the answer to its question |
+| `--lib DIR` | A folder of JavaScript libraries, before those set in the window |
+| `--out DIR` | A JavaScript script's output folder (default `out/` beside it) |
+| `--allow-read PATH`, `--allow-write PATH` | Let a JavaScript script read or write beyond its folders |
+| `--no-input` | Never ask: what isn't given takes its default, else stops the run |
 
-It prints the report as it goes, and its exit code says how it went: **0** no command failed
-(warnings don't fail a run), **1** a command failed, **2** the run couldn't start (no service,
-reader or card, an unreadable or wrong script, another ATR), **64** a mistake in the command
-line. It is a console program of its own because the window's program can't give a terminal its
+It prints the report as it goes, and its exit code says how it went: **0** no command or check
+failed (warnings don't fail a run), **1** a command or a check failed, **2** the run couldn't
+start (no service, reader or card, an unreadable or wrong script, another ATR, a parameter with
+no value), **3** a JavaScript script stopped on an error of its own (an exception, a question
+with no answer, the time limit), **64** a mistake in the command line. The JSON lines are
+described in [docs/js-api.md](docs/js-api.md#json-lines). It is a console program of its own because the window's program can't give a terminal its
 output and exit code on Windows. `--version` prints the version and the build.
 
 ## Settings
 
-The theme chosen in the window (System, Light or Dark) and the **Follow 61xx / 6Cxx** box are
-kept for the next runs, in `ApduStudio.toml`:
+The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box and the
+JavaScript library folders are kept for the next runs, in `ApduStudio.toml`:
 
 | System | File |
 |---|---|
@@ -252,10 +307,12 @@ version = 1
 theme = "dark"
 # send GET RESPONSE after 61xx and the command again after 6Cxx: true or false
 follow_up = false
+# the folders JavaScript scripts import libraries from
+libraries = ['C:\cards\lib']
 ```
 
-- The file is written when the theme changes, through a temporary file renamed over the old
-  one. If it can't be written, the theme still changes for this run and the status line says why.
+- The file is written when a setting changes, through a temporary file renamed over the old
+  one. If it can't be written, the change still holds for this run and the status line says why.
 - A missing file, or a value ApduStudio can't read, gives the system's theme. A file that can't be
   read at all is reported at start.
 - `--theme` sets the theme for one run and leaves the file alone.
@@ -298,18 +355,20 @@ run after the command in progress.
 | `worker.rs` | The thread that owns the PC/SC service and the card connection |
 | `card.rs` | Transmit (and following 61xx and 6Cxx), the standard control codes, Reader info (attributes, part 10 features) and the texts for their results and errors |
 | `lib.rs` | The library both programs use; `main.rs` starts the window, `bin/apdustudio-cli.rs` the terminal program |
-| `cli.rs` | `apdustudio-cli`: its command line, the run and the exit codes |
+| `cli.rs` | `apdustudio-cli`: its command line, the runs (`.apdu` and `.js`), JSON lines and the exit codes |
 | `iso.rs` | ISO 7816-4: status word meanings, command fields, instruction names, hex dump |
 | `decode.rs` | The detail's decoding: ATR (ISO/IEC 7816-3, historical bytes per 7816-4, PC/SC part 3 contactless), command header and case, status word category |
 | `tlv.rs` | Answer data read as BER-TLV, with the ISO/IEC 7816-4 tag names and codings |
 | `scenario.rs` | The `.apdu` format: reading (with the line of a mistake), writing, hex and answer comparison |
-| `runner.rs` | A run, one command per step, to the card or the reader, with its report (also the log's layout) |
+| `runner.rs` | A run, one command per step, to the card or the reader, with its report (also the log's layout); JavaScript runs use it to judge and count their commands |
+| `js/` | JavaScript scripts: the engine on its own thread (`engine.rs`), the requests it sends to its host (`host.rs`), the native functions (`native.rs`), the run's accounts (`session.rs`), file permissions (`fs.rs`), the API's modules written in JavaScript (`lib/`) and `apdustudio.d.ts` |
+| `crypto.rs` | DES, TDES, AES, CMAC, ISO/IEC 9797-1 MACs, SHA and HMAC, for `apdustudio/crypto` |
 | `journal.rs` | The log file |
 | `settings.rs` | The settings kept between runs (`ApduStudio.toml`) |
 | `stack.rs` | The version of the system's smart card stack, for About |
 | `demo.rs` | `--demo`: the fake reader with a scripted card |
 | `icon.rs` | The icon's and Ialto's logo's pixels, for the window, About and the help |
-| `app/` | The window: state and frame loop (`mod.rs`), `actions`, `run`, `editing`, `files`, `transcript` (the exchanges), `main_view`, `detail`, `dialogs`, `help` (the help and its topics), `widgets` (theme) |
+| `app/` | The window: state and frame loop (`mod.rs`), `actions`, `run`, `script` (JavaScript runs), `editing`, `files`, `transcript` (the exchanges), `main_view`, `detail`, `dialogs`, `help` (the help and its topics), `widgets` (theme) |
 
 The icon is "AP" over "DU", white and amber on a slate square, drawn with strokes rather than a
 font. Its source is `assets/icon.svg`, with `assets/icon-small.svg` (heavier strokes, less margin)

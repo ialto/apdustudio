@@ -130,6 +130,8 @@ pub struct Summary {
     pub failed: u32,
     /// An answer differed from the expected one.
     pub compare_errors: bool,
+    /// A JavaScript script's failed checks (`expect`).
+    pub checks_failed: u32,
 }
 
 /// What one step did.
@@ -156,6 +158,11 @@ pub struct Run {
     failed: u32,
     executed: u32,
     compare_errors: bool,
+    /// A JavaScript run: a 2-byte expected answer is the status word's.
+    status_patterns: bool,
+    /// A JavaScript script's checks (`expect`).
+    checks_passed: u32,
+    checks_failed: u32,
     /// The reader's CCID escape code, looked up at the first reader command.
     escape: Option<card::EscapeCode>,
     iter_start: Instant,
@@ -196,6 +203,9 @@ impl Run {
             failed: 0,
             executed: 0,
             compare_errors: false,
+            status_patterns: false,
+            checks_passed: 0,
+            checks_failed: 0,
             escape: None,
             iter_start: now,
             all_start: now,
@@ -233,6 +243,40 @@ impl Run {
         let Some(cmd) = commands.get(idx) else {
             return self.end_iteration(settings, log);
         };
+        let (done, stop) = self.command(idx, cmd, link, settings, log);
+        self.index += 1;
+        if let Some(msg) = stop {
+            let summary = self.summary(msg, settings, log);
+            return Step::Finished {
+                status: Self::finished_status(&summary),
+                summary,
+                last: Some(done),
+            };
+        }
+        Step::Command {
+            done,
+            status: format!(
+                "Run: iteration {} of {}, command {} of {}",
+                self.iteration,
+                self.iterations,
+                idx + 1,
+                commands.len()
+            ),
+        }
+    }
+
+    /// Runs one command, number `idx + 1` in the report: sends it to the card or the reader,
+    /// compares its answer, judges, counts and reports it. Returns what happened and, after a
+    /// failed VERIFY, why the run should stop (a `.apdu` run stops; a JavaScript script decides
+    /// for itself).
+    pub fn command(
+        &mut self,
+        idx: usize,
+        cmd: &Command,
+        link: Option<&mut dyn CardLink>,
+        settings: Settings,
+        log: &mut dyn FnMut(&str),
+    ) -> (Done, Option<&'static str>) {
         let mut block = match cmd.description.trim() {
             "" => format!("[{}]\n", idx + 1),
             d => format!("[{}] {d}\n", idx + 1),
@@ -307,7 +351,7 @@ impl Run {
                         ));
                         if let Some(exp) = &cmd.expected {
                             block.push_str(&row("expect", exp.trim()));
-                            if let Some(err) = scenario::compare(exp, &resp) {
+                            if let Some(err) = self.compare(exp, &resp) {
                                 ok = false;
                                 compare_error = true;
                                 block.push_str(&row("failed", &err));
@@ -374,30 +418,120 @@ impl Run {
             self.passed += 1;
             Mark::Passed
         };
-        self.index += 1;
         let done = Done {
             index: idx,
             outcome,
             mark,
         };
-        if let Some(msg) = stop {
-            let summary = self.summary(msg, settings, log);
-            return Step::Finished {
-                status: Self::finished_status(&summary),
-                summary,
-                last: Some(done),
+        (done, stop)
+    }
+
+    /// Gives `done`, an earlier command, its expected answer after the fact (a JavaScript
+    /// response's `.expect()`): it is compared and judged again, as if `expected` had come with
+    /// it, and counted again. `latest`: no other line was reported since its block, so the new
+    /// lines go under it; else they name it. Returns why the answer isn't the expected one.
+    pub fn amend(
+        &mut self,
+        done: &mut Done,
+        expected: &str,
+        latest: bool,
+        log: &mut dyn FnMut(&str),
+    ) -> Option<String> {
+        let Outcome::Sent {
+            reply, mismatch, ..
+        } = &mut done.outcome
+        else {
+            return Some("the command wasn't sent".into());
+        };
+        let why = match reply {
+            Ok((resp, _)) => self.compare(expected, resp),
+            Err(e) => Some(e.clone()),
+        };
+        let mut lines = if latest {
+            String::new()
+        } else {
+            format!("[{}] amended\n", done.index + 1)
+        };
+        lines.push_str(&row("expect", expected.trim()));
+        if let Some(w) = &why {
+            lines.push_str(&row("failed", w));
+            if reply.is_ok() {
+                self.compare_errors = true;
+            }
+        }
+        self.emit(&lines, log);
+        *mismatch = why.clone();
+        let mark = if why.is_some() {
+            Mark::Failed
+        } else {
+            Mark::Passed
+        };
+        self.recount(done.mark, mark);
+        done.mark = mark;
+        why
+    }
+
+    /// Makes a 2-byte expected answer (`"90 00"`, `"63 C?"`) the status word's, whatever data
+    /// comes before it, as JavaScript scripts write it. A `.apdu` script's expected answer is
+    /// always the whole answer.
+    pub fn set_status_patterns(&mut self) {
+        self.status_patterns = true;
+    }
+
+    /// Why `answer` isn't the `expected` one.
+    fn compare(&self, expected: &str, answer: &[u8]) -> Option<String> {
+        let pattern: String = expected.chars().filter(|c| !c.is_whitespace()).collect();
+        let status = self.status_patterns
+            && pattern.len() == 4
+            && pattern.chars().all(|c| c.is_ascii_hexdigit() || c == '?');
+        if !status || answer.len() < 2 {
+            return scenario::compare(expected, answer);
+        }
+        let sw = &answer[answer.len() - 2..];
+        scenario::compare(expected, sw).map(|_| {
+            format!(
+                "SW {:02X}{:02X}, expected {}",
+                sw[0],
+                sw[1],
+                pattern.to_ascii_uppercase()
+            )
+        })
+    }
+
+    /// Moves a command from one count to another.
+    fn recount(&mut self, from: Mark, to: Mark) {
+        for (m, add) in [(from, false), (to, true)] {
+            let n = match m {
+                Mark::Passed => &mut self.passed,
+                Mark::Warning => &mut self.warnings,
+                Mark::Failed => &mut self.failed,
             };
+            *n = if add { *n + 1 } else { n.saturating_sub(1) };
         }
-        Step::Command {
-            done,
-            status: format!(
-                "Run: iteration {} of {}, command {} of {}",
-                self.iteration,
-                self.iterations,
-                idx + 1,
-                commands.len()
-            ),
+    }
+
+    /// Reports and counts a check of a JavaScript script (`expect`).
+    pub fn check(&mut self, passed: bool, text: &str, log: &mut dyn FnMut(&str)) {
+        if passed {
+            self.checks_passed += 1;
+        } else {
+            self.checks_failed += 1;
         }
+        let what = if passed { "ok" } else { "failed" };
+        self.note("check", &format!("{what}: {text}"), log);
+    }
+
+    /// Reports a line of a JavaScript script's (a step, a message, a file read or written):
+    /// `label` in the commands' column, then `text`, its further lines indented under it.
+    pub fn note(&mut self, label: &str, text: &str, log: &mut dyn FnMut(&str)) {
+        let mut lines = String::new();
+        for (i, line) in text.lines().enumerate() {
+            lines.push_str(&row(if i == 0 { label } else { "" }, line));
+        }
+        if lines.is_empty() {
+            lines = row(label, "");
+        }
+        self.emit(&lines, log);
     }
 
     /// Ends the run now, saying why in the report (`STOPPED_BY_USER`).
@@ -405,7 +539,9 @@ impl Run {
         self.summary(why, settings, log)
     }
 
-    fn end_iteration(&mut self, settings: Settings, log: &mut dyn FnMut(&str)) -> Step {
+    /// Ends the iteration: reports its time, then starts the next one or ends the run. `step`
+    /// does it after a script's last command; a JavaScript run, when its function returns.
+    pub fn end_iteration(&mut self, settings: Settings, log: &mut dyn FnMut(&str)) -> Step {
         let took = time_taken(self.iter_start.elapsed());
         if !settings.no_time {
             let line = format!("Iteration {}: {took}\n", self.iteration);
@@ -460,6 +596,14 @@ impl Run {
             count(self.executed, "command"),
             Self::counts(self.passed, self.warnings, self.failed)
         ));
+        let checks = self.checks_passed + self.checks_failed;
+        if checks > 0 {
+            closing.push_str(&format!(
+                "Checks: {}, {} passed, {} failed
+",
+                checks, self.checks_passed, self.checks_failed
+            ));
+        }
         if !settings.no_time {
             closing.push_str(&format!(
                 "Time: {} in all, {} per iteration\n",
@@ -475,6 +619,7 @@ impl Run {
             warnings: self.warnings,
             failed: self.failed,
             compare_errors: self.compare_errors,
+            checks_failed: self.checks_failed,
         }
     }
 }

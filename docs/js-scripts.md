@@ -1,7 +1,9 @@
 # JavaScript scripts: design
 
-Proposal of 2026-12-10, to review before any code. It covers versions 1.2.0 to 1.5.0. The API's
-names and signatures are indicative: `apdustudio.d.ts` will be the reference.
+Design of 2026-12-10, for versions 1.2.0 to 1.5.0. ApduStudio 1.2.0 implements its first part:
+[js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
+[What 1.2.0 implements](#what-120-implements) says where it departs from this design. The names
+and signatures below are indicative for what is still to come.
 
 ## Why
 
@@ -78,8 +80,8 @@ QuickJS, through the [`rquickjs`](https://crates.io/crates/rquickjs) crate (0.15
   write poorly), Lua (light, less familiar), Python (its interpreter would have to ship beside
   the program), V8 through Deno (tens of MB).
 - No timers (`setTimeout`): `sleep(ms)` waits.
-- Limits, adjustable in the settings: 256 MB of memory for a run's engine; 64 MB for the
-  registered decoders' engine, and 100 ms for each exchange they decode. A run has no time
+- Limits: 256 MB of memory for a run's engine; 64 MB for the registered decoders' engine, and
+  100 ms for each exchange they decode. 1.2.0 fixes them; settings may adjust them later. A run has no time
   limit, since Stop ends it in the window; in a terminal, `--timeout SECONDS` sets one.
 
 ## A script
@@ -390,6 +392,28 @@ from 1.2.0 for those that need only one reader and symmetric cryptography.
 The API has its own version (`meta.api`). A change that breaks it raises ApduStudio's major
 number, as `CHANGELOG.md` already says of what breaks scripts.
 
+## What 1.2.0 implements
+
+The 1.2.0 row of the table above, with these differences from the design:
+
+- An expected answer of 2 bytes (`"90 00"`, `"63 C?"`) checks the status word only, whatever the
+  data before it: `.expect("90 00")` would otherwise fail every answer with data. Longer
+  patterns compare the whole answer, as in `.apdu` scripts, which keep their rule.
+- `send` takes `step`, `expect` and `followUp`; `plain` and `decode` come with 1.3.0. An unknown
+  option is an error, so a script written for a later version says what it lacks.
+- `control(command)` sends a CCID escape command with the control code the window's **CCID
+  escape** uses; choosing the code, `reconnect` and `disconnect` are left for 1.4.0, with
+  several readers.
+- Step (F6) runs `.apdu` scripts only: a JavaScript script runs whole, and Stop ends it.
+- `openFile` and `saveFile` (the system's dialogs) are left for later; a `file` parameter or
+  question gives a path the script may read.
+- The limits are constants (256 MB of memory, an 8 MB stack), not settings.
+- Its cost, measured on Windows: the window's executable grew from 5.7 to 8.8 MB, more than the
+  1 to 2 MB estimated; `apdustudio-cli` is 1.6 MB.
+- A question cancelled in the window stops the run.
+- The library folders set in the window are kept in `ApduStudio.toml` (`libraries = [...]`) and
+  read by `apdustudio-cli` after those of `--lib`.
+
 ## Decided
 
 - ApduStudio is generic; cards live in JavaScript libraries.
@@ -401,7 +425,7 @@ number, as `CHANGELOG.md` already says of what breaks scripts.
 - A new exit code, 3, for a script stopped by an error of its own.
 - `expect` and `.expect()` stop the script; `expect.soft` and `.check()` count and go on.
 - The output folder is `out/` beside the script, unless `--out` says otherwise.
-- Reasonable limits, adjustable in the settings (see "The engine").
+- Reasonable limits (see "The engine").
 
 ## Open questions
 

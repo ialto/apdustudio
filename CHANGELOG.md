@@ -7,6 +7,40 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [1.2.0] - 2026-12-10
+
+### Added
+
+- JavaScript scripts (`.js`), for sequences that must be computed: cryptograms, secure
+  messaging, loops, decisions on the card's answers. They run in QuickJS, on a thread of their
+  own, with synchronous calls, in the window and in `apdustudio-cli` alike. The reference is
+  `docs/js-api.md`; `examples/js/` holds examples that run with `--demo`.
+  - `apdustudio`: bytes (hex, numbers, base64, BigInt), BER-TLV, commands (`apdu()`, short or
+    extended), the connected card (`reader().send()`, `control()` for CCID escape commands),
+    steps, and checks in Jest's style (`expect`, `expect.soft`, `.expect()` and `.check()` on
+    an answer).
+  - `apdustudio/crypto`: random bytes, DES, TDES and AES (ECB, CBC), padding, CMAC, ISO/IEC
+    9797-1 MACs (algorithms 1 and 3), SHA-1 to SHA-512, HMAC.
+  - `apdustudio/ui`: parameters (`export const params`) asked in a form before the run, and
+    `prompt`, `confirm`, `choose` and `progress` during it.
+  - `apdustudio/fs`: files, with permissions on Deno's model: a script reads in its folder, the
+    library folders and its output folder (`out/` beside it), and writes in its output folder;
+    elsewhere, the window asks, and `apdustudio-cli` needs `--allow-read` or `--allow-write`.
+  - `console`: messages in the exchanges and the report, bytes in hex.
+  - Libraries imported from folders set in the Script panel (kept in the settings) or given
+    with `--lib`.
+  - Errors name their file, line and column; **Open in editor** goes there (VS Code when
+    `code` is on the PATH).
+- `apdustudio-cli run`: `--param`, `--lib`, `--out`, `--allow-read`, `--allow-write` and
+  `--no-input` for JavaScript scripts; `--json` (the run as JSON lines) and `--timeout` for
+  both kinds of scripts.
+- `apdustudio-cli init [DIR]` writes `apdustudio.d.ts` and `jsconfig.json`, so an editor
+  completes and checks scripts.
+- Exit code 3: a JavaScript script stopped on an error of its own (an exception, a question with
+  no answer, the time limit).
+- The report and the log count the checks: "Checks: 19, 19 passed, 0 failed". A failed check
+  fails the run (exit code 1).
+
 ## [1.1.0] - 2026-11-16
 
 ### Added
@@ -32,5 +66,6 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[1.2.0]: https://github.com/ialto/apdustudio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ialto/apdustudio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ialto/apdustudio/releases/tag/v1.0.0

@@ -17,11 +17,13 @@ pub const VERSION: u32 = 1;
 
 const FILE_NAME: &str = "ApduStudio.toml";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemePreference,
     /// Send GET RESPONSE after 61xx and the command again after 6Cxx (off by default).
     pub follow_up: bool,
+    /// The folders JavaScript scripts import libraries from, in order.
+    pub libraries: Vec<PathBuf>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
@@ -31,6 +33,7 @@ impl Default for Settings {
         Self {
             theme: ThemePreference::System,
             follow_up: false,
+            libraries: Vec::new(),
             version: VERSION,
         }
     }
@@ -93,7 +96,8 @@ pub fn parse(text: &str) -> Settings {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let value = value.trim().trim_matches('"');
+        let raw = value.trim();
+        let value = raw.trim_matches('"');
         match key.trim() {
             "version" => {
                 if let Ok(v) = value.parse() {
@@ -110,6 +114,7 @@ pub fn parse(text: &str) -> Settings {
                 "false" => s.follow_up = false,
                 _ => {}
             },
+            "libraries" => s.libraries = strings(raw).into_iter().map(PathBuf::from).collect(),
             _ => {}
         }
     }
@@ -117,14 +122,47 @@ pub fn parse(text: &str) -> Settings {
 }
 
 pub fn to_text(s: &Settings) -> String {
-    format!(
+    let mut text = format!(
         "# ApduStudio settings\nversion = {}\n# system, light or dark\ntheme = \"{}\"\n\
          # send GET RESPONSE after 61xx and the command again after 6Cxx: true or false\n\
          follow_up = {}\n",
         VERSION,
         theme_name(s.theme),
         s.follow_up
-    )
+    );
+    if !s.libraries.is_empty() {
+        // Literal strings ('...'): a Windows path's backslashes stay as they are.
+        let list: Vec<String> = s
+            .libraries
+            .iter()
+            .map(|l| format!("'{}'", l.display()))
+            .collect();
+        text.push_str(&format!(
+            "# the folders JavaScript scripts import libraries from\nlibraries = [{}]\n",
+            list.join(", ")
+        ));
+    }
+    text
+}
+
+/// The strings of a TOML array written on one line, in single or double quotes: `['a', "b"]`.
+fn strings(array: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut current = String::new();
+    for c in array.chars() {
+        match quote {
+            Some(q) if c == q => {
+                out.push(std::mem::take(&mut current));
+                quote = None;
+            }
+            Some(_) => current.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None => {}
+        }
+    }
+    out.retain(|s| !s.is_empty());
+    out
 }
 
 /// The settings in `path`; the defaults when there is no file. A file that can't be read gives
@@ -173,6 +211,7 @@ pub mod tests {
                 let s = Settings {
                     theme,
                     follow_up,
+                    libraries: vec![PathBuf::from(r"C:\cards\lib"), PathBuf::from("/opt/cards")],
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -209,13 +248,14 @@ pub mod tests {
         let s = Settings {
             theme: ThemePreference::Light,
             follow_up: true,
+            libraries: Vec::new(),
             version: VERSION,
         };
         save(&path, &s).expect("save");
         assert_eq!(load(&path).0, s);
         let dark = Settings {
             theme: ThemePreference::Dark,
-            ..s
+            ..s.clone()
         };
         save(&path, &dark).expect("save over");
         assert_eq!(load(&path).0, dark);

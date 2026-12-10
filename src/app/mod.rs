@@ -20,6 +20,7 @@ mod files;
 mod help;
 mod main_view;
 mod run;
+mod script;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -143,6 +144,10 @@ pub struct ApduStudio {
     escape_history: Vec<String>,
 
     dialogs: VecDeque<Dialog>,
+    /// The open JavaScript script (the scenario is then empty).
+    js: Option<script::JsScript>,
+    /// The JavaScript run going on.
+    js_run: Option<script::JsRun>,
     /// The scenario run; away on the reader thread while one of its steps runs.
     run: Option<Run>,
     /// A scenario run is going on.
@@ -286,6 +291,8 @@ impl ApduStudio {
             escape_text: String::new(),
             escape_history: Vec::new(),
             dialogs: VecDeque::new(),
+            js: None,
+            js_run: None,
             run: None,
             running: false,
             stop_requested: false,
@@ -429,13 +436,12 @@ impl ApduStudio {
         };
         self.frames += 1;
         // A demo capture shows a run of the scenario given on the command line.
-        if self.opts.demo
-            && self.frames == 30
-            && self.card_open
-            && self.idle()
-            && !self.scenario.commands.is_empty()
-        {
-            self.start_run();
+        if self.opts.demo && self.frames == 30 && self.card_open && self.idle() {
+            if self.js.is_some() {
+                self.start_js_run();
+            } else if !self.scenario.commands.is_empty() {
+                self.start_run();
+            }
         }
         // ...with the first answer that carries data shown in detail.
         if self.opts.demo && self.frames == 90 {
@@ -487,8 +493,13 @@ impl ApduStudio {
             )
         });
         if self.running {
-            self.step_run(esc);
-            ctx.request_repaint();
+            if self.js_run.is_some() {
+                self.step_js(esc);
+                ctx.request_repaint_after(Duration::from_millis(15));
+            } else {
+                self.step_run(esc);
+                ctx.request_repaint();
+            }
         } else if esc && self.waiting.is_some() {
             self.cancel_waiting();
         } else if esc && self.help.open && self.dialogs.is_empty() {
@@ -508,8 +519,16 @@ impl ApduStudio {
         if f1 && self.dialogs.is_empty() {
             self.toggle_help();
         }
-        if f5 && self.idle() && !self.scenario.commands.is_empty() {
-            self.start_run();
+        if f5 && self.idle() {
+            if self.js.is_some() {
+                self.start_js_run();
+            } else if !self.scenario.commands.is_empty() {
+                self.start_run();
+            }
+        }
+        if self.js.is_some() {
+            self.reload_js_if_saved();
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
 
         self.main_window(ui);
