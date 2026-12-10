@@ -1,6 +1,6 @@
 [package]
 name = "apdu-studio"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2021"
 description = "ApduStudio - PC/SC smart card test utility"
 authors = ["Ialto"]
@@ -26,6 +26,8 @@ pcsc = "2"
 rfd = "0.17"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rquickjs = { version = "0.15", features = ["loader", "array-buffer", "classes", "properties"] }
+# The MCP server's messages (JSON-RPC) and the libraries' apdustudio.json.
+serde_json = "1"
 des = "0.9.0"
 aes = "0.9.4"
 sha1 = { version = "0.11.0", features = ["oid"] }
@@ -46,6 +48,10 @@ bp384 = { version = "0.14", default-features = false, features = ["std", "arithm
 # Puts the icon into the Windows executable (build.rs; does nothing for other systems).
 [build-dependencies]
 winresource = "0.1"
+
+# Windows: the named pipe between the window and apdustudio-cli mcp (src/mcp/channel.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 # Linux: a window on X11 and on Wayland (GLX and EGL), which eframe leaves out without its
 # default features.

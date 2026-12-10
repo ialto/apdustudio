@@ -2303,3 +2303,272 @@ fn the_command_line_switches_to_javascript_and_evaluates() {
     d.frame(&mut a, 0.05, Vec::new());
     assert!(focused(&d), "the line takes the focus back after Esc");
 }
+
+// ----------------------------------------------------------------- agents
+
+/// Serves the agent's call until its reply comes.
+fn agent_reply(
+    a: &mut ApduStudio,
+    rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+) -> crate::mcp::Reply {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        a.pump();
+        a.serve_agents();
+        if let Ok(v) = rx.try_recv() {
+            return crate::mcp::Reply::from_json(&v);
+        }
+        assert!(
+            Instant::now() < end,
+            "the agent's call never ended: {}",
+            a.status
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn agent(a: &mut ApduStudio, tool: &str, args: serde_json::Value) -> crate::mcp::Reply {
+    let rx = a.agent_test_call(tool, args);
+    agent_reply(a, &rx)
+}
+
+/// Waits for the approval the agent's call asks, and answers it; returns its commands.
+fn approve(a: &mut ApduStudio, ok: bool, session: bool) -> Vec<Vec<u8>> {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !a.dialogs.front().is_some_and(|d| d.is_agent()) {
+        assert!(Instant::now() < end, "no approval asked: {}", a.status);
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    let commands = ap.commands.iter().map(|c| c.apdu.clone()).collect();
+    a.agent_answered(ap, ok, session);
+    commands
+}
+
+const VERIFY: [u8; 13] = [
+    0x00, 0x20, 0x00, 0x80, 0x08, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+];
+
+#[test]
+fn an_agent_reads_through_the_window_s_connection_and_its_exchanges_show() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    a.command_text = "00 A4 00 00 02 7F 10".into();
+    a.do_transmit();
+    a.settle();
+
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        !r.text.contains("Connected"),
+        "the window's connection: {}",
+        r.text
+    );
+    assert!(
+        r.text.contains("< 01 02 03 04 05 06 07 08 90 00"),
+        "{}",
+        r.text
+    );
+    let connects = f
+        .sent()
+        .iter()
+        .filter(|s| matches!(s, Sent::Connect { .. }))
+        .count();
+    assert_eq!(connects, 1, "the window's one connection");
+    assert!(
+        a.transcript
+            .notes(Level::Info)
+            .contains(&"Test Agent: send 00 84 00 00 08".to_string()),
+        "{:?}",
+        a.transcript.notes(Level::Info)
+    );
+    let (reply, _) = last_reply(&a).expect("the agent's exchange");
+    assert_eq!(reply, Ok(vec![1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]));
+    assert_eq!(a.agent_entries().len(), 1);
+    assert!(a.card_open);
+
+    // The person's exchanges too, with who sent each.
+    let r = agent(&mut a, "exchanges", serde_json::json!({}));
+    let list = r.data.as_ref().unwrap()["exchanges"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(list.len(), 2, "{}", r.text);
+    assert_eq!(list[0]["source"], "window");
+    assert_eq!(list[0]["command"], "00 A4 00 00 02 7F 10");
+    assert_eq!(list[1]["source"], "agent");
+    assert_eq!(list[1]["sw"], "9000");
+    let next = r.data.as_ref().unwrap()["next"].clone();
+    let r = agent(&mut a, "exchanges", serde_json::json!({ "from": next }));
+    assert!(r.text.starts_with("No exchange from number"), "{}", r.text);
+}
+
+#[test]
+fn a_command_that_doesnt_only_read_waits_for_the_person() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&VERIFY, &[0x63, 0xC3]);
+    let mut a = connected(&f);
+    let before = transmits(&f);
+
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": scenario::hex_spaced(&VERIFY) }),
+    );
+    assert_eq!(approve(&mut a, false, false), vec![VERIFY.to_vec()]);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error);
+    assert!(
+        r.text.contains("The person refused 00 20 00 80 08"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("VERIFY (00 20)"), "{}", r.text);
+    assert_eq!(transmits(&f), before, "nothing sent");
+    let refusals = messages(&a);
+    assert_eq!(refusals.len(), 1, "said once: {refusals:?}");
+    assert!(
+        refusals[0].starts_with("Refused to Test Agent"),
+        "{refusals:?}"
+    );
+
+    // Allowed for the session: this one goes, and the next VERIFY without asking.
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": scenario::hex_spaced(&VERIFY) }),
+    );
+    approve(&mut a, true, true);
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("Status word 63C3"), "{}", r.text);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 00" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(a.dialogs.is_empty());
+    assert_eq!(transmits(&f), before + 2);
+    // Another command still asks.
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 D6 00 00 01 FF" }),
+    );
+    approve(&mut a, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+#[test]
+fn the_agent_s_connection_is_the_window_s() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader("Other Reader 1", &[0x3B, 0x00]);
+    let mut a = app_with(&f);
+    assert!(!a.card_open);
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": "Other" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(a.card_open);
+    assert_eq!(a.reader_name(), "Other Reader 1");
+    assert_eq!(a.card_info.as_ref().unwrap().atr, vec![0x3B, 0x00]);
+    assert!(
+        last_note(&a).starts_with("Test Agent connected to Other Reader 1"),
+        "{}",
+        last_note(&a)
+    );
+
+    let r = agent(
+        &mut a,
+        "disconnect",
+        serde_json::json!({ "disposition": "reset" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(!a.card_open);
+    assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::Reset)));
+}
+
+#[test]
+fn esc_stops_the_agent_s_call() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call("eval", serde_json::json!({ "code": "for (;;) {}" }));
+    let end = Instant::now() + Duration::from_secs(10);
+    while a.agent_busy().is_none() {
+        assert!(Instant::now() < end);
+        a.serve_agents();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    a.stop_agent();
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(a.status.contains("stopped"), "{}", a.status);
+    // The console goes on.
+    let r = agent(&mut a, "eval", serde_json::json!({ "code": "1 + 1" }));
+    assert_eq!(r.data.as_ref().unwrap()["value"], "2", "{}", r.text);
+}
+
+#[test]
+fn apdustudio_cli_mcp_attaches_to_the_window_through_the_channel() {
+    use crate::mcp::{Cancel, Tools};
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut a = connected(&f);
+    let name = format!("ApduStudio-mcp-test-{}", std::process::id());
+    a.listen_for_agents(&name, None);
+    assert_eq!(a.agent.channel, Some(Ok(name.clone())));
+
+    let serve = |a: &mut ApduStudio, t: &std::thread::JoinHandle<_>| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !t.is_finished() {
+            assert!(Instant::now() < end, "the call never ended: {}", a.status);
+            a.pump();
+            a.serve_agents();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let n = name.clone();
+    let t = std::thread::spawn(move || {
+        let mut cli = crate::cli::mcp::Attaching::for_test(&n);
+        cli.client("Claude Code");
+        let args = serde_json::json!({ "command": "00 84 00 00 08" });
+        let r = cli.call("send", args.as_object().unwrap(), &Cancel::default());
+        // A call that the agent cancels, through a channel's connection of its own.
+        let cancel = Cancel::default();
+        let c = cancel.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            c.cancel();
+        });
+        let args = serde_json::json!({ "code": "for (;;) {}" });
+        let stopped = cli.call("eval", args.as_object().unwrap(), &cancel);
+        stopper.join().unwrap();
+        (r, stopped)
+    });
+    serve(&mut a, &t);
+    let (r, stopped) = t.join().unwrap();
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with("(ApduStudio's window is open"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains("< 01 02 03 04 05 06 07 08 90 00"),
+        "{}",
+        r.text
+    );
+    assert_eq!(a.agent.client.as_deref(), Some("Claude Code"));
+    assert!(a
+        .transcript
+        .notes(Level::Info)
+        .contains(&"Claude Code: send 00 84 00 00 08".to_string()));
+    assert!(stopped.error, "{}", stopped.text);
+    assert!(a.agent_busy().is_none());
+}

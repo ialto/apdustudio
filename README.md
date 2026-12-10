@@ -319,6 +319,56 @@ with no answer, the time limit), **64** a mistake in the command line. The JSON 
 described in [docs/js-api.md](docs/js-api.md#json-lines). It is a console program of its own because the window's program can't give a terminal its
 output and exit code on Windows. `--version` prints the version and the build.
 
+## Agents (MCP)
+
+An agent (Claude Code, Claude Desktop, any MCP client) works with the card in a reader through
+`apdustudio-cli mcp`, an MCP server on its standard input and output. Its session stays open
+between the agent's calls: the selected application and the card's state are kept, so the agent
+can explore a card in a dialogue, or write a library against it.
+
+For Claude Code:
+
+```sh
+claude mcp add apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp
+```
+
+| Tool | Does |
+|---|---|
+| `readers` | The readers, the card in each with its ATR, and the reading commands the libraries declare |
+| `connect`, `disconnect` | A reader, with the share mode and protocol; the card left, reset or unpowered |
+| `send` | One command to the card, or a CCID escape command to its reader: the answer, its status word, and both decoded |
+| `describe` | A script's description and parameters, or a `.apdu` script's commands |
+| `run` | A `.apdu` or `.js` script with its parameters: the exchanges and the summary, as `--json` writes them |
+| `eval` | JavaScript in the session's engine, with the API and the libraries; its variables last from one call to the next |
+| `exchanges` | The session's exchanges, from a given number |
+
+**With the window open**, `apdustudio-cli mcp` passes the agent's calls to it through a local
+channel (a named pipe on Windows, a Unix socket elsewhere; never the network). The agent then
+uses the window's connection, library folders and decoders; its calls and their exchanges show
+in the exchanges, the status bar names it, and Esc (or **Stop**) stops its call. A call waits
+while a run, a dialog or a command of the person's is going on.
+
+**Reading only, by default.** Commands that read go at once: SELECT, READ BINARY, READ RECORD,
+GET DATA, GET CHALLENGE and GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET
+DATA and READ BINARY (class `FF`), and the commands the libraries declare as reading (see
+[docs/js-api.md](docs/js-api.md#reading-commands)). Any other command (one that writes, verifies
+a PIN or authenticates, of a proprietary class, a CCID escape command) waits for the person's
+answer in the window: **Send**, **Allow ... for the session** (that CLA and INS, until
+ApduStudio closes), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
+commands that don't only read. Without the window, `apdustudio-cli mcp` serves the agent itself
+and sends reading commands only.
+
+| Option of `mcp` | Does |
+|---|---|
+| `--allow-all-commands` | Without the window, let every command go |
+| `--no-window` | Serve the agent here even when the window is open (`--demo` does too) |
+| `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
+
+Test cards only: the commands, the answers and what a script prints (keys included) reach the
+agent's model. `run` stops after 300 seconds and `eval` after 60, unless their `timeout` says
+otherwise. The agent's scripts ask no question: `params` gives the values, the defaults the
+rest.
+
 ## Settings
 
 The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box, the

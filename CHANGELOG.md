@@ -7,6 +7,24 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [1.6.0] - 2026-12-10
+
+### Added
+
+- An MCP server for agents (Claude Code, Claude Desktop, any MCP client): `apdustudio-cli mcp`
+  serves the tools `readers`, `connect`, `disconnect`, `send`, `describe`, `run`, `eval` and
+  `exchanges` on its standard input and output, in a session that keeps the connection and the
+  JavaScript engine's variables between calls (see the README's "Agents (MCP)").
+  - With the window open, the calls go to it through a local channel (a named pipe, a Unix
+    socket): the agent uses the window's connection, its calls and exchanges show in the
+    exchanges, the status bar names it, and Esc or **Stop** stops its call.
+  - Reading commands only, by default: SELECT, READ BINARY, READ RECORD, GET DATA, GET
+    CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ BINARY,
+    and those the libraries declare in `apdustudio.json`. The window asks the person for the
+    others: this command, its CLA and INS for the session, or none. Without the window,
+    `--allow-all-commands` lets every command go.
+  - `--no-window` serves the agent without the window, as `--demo` does.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added

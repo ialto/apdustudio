@@ -1161,6 +1161,7 @@ impl ApduStudio {
             if busy {
                 dot(ui, p.accent);
             }
+            self.agent_bar(ui);
             ui.add(
                 egui::Label::new(RichText::new(self.status.replace('\n', " ")).color(p.weak))
                     .truncate(),

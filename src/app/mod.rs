@@ -4,6 +4,7 @@
 //! The ApduStudio window: a connection bar, the scenario, the exchanges and a command line.
 //!
 //! - `actions`: what each control does, through the reader thread;
+//! - `agent`: the agents' calls, from `apdustudio-cli mcp`;
 //! - `files`: scenario files and the log file;
 //! - `run`: running the script, one command per frame;
 //! - `transcript`: the exchanges of the session;
@@ -13,6 +14,7 @@
 //! - `widgets`: the theme and small drawing helpers.
 
 mod actions;
+mod agent;
 mod console;
 mod decoders;
 mod detail;
@@ -179,6 +181,8 @@ pub struct ApduStudio {
     help: help::HelpState,
     /// The registered decoders.
     decoders: decoders::DecoderState,
+    /// The agents' calls.
+    agent: agent::AgentState,
 
     frames: u32,
     shot_requested: bool,
@@ -210,8 +214,13 @@ impl Default for ScenarioLayout {
 impl ApduStudio {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: Options, open_system: SystemOpener) -> Self {
         widgets::apply_style(&cc.egui_ctx);
-        let app = Self::create(opts, open_system);
+        let mut app = Self::create(opts, open_system);
         app.apply_theme(&cc.egui_ctx);
+        // Not for a screenshot: the window it takes closes at once.
+        if app.opts.screenshot.is_none() {
+            let name = crate::mcp::channel::default_name();
+            app.listen_for_agents(&name, Some(cc.egui_ctx.clone()));
+        }
         app
     }
 
@@ -315,6 +324,7 @@ impl ApduStudio {
             settings: kept,
             help: help::HelpState::default(),
             decoders: decoders::DecoderState::default(),
+            agent: agent::AgentState::default(),
             frames: 0,
             shot_requested: false,
         };
@@ -497,6 +507,7 @@ impl ApduStudio {
     pub(super) fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.pump();
+        self.serve_agents();
         let (esc, f1, f5) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),
@@ -514,6 +525,8 @@ impl ApduStudio {
             }
         } else if esc && self.waiting.is_some() {
             self.cancel_waiting();
+        } else if esc && self.agent_busy().is_some() && self.dialogs.is_empty() {
+            self.stop_agent();
         } else if esc && self.help.open && self.dialogs.is_empty() {
             self.help.open = false;
         }

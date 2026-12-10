@@ -1,11 +1,11 @@
 # JavaScript scripts: design
 
-Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.5.0 implements its first four
-parts: [js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
-[What 1.2.0 implements](#what-120-implements), [What 1.3.0 implements](#what-130-implements),
-[What 1.4.0 implements](#what-140-implements) and [What 1.5.0 implements](#what-150-implements)
-say where they depart from this design. The names and signatures below are indicative for what
-is still to come.
+Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.6.0 implements all of it:
+[js-api.md](js-api.md), `apdustudio.d.ts` and the README's "Agents (MCP)" are the reference of
+what exists, and [What 1.2.0 implements](#what-120-implements),
+[What 1.3.0 implements](#what-130-implements), [What 1.4.0 implements](#what-140-implements),
+[What 1.5.0 implements](#what-150-implements) and [What 1.6.0 implements](#what-160-implements)
+say where they depart from this design.
 
 ## Why
 
@@ -568,6 +568,39 @@ The 1.5.0 row of the table above, with these differences from the design:
   It waits for the files to stay still for 150 ms, so a save in several writes runs once.
 - The API stays version 1: 1.5.0 only adds.
 
+## What 1.6.0 implements
+
+The 1.6.0 row of the table above, with these differences from the design:
+
+- MCP is served by hand: JSON-RPC lines with `serde_json`, a thread that reads the messages
+  (`ping` and cancels are answered while a tool runs), the calls served one at a time. Neither
+  `rmcp` nor `tokio`.
+- The reading commands are the interindustry class's (SELECT, READ BINARY, READ RECORD, GET
+  DATA, GET CHALLENGE, GET RESPONSE), PC/SC's GET DATA and READ BINARY (class `FF`), and those
+  the libraries declare in `apdustudio.json` (`reading`), the person having chosen to trust
+  them. `eval` is served without the window too, with the same filter.
+- The person's approval is for the command, or for its CLA and INS until ApduStudio closes. A
+  `.apdu` script is approved as a whole before it runs, its commands that don't only read
+  listed; a JavaScript script's are asked one at a time, as they go.
+- In the window, the agent has a session of its own, whose engine isn't the console's: the
+  person's variables and the agent's stay apart. The window lends it its service and connection
+  on the reader thread for each call; a `connect` or `disconnect` of the agent's is the
+  window's. A call waits until the window is free: no run, dialog or command of the person's.
+- The tools use the window's library folders and decoders there; `apdustudio-cli mcp`'s options
+  (`--lib`, `--allow-read`...) apply without the window only.
+- The agent's scripts ask no question, in the window either: `params` gives the values and the
+  defaults the rest; files beyond the defaults are refused, not asked. To be weighed with use.
+- `exchanges`, in the window, lists the window's exchanges, the person's too, each with its
+  source, numbered by its entry in the window's list; `next` says where to go on from.
+- `run` stops after 300 seconds and `eval` after 60, unless their `timeout` says otherwise; a
+  stop says so to the agent.
+- The channel is the named pipe `\\.\pipe\ApduStudio-mcp-USER` on Windows, remote clients
+  refused, and `apdustudio-cli` attaches only to a window of its own user; elsewhere, a Unix
+  socket in `$XDG_RUNTIME_DIR`, else in a folder of the user's only. One window serves it; the
+  terminal program connects for each call, so the window can open or close between calls.
+- `--no-window` serves the agent without the window even when it is open; `--demo` implies it,
+  so that an agent on the simulated reader stays off the window's readers.
+
 ## Decided
 
 - ApduStudio is generic; cards live in JavaScript libraries.
@@ -580,13 +613,8 @@ The 1.5.0 row of the table above, with these differences from the design:
 - `expect` and `.expect()` stop the script; `expect.soft` and `.check()` count and go on.
 - The output folder is `out/` beside the script, unless `--out` says otherwise.
 - Reasonable limits (see "The engine").
-
-## Open questions
-
-- MCP: which commands read. The interindustry class alone, or also those a library declares
-  (a card's own READ RECORD class, for example)?
-- MCP: whether `eval` is served without the window, where the person sees nothing of what it
-  does.
+- MCP: the reading commands are the interindustry class's and those the libraries declare;
+  `eval` is served without the window, with the same filter.
 
 ## Later
 

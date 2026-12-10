@@ -566,6 +566,30 @@ pub(super) const TOPICS: &[Topic] = &[
         ],
     },
     Topic {
+        title: "Agents (MCP)",
+        blocks: &[
+            P("An agent (Claude Code, Claude Desktop, any MCP client) works with the card \
+               through apdustudio-cli mcp, which it starts: its tools list the readers, connect, \
+               send a command, run a script, evaluate JavaScript and read the exchanges, in a \
+               session that stays open between its calls."),
+            Code("claude mcp add apdustudio -- C:\\Tools\\ApduStudio\\apdustudio-cli.exe mcp"),
+            P("While this window is open, the agent works here, with its connection, library \
+               folders and decoders: its calls and their exchanges show in the exchanges, the \
+               status bar names it, and Esc or Stop stops its call. A call waits while a run, a \
+               dialog or a command of yours is going on."),
+            P("Commands that read go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET \
+               CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ \
+               BINARY, and those the libraries declare in apdustudio.json. Any other command \
+               (one that writes, verifies a PIN or authenticates, of a proprietary class, a \
+               CCID escape) waits for your answer: Send, Allow for the session (its CLA and \
+               INS, until ApduStudio closes), or Refuse. A .apdu script is asked once, before \
+               it runs."),
+            P("Without the window, apdustudio-cli serves the agent itself and sends reading \
+               commands only, unless --allow-all-commands. Test cards only: the commands, the \
+               answers and what a script prints reach the agent's model."),
+        ],
+    },
+    Topic {
         title: "Keys",
         blocks: &[
             Rows(&[
@@ -574,7 +598,7 @@ pub(super) const TOPICS: &[Topic] = &[
                 ("Up, Down", "The command line's history."),
                 ("F5", "Run the script."),
                 ("F6", "Step: send the selected command."),
-                ("Esc", "Stop the run or the console's entry, stop waiting for a card, or close this help."),
+                ("Esc", "Stop the run, the console's entry or the agent's call, stop waiting for a card, or close this help."),
                 ("Ctrl+O, Ctrl+S", "Open, save the script."),
                 ("F1", "This help."),
             ]),

@@ -15,6 +15,7 @@ pub mod icon;
 pub mod iso;
 pub mod journal;
 pub mod js;
+pub mod mcp;
 pub mod pk;
 pub mod reader;
 pub mod runner;
