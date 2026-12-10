@@ -1,6 +1,6 @@
 # JavaScript scripts: design
 
-Design of 2026-12-10, for versions 1.2.0 to 1.5.0. ApduStudio 1.2.0 implements its first part:
+Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.2.0 implements its first part:
 [js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
 [What 1.2.0 implements](#what-120-implements) says where it departs from this design. The names
 and signatures below are indicative for what is still to come.
@@ -357,6 +357,58 @@ schema in the reference.
 - `--json`, the exit codes and `--no-input` for agents running scripts; `--watch` while writing one.
 - An interactive console in the window, connected to the readers, beside the APDU command line,
   as in a browser's developer tools (1.5.0).
+- An MCP server, for agents working with a card in a session that stays open (1.6.0): see
+  below.
+
+## Agents over MCP (1.6.0)
+
+An agent (Claude Code, Claude Desktop, any MCP client) works with the card in a reader through
+ApduStudio's tools, in a session that stays open between its calls, under the person's eyes.
+
+Why: `apdustudio-cli run --json` already lets an agent with a terminal run scripts, and it suits
+test campaigns. But each call connects, runs and disconnects: the selected application and the
+card's state are lost, and each probe needs a script file. Exploring a card in a dialogue
+("which applications? why does this READ fail?") and writing a library against a real card
+need a session that stays open; an assistant without a terminal needs tools.
+
+| Tool | Does |
+|---|---|
+| `readers` | The readers, and the card in each, with its ATR |
+| `connect`, `disconnect` | A reader, with the share mode and protocol; the card left, reset or unpowered |
+| `send` | One command: the answer, its status word and its ISO/IEC 7816 decoding |
+| `describe` | A script's description and parameters |
+| `run` | A `.apdu` or `.js` script with its parameters: the summary, and the exchanges as `--json` writes them |
+| `eval` | JavaScript in the session's engine, with the libraries: the interactive console's engine (1.5.0) |
+| `exchanges` | The session's exchanges, from a given one |
+
+The tools stay generic, as the rest of ApduStudio: cards live in the libraries, which the agent
+uses through `run` and `eval`.
+
+Where it runs:
+
+- `apdustudio-cli mcp` serves MCP on its standard input and output, as MCP clients start local
+  servers.
+- When the window is open, it attaches to it through a local channel (a named pipe, a Unix
+  socket; never the network). The window holds the readers; its exchanges show the agent's
+  commands as they go; Stop (Esc) interrupts the agent's command or script; the person answers
+  its questions and approvals. Without the window, `apdustudio-cli mcp` holds the readers
+  itself, and what needs the person is refused.
+
+Safety, on the files' model:
+
+- Reading only, by default. Commands that read go: SELECT, READ BINARY, READ RECORD, GET DATA,
+  GET CHALLENGE and GET RESPONSE in the interindustry class. Any other command (one that writes,
+  verifies a PIN or authenticates, whose counters can block a card, or of a proprietary class)
+  waits for the person's approval in the window, for this command or for the session. Without
+  the window, only reading commands go, unless `--allow-all-commands` says otherwise.
+- A script the agent runs keeps its permissions: the files it reads or writes beyond the
+  defaults are asked in the window, as for the person's own runs.
+- What goes through the tools reaches the agent's model: commands, answers, and the keys a
+  script prints. The reference says so; test cards only, as everywhere in ApduStudio.
+
+In the code: MCP is JSON-RPC, one message per line. It is served over the session and the
+runner that exist, by hand (no asynchronous runtime) or with the official Rust SDK (`rmcp`) if
+its cost, with `tokio`, is acceptable: to be measured, as the engine's cost was.
 
 ## In the code
 
@@ -385,6 +437,7 @@ headless tests (the fake reader) and its part of the reference.
 | 1.3.0 | Decoded structures: the tree with its bits, `Bits` and `BitWriter`, `decode`, `show`, `form`, registered decoders, the detail's tree |
 | 1.4.0 | Several readers |
 | 1.5.0 | RSA and elliptic curves; the interactive console; `--watch` |
+| 1.6.0 | The MCP server: `apdustudio-cli mcp`, attached to the window when it is open; reading only by default, the person approving the rest |
 
 Libraries (GlobalPlatform, Calypso, DESFire, IAS-ECC, EMV...) follow in their own repositories,
 from 1.2.0 for those that need only one reader and symmetric cryptography.
@@ -429,7 +482,10 @@ The 1.2.0 row of the table above, with these differences from the design:
 
 ## Open questions
 
-None at this stage.
+- MCP: which commands read. The interindustry class alone, or also those a library declares
+  (a card's own READ RECORD class, for example)?
+- MCP: whether `eval` is served without the window, where the person sees nothing of what it
+  does.
 
 ## Later
 
@@ -445,3 +501,6 @@ None at this stage.
   no step by step, no common report, no equivalence between the window and the terminal.
 - Node or Deno embedded: tens of MB, for an ecosystem ApduStudio doesn't need.
 - Python: its interpreter would have to ship beside the program.
+- For agents, a protocol of ApduStudio's own (a daemon, an HTTP API): agents speak MCP.
+- A server in `apdustudio-cli` only, never attached to the window: the person would neither see
+  what the agent sends nor approve it.
