@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ialto
+
+//! The registered decoders in the window: every exchange of the list goes to them, in order,
+//! with the connections that start a card's context again; their trees come back to the
+//! exchange, for the detail. The Decoders window chooses them (`decoders` in the settings).
+
+use egui::{RichText, Ui};
+
+use super::transcript::{Body, Channel, Decoded, Level};
+use super::widgets::Palette;
+use super::ApduStudio;
+use crate::js::decoders::{self, Decoders, Job, Out, Status};
+use crate::scenario::Target;
+use std::path::{Path, PathBuf};
+
+/// The registered decoders of the window.
+#[derive(Default)]
+pub(super) struct DecoderState {
+    pub(super) running: Option<Decoders>,
+    /// Each one's name, and why it can't decode, once loaded.
+    pub(super) status: Vec<Status>,
+    /// The id of the first entry of the list not yet sent to them.
+    seen: u64,
+    /// The reader of the last connection sent.
+    reader: String,
+    /// Exchanges sent and not yet decoded: the window looks again soon.
+    pending: usize,
+    /// The Decoders window is open.
+    pub(super) open: bool,
+}
+
+impl ApduStudio {
+    /// Starts the decoders of the settings again (the list changed, or their files did): the
+    /// exchanges already in the list are decoded again.
+    pub(super) fn start_decoders(&mut self) {
+        let d = &mut self.decoders;
+        d.running = None;
+        d.status.clear();
+        d.seen = 0;
+        d.reader = String::new();
+        d.pending = 0;
+        self.transcript.forget_decoders();
+        if self.settings.decoders.is_empty() {
+            return;
+        }
+        d.running = Some(Decoders::start(
+            self.settings.decoders.clone(),
+            self.settings.libraries.clone(),
+        ));
+    }
+
+    /// Sends the new exchanges to the decoders, and takes their trees back.
+    pub(super) fn feed_decoders(&mut self) {
+        let Some(running) = self.decoders.running.as_ref() else {
+            return;
+        };
+        let current = self.reader_name();
+        let seen = self.decoders.seen;
+        for e in self.transcript.entries().filter(|e| e.id >= seen) {
+            match &e.body {
+                Body::Note { atrs, .. } if self.transcript.is_connection(e.id) => {
+                    let (reader, atr) = atrs
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| (current.clone(), Vec::new()));
+                    self.decoders.reader = reader.clone();
+                    running.send(Job::Connected { reader, atr });
+                }
+                Body::Exchange {
+                    channel,
+                    sent,
+                    reply: Ok(r),
+                    ..
+                } => {
+                    if self.decoders.reader.is_empty() {
+                        self.decoders.reader = current.clone();
+                    }
+                    running.send(Job::Exchange {
+                        id: e.id,
+                        reader: self.decoders.reader.clone(),
+                        target: match channel {
+                            Channel::Card => Target::Card,
+                            Channel::Escape => Target::Reader,
+                        },
+                        command: sent.clone(),
+                        reply: r.clone(),
+                    });
+                    self.decoders.pending += 1;
+                }
+                _ => {}
+            }
+        }
+        self.decoders.seen = self.transcript.next_id();
+        let mut outs = Vec::new();
+        while let Ok(o) = running.results.try_recv() {
+            outs.push(o);
+        }
+        for o in outs {
+            match o {
+                Out::Loaded(status) => {
+                    if let Some(s) = status.iter().find(|s| s.error.is_some()) {
+                        self.status = format!(
+                            "The decoder {} can't decode: {}",
+                            s.name,
+                            s.error.as_deref().unwrap_or_default()
+                        );
+                    }
+                    self.decoders.status = status;
+                }
+                Out::Decoded { id, trees } => {
+                    self.decoders.pending = self.decoders.pending.saturating_sub(1);
+                    for t in trees {
+                        self.transcript.add_decoded(
+                            id,
+                            Decoded {
+                                by: t.by,
+                                source: t.source,
+                                tree: t.tree,
+                            },
+                        );
+                    }
+                }
+                Out::Message { by, note, text } => {
+                    let level = match note {
+                        crate::js::host::Note::Warn => Level::Warning,
+                        crate::js::host::Note::Error => Level::Error,
+                        _ => Level::Info,
+                    };
+                    self.transcript.note(level, format!("{by}: {text}"));
+                }
+            }
+        }
+    }
+
+    /// The decoders are busy: the window looks again soon for their trees.
+    pub(super) fn decoders_busy(&self) -> bool {
+        let d = &self.decoders;
+        d.running.is_some() && (d.pending > 0 || d.status.is_empty())
+    }
+
+    /// Adds a decoder, chosen among the JavaScript files.
+    pub(super) fn add_decoder(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("A JavaScript module that exports decode(exchange, context)")
+            .add_filter("JavaScript", &["js", "mjs"]);
+        // Where the decoders are: the last one's folder, else the libraries', else the script's.
+        let last = self.settings.decoders.last().map(PathBuf::from);
+        let dir = last
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|d| d.is_dir())
+            .or_else(|| self.settings.libraries.first().map(Path::new))
+            .or_else(|| self.file.as_deref().and_then(Path::parent));
+        if let Some(d) = dir {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(file) = dlg.pick_file() else {
+            return;
+        };
+        let module = file.display().to_string();
+        if !self.settings.decoders.contains(&module) {
+            self.settings.decoders.push(module);
+            self.keep_settings("The decoders");
+            self.start_decoders();
+        }
+    }
+
+    pub(super) fn remove_decoder(&mut self, i: usize) {
+        if i < self.settings.decoders.len() {
+            self.settings.decoders.remove(i);
+            self.keep_settings("The decoders");
+            self.start_decoders();
+        }
+    }
+
+    /// The Decoders button of the exchanges: says how many there are, and whether one fails.
+    pub(super) fn decoders_button(&mut self, ui: &mut Ui, p: &Palette) {
+        let n = self.settings.decoders.len();
+        let failing = self.decoders.status.iter().any(|s| s.error.is_some());
+        let label = if n == 0 {
+            RichText::new("Decoders")
+        } else if failing {
+            RichText::new(format!("Decoders ({n})")).color(p.err)
+        } else {
+            RichText::new(format!("Decoders ({n})"))
+        };
+        if ui
+            .button(label)
+            .on_hover_text(
+                "JavaScript modules that decode every exchange, also those typed by hand: \
+                 their trees show in the detail",
+            )
+            .clicked()
+        {
+            self.decoders.open = !self.decoders.open;
+        }
+    }
+
+    /// The Decoders window: the registered decoders, whether each loaded, Add, Remove and
+    /// Reload.
+    pub(super) fn decoders_window(&mut self, ctx: &egui::Context) {
+        if !self.decoders.open {
+            return;
+        }
+        let p = &Palette::of(ctx);
+        let mut open = true;
+        let mut add = false;
+        let mut reload = false;
+        let mut remove = None;
+        let modules = self.settings.decoders.clone();
+        let status = self.decoders.status.clone();
+        egui::Window::new("Decoders")
+            .open(&mut open)
+            .resizable(true)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Each one reads every exchange, also those typed by hand or sent by a script, \
+                     and its tree shows in the detail. A decoder is a JavaScript module that \
+                     exports decode(exchange, context).",
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    add = ui.button("Add...").clicked();
+                    reload = ui
+                        .add_enabled(!modules.is_empty(), egui::Button::new("Reload"))
+                        .on_hover_text("Reads the decoders again, after they were edited, and decodes the exchanges again")
+                        .clicked();
+                });
+                ui.add_space(6.0);
+                if modules.is_empty() {
+                    ui.label(RichText::new("None").color(p.weak));
+                }
+                egui::Grid::new("decoders")
+                    .num_columns(3)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        for (i, m) in modules.iter().enumerate() {
+                            ui.label(RichText::new(decoders::name_of(m)).strong())
+                                .on_hover_text(m);
+                            match status.get(i) {
+                                None => ui.label(RichText::new("Loading...").color(p.weak)),
+                                Some(Status { error: None, .. }) => {
+                                    ui.label(RichText::new("Ready").color(p.ok))
+                                }
+                                Some(Status { error: Some(e), .. }) => ui.add(
+                                    egui::Label::new(RichText::new(e).color(p.err)).wrap(),
+                                ),
+                            };
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.decoders.open = open;
+        if add {
+            self.add_decoder();
+        }
+        if reload {
+            self.start_decoders();
+        }
+        if let Some(i) = remove {
+            self.remove_decoder(i);
+        }
+    }
+}

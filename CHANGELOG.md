@@ -7,6 +7,42 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [1.3.0] - 2026-12-10
+
+### Added
+
+- Decoded structures, down to the bit, for JavaScript scripts and libraries (see
+  `docs/js-api.md`):
+  - `Bits` reads a bit string field by field and `BitWriter` writes one.
+  - `send(command, { decode })` attaches the tree a function decodes from the answer's data to
+    the exchange: the detail shows it, **Copy detail**, the report, the log and `--json` write
+    it, and `r.decoded` and `r.values` give it back.
+  - `send(command, { plain })` names the clear command that secure messaging wraps: the detail
+    decodes it beside the command sent.
+  - `apdustudio/decode` gives ApduStudio's own decoders (`atr`, `command`, `response`, `tlv`)
+    as the same trees. `tlv(bytes, { tags })` takes a library's own tag dictionary: names by
+    tag or by template and tag, meanings and fields of the values, a reference.
+- Registered decoders: JavaScript modules that decode every exchange, also those typed by hand
+  or sent by a `.apdu` script. `decode(exchange, context)` gets the application and the file
+  last selected, the SFI, record or offset a command reads, and a state of its own. They run on
+  a thread of their own, 100 ms per exchange at most. **Decoders**, above the exchanges, adds,
+  removes and reloads them; they are kept in `ApduStudio.toml` (`decoders = [...]`).
+  `apdustudio-cli run` takes `--decoder MODULE` and `--no-decoders`.
+- The detail: a decoded field's bit fields say where they lie ("bits 12 to 25"); hovering a
+  field's row lights its bytes up in the dump.
+- `apdustudio/ui`: `show()` shows bytes, a tree or a table in the detail (text in a terminal, a
+  `show` JSON line); `form()` asks several values in one dialog.
+- `expect(fn).toThrow()`.
+- `fromText()` and `toText()`: a text's bytes in UTF-8, and back (`fromText("1PAY.SYS.DDF01")`).
+- The detail reads the answer to GET DATA as BER-TLV when it is the object P1-P2 asked for,
+  even when ISO/IEC 7816-4 doesn't name its tag.
+- `--json`: `decoded` and `show` lines; an exchange's `plain`.
+- `--lib` applies to `.apdu` scripts too, whose decoders import libraries.
+
+### Fixed
+
+- The detail says "1 byte", not "1 bytes".
+
 ## [1.2.0] - 2026-12-10
 
 ### Added
@@ -68,6 +104,7 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[1.3.0]: https://github.com/ialto/apdustudio/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/ialto/apdustudio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ialto/apdustudio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ialto/apdustudio/releases/tag/v1.0.0

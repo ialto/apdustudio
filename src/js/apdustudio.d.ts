@@ -1,10 +1,37 @@
-// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.2.0).
+// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.3.0).
 // `apdustudio-cli init` writes this file with a jsconfig.json, so an editor such as VS Code
 // completes and checks scripts (add `// @ts-check` at the top of a script).
 // Reference: https://github.com/ialto/apdustudio/blob/main/docs/js-api.md
 
 /** Bytes are Uint8Arrays. Wherever bytes are taken, hex text ("00 A4"), numbers and arrays are taken too. */
 type BytesLike = Uint8Array | string | number | ArrayLike<number> | ArrayBuffer | BytesLike[];
+
+/**
+ * A decoded field: the tree the detail shows, the same for ApduStudio's decoders and the
+ * libraries'. Positions count in the bytes decoded (the answer's data for `send`'s decode).
+ */
+interface Field {
+  name: string;
+  /** The raw value. */
+  value?: number | bigint | string | boolean | Uint8Array;
+  /** What it means, as shown; without one, the detail shows the value. */
+  meaning?: string;
+  /** Where it lies: first byte and length. */
+  bytes?: [number, number];
+  /** Or, for a bit field, first bit (from the first byte's most significant bit) and length. */
+  bits?: [number, number];
+  /** The clause of the standard that defines it. */
+  reference?: string;
+  /** Why the bytes break the standard: shown in red. */
+  problem?: string;
+  children?: Field[];
+}
+
+/** A field's meaning: text, a function of the value, or the texts of the known values. */
+type Meaning =
+  | string
+  | ((value: any) => string | { meaning?: string; problem?: string } | undefined)
+  | Record<number | string, string>;
 
 /** A script's own description: `export const meta = { description, api }`. */
 interface ScriptMeta {
@@ -36,7 +63,7 @@ interface FieldSpec {
 }
 
 declare module "apdustudio" {
-  /** ApduStudio's version, such as "1.2.0". */
+  /** ApduStudio's version, such as "1.3.0". */
   export const version: string;
   /** The API version: 1. */
   export const api: number;
@@ -65,6 +92,10 @@ declare module "apdustudio" {
   export function toBase64(b: BytesLike): string;
   /** Bytes from base64 (spaces and line breaks ignored, as in PEM). */
   export function fromBase64(s: string): Uint8Array;
+  /** A text's bytes, in UTF-8: fromText("1PAY.SYS.DDF01"). */
+  export function fromText(s: string): Uint8Array;
+  /** Bytes read as UTF-8 text; a byte that isn't UTF-8 reads as U+FFFD. */
+  export function toText(b: BytesLike): string;
   /** A value as messages show it: bytes in hex, objects in JSON-like text. */
   export function format(v: unknown): string;
 
@@ -89,6 +120,54 @@ declare module "apdustudio" {
     build(tag: number | BytesLike, ...value: BytesLike[]): Uint8Array;
   };
 
+  // ---------------------------------------------------------------- bits
+
+  /** Reads a bit string field by field, from the first byte's most significant bit. */
+  export class Bits {
+    constructor(data: BytesLike, position?: number);
+    /** The next bit. */
+    position: number;
+    /** How many bits there are. */
+    readonly length: number;
+    /** How many bits are left. */
+    readonly remaining: number;
+    /** Moves to bit `position`. */
+    seek(position: number): this;
+    /** Skips `n` bits. */
+    skip(n: number): this;
+    /** The next `n` bits as a number (53 at most), without moving. */
+    peek(n: number): number;
+    /** The next `n` bits as a number (53 at most: readBigInt for more). */
+    read(n: number): number;
+    /** The next `n` bits as a BigInt. */
+    readBigInt(n: number): bigint;
+    /** The next `n` bytes, aligned on a byte or not. */
+    readBytes(n: number): Uint8Array;
+    /** The next `n` bits as a field; whole bytes are placed in `bytes`, others in `bits`. */
+    field(name: string, n: number, meaning?: Meaning): Field;
+    /** The next `n` bytes as a field, its value the bytes. */
+    bytesField(name: string, n: number, meaning?: Meaning): Field;
+    /** A field that groups the fields `read` reads and returns; it covers the bits they took. */
+    group(name: string, read: (bits: Bits) => Field[], meaning?: Meaning): Field;
+  }
+
+  /** Writes a bit string field by field: new BitWriter().write(1, 6).bytes(). */
+  export class BitWriter {
+    /** How many bits are written. */
+    readonly length: number;
+    /** Writes `value` on `n` bits, most significant first; a value that doesn't fit is an error. */
+    write(value: number | bigint, n: number): this;
+    /** Writes bytes, aligned on a byte or not. */
+    writeBytes(b: BytesLike): this;
+    /** The bits written, the last byte filled with zeros. */
+    bytes(): Uint8Array;
+  }
+
+  /** A tree checked against the bytes it was decoded from, as ApduStudio keeps it; throws what is wrong. */
+  export function checkTree(tree: Field, bytes: BytesLike): Field;
+  /** A tree's values by name: a field with children gives an object of theirs; a name met twice, a list. */
+  export function values(tree: Field): Record<string, any>;
+
   // ---------------------------------------------------------------- the card
 
   /** A command: CLA, INS, P1, P2, then data (or null) and Le; short or extended as the lengths need. */
@@ -101,6 +180,10 @@ declare module "apdustudio" {
     expect?: string;
     /** Send GET RESPONSE after 61xx and the command again after 6Cxx; by default, the window's box (--follow-up in a terminal). */
     followUp?: boolean;
+    /** Decodes the answer's data: the tree is attached to the exchange, and given back as `decoded` and `values`. */
+    decode?: (data: Uint8Array, response: Response) => Field;
+    /** The clear command the command sent wraps (secure messaging), shown and decoded beside it. */
+    plain?: BytesLike;
   }
 
   /** An answer. */
@@ -120,6 +203,10 @@ declare module "apdustudio" {
     readonly sw2: number | undefined;
     /** The status word is in ISO/IEC 7816-4's normal processing category (9000, 61xx). */
     readonly ok: boolean;
+    /** The tree `send`'s decode returned (undefined without one, or an answer without data). */
+    readonly decoded: Field | undefined;
+    /** The decoded tree's values by name: r.values.EnvVersionNumber. */
+    readonly values: Record<string, any> | undefined;
     /**
      * Its expected answer: a mismatch fails the command and stops the run (ExpectationError).
      * 2 bytes ("90 00", "63 C?") are the status word; longer patterns the whole answer, as in
@@ -177,6 +264,8 @@ declare module "apdustudio" {
     /** An item of an array, a part of a text, or bytes within bytes. */
     toContain(item: unknown): void;
     toHaveLength(n: number): void;
+    /** The value, a function, throws; with a message that holds `text` or matches it. */
+    toThrow(text?: string | RegExp): void;
     /** The opposite check. */
     readonly not: Matchers;
   }
@@ -248,6 +337,80 @@ declare module "apdustudio/crypto" {
   export function hmac(hash: "sha1" | "sha224" | "sha256" | "sha384" | "sha512", key: BytesLike, data: BytesLike): Uint8Array;
 }
 
+declare module "apdustudio/decode" {
+  export { Bits, BitWriter, checkTree, values } from "apdustudio";
+  /** An ATR as the detail decodes it (ISO/IEC 7816-3, PC/SC part 3). */
+  export function atr(b: BytesLike): Field;
+  /** A command APDU as the detail decodes it (ISO/IEC 7816-4). */
+  export function command(b: BytesLike): Field;
+  /**
+   * An answer, status word included, as the detail decodes it. `command`, the command it answers,
+   * tells what its data is when the data alone doesn't (the object GET DATA asked for).
+   */
+  export function response(b: BytesLike, command?: BytesLike): Field;
+  /**
+   * BER-TLV objects as a tree; throws if the bytes aren't BER-TLV. Each primitive object has its
+   * value bytes as `value`; `options.tags` names the tags ISO/IEC 7816-4 doesn't.
+   */
+  export function tlv(b: BytesLike, options?: TlvOptions): Field;
+
+  /** How `tlv` names and reads tags of its own. */
+  export interface TlvOptions {
+    /**
+     * By tag ("9F36") or by template and tag ("A5/88", the tag inside that template): a name, or
+     * an entry.
+     */
+    tags?: Record<string, string | TagEntry>;
+    /** The reference of the fields the tags name, such as "EMV Book 3, annex A". */
+    reference?: string;
+  }
+
+  /** What a tag is. Functions get a copy of the object's value. */
+  export interface TagEntry {
+    name?: string;
+    /** The value's meaning: a function, or the texts of known values in hex ({ "01": "Yes" }). */
+    meaning?: ((value: Uint8Array) => string | { meaning?: string; problem?: string } | undefined) | Record<string, string>;
+    /** The value's fields, positions counted from the value's first byte (a primitive object). */
+    fields?: (value: Uint8Array) => Field | Field[] | null;
+    /** Its reference, in place of `TlvOptions.reference`. */
+    reference?: string;
+  }
+
+  /** What a registered decoder's `decode(exchange, context)` gets: the exchange. */
+  export interface Exchange {
+    /** "card", or "reader" for a CCID escape command. */
+    target: "card" | "reader";
+    command: Uint8Array;
+    /** The whole answer. */
+    answer: Uint8Array;
+    /** The answer without its status word (a reader's whole answer). */
+    data: Uint8Array;
+    /** The status word (undefined for a reader). */
+    sw: number | undefined;
+  }
+
+  /** What ISO/IEC 7816-4 tells of the card before the exchange. */
+  export interface Context {
+    reader: string;
+    atr: Uint8Array;
+    /** The application last selected by its name (SELECT, P1 04). */
+    application?: Uint8Array;
+    /** The file last selected by its identifier or path (SELECT, P1 00 to 09). */
+    file?: Uint8Array;
+    /** READ RECORD, UPDATE RECORD, APPEND RECORD, READ BINARY, UPDATE BINARY, WRITE BINARY: the short EF identifier. */
+    sfi?: number;
+    /** The record a record command reads or writes (P1). */
+    record?: number;
+    /** The offset a binary command reads or writes. */
+    offset?: number;
+    /** The decoder's own state for this reader, kept from one exchange to the next; a new connection empties it. */
+    state: Record<string, any>;
+  }
+
+  /** A registered decoder's result: null, the answer's tree, or the command's and the answer's. */
+  export type Decoded = Field | { command?: Field | null; answer?: Field | null } | null;
+}
+
 declare module "apdustudio/ui" {
   /** Options of a question: `name` is what --param NAME=VALUE answers (by default, the label). */
   interface QuestionOptions extends FieldSpec {
@@ -261,6 +424,13 @@ declare module "apdustudio/ui" {
   export function choose(label: string, choices: string[], options?: QuestionOptions): string;
   /** Says how far the script is. */
   export function progress(done: number, total: number, text?: string): void;
+  /** Asks several values at once, in one dialog; they come back by name. */
+  export function form(title: string, fields: Record<string, QuestionOptions>): Record<string, any>;
+  /**
+   * Shows a value: bytes as a hex dump, a field as its tree (with `bytes`, those its positions
+   * count in), a list of objects as a table, another object as its names and values, the rest as text.
+   */
+  export function show(value: unknown, options?: string | { title?: string; bytes?: BytesLike }): void;
 }
 
 declare module "apdustudio/fs" {

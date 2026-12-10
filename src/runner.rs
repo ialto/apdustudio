@@ -166,6 +166,8 @@ pub struct Run {
     checks_failed: u32,
     /// The reader's CCID escape code, looked up at the first reader command.
     escape: Option<card::EscapeCode>,
+    /// The clear command the next one wraps, as a script gave it: reported under it.
+    plain: Option<String>,
     iter_start: Instant,
     all_start: Instant,
     report: String,
@@ -208,11 +210,18 @@ impl Run {
             checks_passed: 0,
             checks_failed: 0,
             escape: None,
+            plain: None,
             iter_start: now,
             all_start: now,
             report: head.clone(),
         };
         (run, head)
+    }
+
+    /// The clear command that the next command wraps (secure messaging), in hex: the report
+    /// shows it under the command.
+    pub fn set_plain(&mut self, hex: String) {
+        self.plain = Some(hex);
     }
 
     /// The report so far.
@@ -283,6 +292,9 @@ impl Run {
             d => format!("[{}] {d}\n", idx + 1),
         };
         block.push_str(&row(cmd.target.keyword(), cmd.text.trim()));
+        if let Some(p) = self.plain.take() {
+            block.push_str(&row("plain", &p));
+        }
         let timed = |d: Duration| {
             if settings.no_time {
                 String::new()

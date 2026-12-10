@@ -13,12 +13,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::card;
+use crate::decode;
 use crate::journal::Journal;
+use crate::js::decoders::{Decoders, Job, Out, Tree};
 use crate::js::engine::{self, Options};
 use crate::js::host::{
-    self, End, Exchange, Failure, Field, Host, Kind, Meta, Note, ReaderInfo, Value,
+    self, End, Exchange, Failure, Field, Host, Kind, Meta, Note, ReaderInfo, Value, View,
 };
-use crate::js::session::Session;
+use crate::js::session::{tree_text, Session};
 use crate::reader::{CardLink, Disp, Proto, Share, State, SystemOpener};
 use crate::runner::{self, AtrCheck, Done, Mark, Outcome, Run, Step, Summary};
 use crate::scenario::{self, Target};
@@ -64,11 +66,14 @@ Options of run:
   --json               Write the run as JSON lines (exchanges, messages, checks,
                        files, summary) instead of the report
   --timeout SECONDS    Stop the run after that time (exit code 3)
+  --decoder MODULE     A JavaScript module that decodes every exchange (a file, or a
+                       path in the library folders); those set in the window follow
+  --no-decoders        Not the decoders set in the window
+  --lib DIR            A library folder, for imports such as \"calypso/intercode.js\";
+                       those set in the window follow
 
 Options of run for JavaScript scripts (.js):
   --param NAME=VALUE   A parameter's value, or a question's answer
-  --lib DIR            A library folder, for imports such as \"calypso/intercode.js\";
-                       those set in the window follow
   --out DIR            The output folder (default: out/ beside the script)
   --allow-read PATH    Let the script read PATH (a file, or a folder and its files)
   --allow-write PATH   Let the script write PATH
@@ -102,6 +107,10 @@ struct RunArgs {
     allow_read: Vec<PathBuf>,
     allow_write: Vec<PathBuf>,
     no_input: bool,
+    /// `--decoder`: registered decoders, before those of the settings.
+    decoders: Vec<String>,
+    /// `--no-decoders`: not those of the settings.
+    no_decoders: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +172,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
         allow_read: Vec::new(),
         allow_write: Vec::new(),
         no_input: false,
+        decoders: Vec::new(),
+        no_decoders: false,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
@@ -225,6 +236,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 a.params.push((name.trim().to_string(), val.to_string()));
             }
             "--lib" => a.libs.push(PathBuf::from(value("--lib")?)),
+            "--decoder" => a.decoders.push(value("--decoder")?.to_string()),
+            "--no-decoders" => a.no_decoders = true,
             "--out" => a.out = Some(PathBuf::from(value("--out")?)),
             "--allow-read" => a.allow_read.push(PathBuf::from(value("--allow-read")?)),
             "--allow-write" => a.allow_write.push(PathBuf::from(value("--allow-write")?)),
@@ -235,14 +248,13 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
     a.file = file.ok_or("run needs a script (.apdu or .js file)")?;
     let js_only = !a.params.is_empty()
-        || !a.libs.is_empty()
         || a.out.is_some()
         || !a.allow_read.is_empty()
         || !a.allow_write.is_empty()
         || a.no_input;
     if js_only && !is_js(&a.file) {
         return Err(
-            "--param, --lib, --out, --allow-read, --allow-write and --no-input are for JavaScript scripts (.js)"
+            "--param, --out, --allow-read, --allow-write and --no-input are for JavaScript scripts (.js)"
                 .into(),
         );
     }
@@ -426,6 +438,8 @@ enum J {
     F(f64),
     B(bool),
     Null,
+    /// JSON already written: an object or an array.
+    Raw(String),
 }
 
 impl J {
@@ -467,11 +481,46 @@ fn json(fields: &[(&str, J)]) -> String {
                 J::F(x) if x.is_finite() => format!("{}", (x * 1000.0).round() / 1000.0),
                 J::F(_) | J::Null => "null".into(),
                 J::B(b) => b.to_string(),
+                J::Raw(r) => r.clone(),
             };
             format!("{}:{v}", json_text(k))
         })
         .collect();
     format!("{{{}}}", parts.join(","))
+}
+
+/// A decoded tree as JSON, in the form scripts see it (`Field` in `apdustudio.d.ts`): name,
+/// value, meaning, bytes or bits (`[first, length]`), reference, problem, children.
+fn tree_json(f: &decode::Field) -> String {
+    let mut o: Vec<(&str, J)> = vec![("name", J::s(&f.name))];
+    match &f.value {
+        None => {}
+        Some(decode::Value::Number(n)) => o.push(("value", J::F(*n))),
+        // A BigInt, whole: JSON numbers lose digits past 2^53.
+        Some(decode::Value::Integer(i)) => o.push(("value", J::s(i))),
+        Some(decode::Value::Text(t)) => o.push(("value", J::s(t))),
+        Some(decode::Value::Bool(b)) => o.push(("value", J::B(*b))),
+        Some(decode::Value::Bytes(b)) => o.push(("value", J::S(hex(b)))),
+    }
+    if !f.meaning.is_empty() {
+        o.push(("meaning", J::s(&f.meaning)));
+    }
+    match f.at {
+        decode::Span::None => {}
+        decode::Span::Bytes { first, len } => o.push(("bytes", J::Raw(format!("[{first},{len}]")))),
+        decode::Span::Bits { first, len } => o.push(("bits", J::Raw(format!("[{first},{len}]")))),
+    }
+    if !f.reference.is_empty() {
+        o.push(("reference", J::s(&f.reference)));
+    }
+    if let Some(p) = &f.problem {
+        o.push(("problem", J::s(p)));
+    }
+    if !f.children.is_empty() {
+        let kids: Vec<String> = f.children.iter().map(tree_json).collect();
+        o.push(("children", J::Raw(format!("[{}]", kids.join(",")))));
+    }
+    json(&o)
 }
 
 fn verdict(m: Mark) -> &'static str {
@@ -482,8 +531,14 @@ fn verdict(m: Mark) -> &'static str {
     }
 }
 
-/// An exchange's JSON line.
-fn exchange_json(iteration: u32, done: &Done, step: &str, expected: Option<&str>) -> String {
+/// An exchange's JSON line; `plain` is the clear command it wraps, if a script gave it.
+fn exchange_json(
+    iteration: u32,
+    done: &Done,
+    step: &str,
+    expected: Option<&str>,
+    plain: Option<&[u8]>,
+) -> String {
     let mut f = vec![
         ("type", J::s("exchange")),
         ("iteration", J::I(iteration as i64)),
@@ -504,6 +559,9 @@ fn exchange_json(iteration: u32, done: &Done, step: &str, expected: Option<&str>
         } => {
             f.push(("target", J::s(target.keyword())));
             f.push(("command", J::S(hex(apdu))));
+            if let Some(p) = plain {
+                f.push(("plain", J::S(hex(p))));
+            }
             match reply {
                 Ok((r, took)) => {
                     f.push(("response", J::S(hex(r))));
@@ -564,6 +622,108 @@ fn saved_libraries() -> Vec<PathBuf> {
     crate::settings::default_path()
         .map(|p| crate::settings::load(&p).0.libraries)
         .unwrap_or_default()
+}
+
+/// The decoders set in the window.
+fn saved_decoders() -> Vec<String> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    crate::settings::default_path()
+        .map(|p| crate::settings::load(&p).0.decoders)
+        .unwrap_or_default()
+}
+
+/// Who decoded a tree that `send`'s `decode` gave.
+const SCRIPT: &str = "the script";
+
+/// The registered decoders of a run: `--decoder`, then those of the settings.
+struct Decoding {
+    decoders: Decoders,
+    reader: String,
+    /// Exchanges sent to them.
+    count: u64,
+}
+
+impl Decoding {
+    fn start(a: &RunArgs, reader: &str, atr: Option<&[u8]>) -> Option<Decoding> {
+        let mut modules = a.decoders.clone();
+        if !a.no_decoders {
+            modules.extend(saved_decoders());
+        }
+        if modules.is_empty() {
+            return None;
+        }
+        let libs = a.libs.iter().cloned().chain(saved_libraries()).collect();
+        let decoders = Decoders::start(modules, libs);
+        decoders.send(Job::Connected {
+            reader: reader.to_string(),
+            atr: atr.unwrap_or_default().to_vec(),
+        });
+        Some(Decoding {
+            decoders,
+            reader: reader.to_string(),
+            count: 0,
+        })
+    }
+
+    /// Exchange `done`'s trees; the decoders' console lines and why one can't decode go to
+    /// `note(label, text)`.
+    fn trees(&mut self, done: &Done, note: &mut dyn FnMut(&str, &str)) -> Vec<Tree> {
+        let Outcome::Sent {
+            target,
+            apdu,
+            reply: Ok((r, _)),
+            ..
+        } = &done.outcome
+        else {
+            return Vec::new();
+        };
+        self.count += 1;
+        let job = Job::Exchange {
+            id: self.count,
+            reader: self.reader.clone(),
+            target: *target,
+            command: apdu.clone(),
+            reply: r.clone(),
+        };
+        let mut others = Vec::new();
+        let trees = self.decoders.decode_now(job, &mut others);
+        for o in others {
+            match o {
+                Out::Loaded(status) => {
+                    for s in status {
+                        if let Some(e) = s.error {
+                            note("warn", &format!("the decoder {} can't decode: {e}", s.name));
+                        }
+                    }
+                }
+                Out::Message { by, note: n, text } => note(n.label(), &format!("{by}: {text}")),
+                Out::Decoded { .. } => {}
+            }
+        }
+        trees
+    }
+}
+
+/// A registered decoder's tree as a JSON line.
+fn decoded_json(iteration: u32, number: u32, by: &str, of: &str, tree: &decode::Field) -> String {
+    json(&[
+        ("type", J::s("decoded")),
+        ("iteration", J::I(iteration as i64)),
+        ("number", J::I(number as i64)),
+        ("by", J::s(by)),
+        ("of", J::s(of)),
+        ("tree", J::Raw(tree_json(tree))),
+    ])
+}
+
+/// What a tree's positions count in: the command, or the answer's data.
+fn of_what(t: &Tree, done: &Done) -> &'static str {
+    match &done.outcome {
+        Outcome::Sent { apdu, .. } if *apdu == t.source => "command",
+        _ => "answer",
+    }
 }
 
 /// Says which card the run uses: the report's first lines, or a JSON line.
@@ -627,7 +787,7 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
     } = c;
     if a.check_atr {
         if let Some(exp) = &sc.atr_expected {
-            match runner::check_atr(exp, atr) {
+            match runner::check_atr(exp, atr.clone()) {
                 AtrCheck::Matches => {}
                 AtrCheck::Unreadable => {
                     finish(link, a.disconnect, out);
@@ -643,6 +803,7 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
         }
     }
     let settings = settings(a);
+    let mut decoding = Decoding::start(a, &name, atr.as_deref());
     let file = a.file.display().to_string();
     let (mut run, first) = Run::start(&file, a.iterations);
     let mut log = |text: &str| {
@@ -663,6 +824,7 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
             done,
             cmd.map(|c| c.description.trim()).unwrap_or_default(),
             cmd.and_then(|c| c.expected.as_deref()),
+            None,
         )
     };
     let summary = loop {
@@ -671,15 +833,50 @@ fn run(a: &RunArgs, open: SystemOpener, out: &mut dyn Write) -> Result<u8, Strin
             break run.stop(TIMED_OUT, settings, &mut log);
         }
         let step = run.step(&sc.commands, Some(link.as_mut()), settings, &mut log);
-        if a.json {
-            match &step {
-                Step::Command { done, .. } => {
-                    let _ = writeln!(out, "{}", exchange(iteration, done));
+        // The registered decoders' trees: in the report under the exchange (the run's last
+        // command, after a failed VERIFY, has its summary already: JSON only).
+        let decoded = match (&step, decoding.as_mut()) {
+            (
+                Step::Command { done, .. }
+                | Step::Finished {
+                    last: Some(done), ..
+                },
+                Some(d),
+            ) => {
+                let in_report = matches!(step, Step::Command { .. });
+                let trees = d.trees(done, &mut |label, text| {
+                    if in_report {
+                        run.note(label, text, &mut log);
+                    }
+                });
+                if in_report {
+                    for t in &trees {
+                        run.note(
+                            "decoded",
+                            &tree_text(Some(&t.by), &t.source, &t.tree),
+                            &mut log,
+                        );
+                    }
                 }
+                trees
+            }
+            _ => Vec::new(),
+        };
+        if a.json {
+            let lines = |done: &Done, iteration: u32, out: &mut dyn Write| {
+                let _ = writeln!(out, "{}", exchange(iteration, done));
+                for t in &decoded {
+                    let number = done.index as u32 + 1;
+                    let line = decoded_json(iteration, number, &t.by, of_what(t, done), &t.tree);
+                    let _ = writeln!(out, "{line}");
+                }
+            };
+            match &step {
+                Step::Command { done, .. } => lines(done, iteration, out),
                 Step::Iteration { .. } => iteration += 1,
                 Step::Finished { last, .. } => {
                     if let Some(done) = last {
-                        let _ = writeln!(out, "{}", exchange(iteration, done));
+                        lines(done, iteration, out);
                     }
                 }
             }
@@ -728,6 +925,7 @@ struct Terminal<'a, 'i> {
     iteration: u32,
     /// The current step, for the JSON lines.
     step: String,
+    decoding: Option<Decoding>,
 }
 
 /// Writes to the log, if there is one.
@@ -840,22 +1038,54 @@ impl Host for Terminal<'_, '_> {
         apdu: &[u8],
         expected: Option<&str>,
         follow_up: Option<bool>,
+        plain: Option<&[u8]>,
     ) -> Result<Exchange, String> {
         let (ex, done) = self.session.send(
             target,
             apdu,
             expected,
             follow_up,
+            plain,
             Some(self.link.as_mut()),
             &mut logger(&mut self.journal),
         );
         if self.args.json {
             let step = std::mem::take(&mut self.step);
-            let line = exchange_json(self.iteration, &done, &step, expected);
+            let line = exchange_json(self.iteration, &done, &step, expected, plain);
             let _ = writeln!(self.out, "{line}");
+        }
+        if let Some(d) = self.decoding.as_mut() {
+            let session = &mut self.session;
+            let journal = &mut self.journal;
+            let trees = d.trees(&done, &mut |label, text| {
+                session.report_note(label, text, &mut logger(journal))
+            });
+            for t in trees {
+                self.session.decoded(
+                    Some(&t.by),
+                    &t.source,
+                    &t.tree,
+                    &mut logger(&mut self.journal),
+                );
+                if self.args.json {
+                    let of = of_what(&t, &done);
+                    let line = decoded_json(self.iteration, ex.number, &t.by, of, &t.tree);
+                    let _ = writeln!(self.out, "{line}");
+                }
+            }
         }
         self.flush();
         Ok(ex)
+    }
+
+    fn decoded(&mut self, number: u32, source: &[u8], tree: &decode::Field) {
+        self.session
+            .decoded(None, source, tree, &mut logger(&mut self.journal));
+        if self.args.json {
+            let line = decoded_json(self.iteration, number, SCRIPT, "answer", tree);
+            let _ = writeln!(self.out, "{line}");
+        }
+        self.flush();
     }
 
     fn amend(&mut self, number: u32, expected: &str) -> Result<Option<String>, String> {
@@ -918,6 +1148,56 @@ impl Host for Terminal<'_, '_> {
         self.value(field, "the question")
     }
 
+    fn form(&mut self, title: &str, fields: &[Field]) -> Result<Vec<Value>, String> {
+        if self.input.is_some() && !self.args.no_input && !title.is_empty() {
+            let _ = writeln!(self.err, "{title}");
+        }
+        fields
+            .iter()
+            .map(|f| self.value(f, "the question"))
+            .collect()
+    }
+
+    fn show(&mut self, title: &str, view: &View) {
+        self.session
+            .show(title, view, &mut logger(&mut self.journal));
+        let (kind, value) = match view {
+            View::Bytes(b) => ("bytes", J::S(hex(b))),
+            View::Tree { source, tree } => {
+                self.line(&[
+                    ("type", J::s("show")),
+                    ("title", J::s(title)),
+                    ("kind", J::s("tree")),
+                    ("bytes", J::S(hex(source))),
+                    ("value", J::Raw(tree_json(tree))),
+                ]);
+                self.flush();
+                return;
+            }
+            View::Table { columns, rows } => {
+                let list = |cells: &[String]| {
+                    let parts: Vec<String> = cells.iter().map(|c| json_text(c)).collect();
+                    format!("[{}]", parts.join(","))
+                };
+                let rows: Vec<String> = rows.iter().map(|r| list(r)).collect();
+                let v = format!(
+                    "{{\"columns\":{},\"rows\":[{}]}}",
+                    list(columns),
+                    rows.join(",")
+                );
+                ("table", J::Raw(v))
+            }
+            View::Text(t) => ("text", J::s(t)),
+        };
+        self.line(&[
+            ("type", J::s("show")),
+            ("title", J::s(title)),
+            ("kind", J::s(kind)),
+            ("value", value),
+        ]);
+        self.flush();
+    }
+
     fn allow(&mut self, _: bool, _: &Path) -> bool {
         // In a terminal, --allow-read and --allow-write allow; nothing is asked.
         false
@@ -965,6 +1245,7 @@ fn run_js<'a, 'i>(
     let c = connect(a, open)?;
     announce(a, &c, out);
     let file = a.file.display().to_string();
+    let decoding = Decoding::start(a, &c.name, c.atr.as_deref());
     let (session, first) = Session::start(&file, a.iterations, settings(a));
     {
         let mut log = logger(&mut journal);
@@ -984,6 +1265,7 @@ fn run_js<'a, 'i>(
         printed: 0,
         iteration: 1,
         step: String::new(),
+        decoding,
     };
     t.flush();
     let opts = Options {
@@ -1441,6 +1723,95 @@ export default function ({ length }) {
         assert_eq!(code, USAGE_ERROR);
         assert!(err.contains("are for JavaScript scripts"), "{err}");
         for s in [p, apdu] {
+            if let Some(d) = s.parent() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    #[test]
+    fn json_lines_carry_the_plain_command_and_the_decoded_tree() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&[0x00, 0xB2, 0x01, 0x3C, 0x01], &[0x2A, 0x90, 0x00]);
+        let p = js_file(
+            "decoded",
+            r#"
+import { reader, Bits } from "apdustudio";
+import { show } from "apdustudio/ui";
+export default function () {
+  const r = reader().send("00 B2 01 3C 01", {
+    plain: "00B2013C00",
+    decode: (d) => ({ name: "Record", children: [new Bits(d).field("Count", 8, "forty-two")] }),
+  });
+  show(r.data, "Data");
+  show([{ n: 1 }], "Rows");
+}
+"#,
+        );
+        let (code, out, err) = run_line(&f, &p, "--json");
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(
+            out.contains(r#""command":"00 B2 01 3C 01","plain":"00 B2 01 3C 00","response""#),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                r#"{"type":"decoded","iteration":1,"number":1,"by":"the script","of":"answer","tree":{"name":"Record","children":[{"name":"Count","value":42,"meaning":"forty-two","bytes":[0,1]}]}}"#
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"{"type":"show","title":"Data","kind":"bytes","value":"2A"}"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"{"type":"show","title":"Rows","kind":"table","value":{"columns":["n"],"rows":[["1"]]}}"#),
+            "{out}"
+        );
+        if let Some(d) = p.parent() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn registered_decoders_decode_the_exchanges_of_a_run() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&[0x00, 0xB2, 0x01, 0x3C, 0x01], &[0x2A, 0x90, 0x00]);
+        let decoder = js_file(
+            "decoder",
+            r#"
+export function decode(exchange, context) {
+  if (exchange.command[1] !== 0xB2) return null;
+  console.log("SFI", context.sfi);
+  return { name: "Record", children: [{ name: "Count", value: exchange.data[0], bytes: [0, 1] }] };
+}
+"#,
+        );
+        let apdu = scenario_file("decoded", "card: 00B2013C01\n");
+        let arg = format!("--decoder {}", decoder.display());
+        let (code, out, err) = run_line(&f, &apdu, &arg);
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(
+            out.contains("    log     t.js: SFI 7\n    decoded t.js\n"),
+            "{out}"
+        );
+        assert!(out.contains("Count  42"), "{out}");
+        let (code, out, err) = run_line(&f, &apdu, &format!("{arg} --json"));
+        assert_eq!(code, PASSED, "{out}{err}");
+        assert!(
+            out.contains(
+                r#"{"type":"decoded","iteration":1,"number":1,"by":"t.js","of":"answer","tree":{"name":"Record","children":[{"name":"Count","value":42,"bytes":[0,1]}]}}"#
+            ),
+            "{out}"
+        );
+        // A decoder that can't be found is said, and the run goes on.
+        let (code, out, _) = run_line(&f, &apdu, "--decoder nowhere/decoder.js");
+        assert_eq!(code, PASSED);
+        assert!(
+            out.contains("warn    the decoder nowhere/decoder.js can't decode: can't find"),
+            "{out}"
+        );
+        for s in [decoder, apdu] {
             if let Some(d) = s.parent() {
                 let _ = std::fs::remove_dir_all(d);
             }

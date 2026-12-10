@@ -244,6 +244,15 @@ export default function ({ key }) {
 - A script reads in its folder, the library folders and its output folder (`out/` beside it),
   and writes in its output folder. Elsewhere, the window asks, and `apdustudio-cli` needs
   `--allow-read` or `--allow-write`.
+- A script decodes what it reads down to the bit (`Bits`, `BitWriter`): `send(command,
+  { decode })` attaches the tree to the exchange, which the detail shows field by field, its bit
+  fields with their bits. A library names its sector's BER-TLV tags with a dictionary given to
+  `tlv()`, without reading BER-TLV again. `show()` shows a value (a dump, a tree, a table) and
+  `form()` asks several values in one dialog.
+- **Registered decoders** decode every exchange, also those typed by hand or sent by a `.apdu`
+  script: a JavaScript module that exports `decode(exchange, context)`, added with
+  **Decoders** above the exchanges (or `--decoder` in a terminal). It gets the application
+  and the file last selected, and the SFI, record or offset a command reads.
 - `apdustudio-cli init` writes `apdustudio.d.ts` and `jsconfig.json`, so VS Code completes and
   checks scripts.
 - The engine is [QuickJS](https://github.com/quickjs-ng/quickjs), through
@@ -281,6 +290,8 @@ apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json
 | `--timeout SECONDS` | Stop the run after that time |
 | `--param NAME=VALUE` | A JavaScript script's parameter, or the answer to its question |
 | `--lib DIR` | A folder of JavaScript libraries, before those set in the window |
+| `--decoder MODULE` | A JavaScript module that decodes every exchange, before those set in the window |
+| `--no-decoders` | Not the decoders set in the window |
 | `--out DIR` | A JavaScript script's output folder (default `out/` beside it) |
 | `--allow-read PATH`, `--allow-write PATH` | Let a JavaScript script read or write beyond its folders |
 | `--no-input` | Never ask: what isn't given takes its default, else stops the run |
@@ -296,8 +307,8 @@ output and exit code on Windows. `--version` prints the version and the build.
 ## Settings
 
 The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box, the
-JavaScript library folders and the editor scripts open in are kept for the next runs, in
-`ApduStudio.toml`:
+JavaScript library folders, the editor scripts open in and the registered decoders are kept for
+the next runs, in `ApduStudio.toml`:
 
 | System | File |
 |---|---|
@@ -316,6 +327,8 @@ follow_up = false
 libraries = ['C:\cards\lib']
 # the program JavaScript scripts open in
 editor = 'C:\Program Files\Notepad++\notepad++.exe'
+# the JavaScript modules that decode every exchange
+decoders = ['C:\cards\lib\calypso\decoder.js']
 ```
 
 - The file is written when a setting changes, through a temporary file renamed over the old

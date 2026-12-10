@@ -1,13 +1,14 @@
 # JavaScript scripts: reference
 
-The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.2.0). `apdustudio.d.ts`
+The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.3.0). `apdustudio.d.ts`
 declares the same API with types: `apdustudio-cli init` writes it beside your scripts (see
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
 - [A script](#a-script)
-- [`apdustudio`](#apdustudio): bytes, TLV, the card, checks
+- [`apdustudio`](#apdustudio): bytes, TLV, bits, the card, checks
 - [`apdustudio/crypto`](#apdustudiocrypto): random, ciphers, MACs, hashes
-- [`apdustudio/ui`](#apdustudioui): questions, progress
+- [`apdustudio/decode`](#apdustudiodecode): decoded structures, tag dictionaries, registered decoders
+- [`apdustudio/ui`](#apdustudioui): questions, forms, progress, views
 - [`apdustudio/fs`](#apdustudiofs): files
 - [`console`](#console)
 - [Running](#running): the window, the terminal, JSON lines, exit codes
@@ -96,6 +97,7 @@ number from 0 to 255, an array of them, an `ArrayBuffer` or a list of all these 
 | `toBigInt(b, littleEndian = false)` | An unsigned BigInt, from any length |
 | `fromNumber(n, length, littleEndian = false)` | `n` (a number or a BigInt) on `length` bytes; too large is an error |
 | `toBase64(b)`, `fromBase64(s)` | Base64; `fromBase64` ignores spaces and line breaks, as in PEM |
+| `fromText(s)`, `toText(b)` | A text's bytes in UTF-8, and back: `fromText("1PAY.SYS.DDF01")`. `toText` reads a byte that isn't UTF-8 as U+FFFD |
 | `format(v)` | A value as messages show it: bytes in hex, objects as JSON-like text |
 
 ```js
@@ -118,6 +120,41 @@ BER-TLV, as ISO/IEC 7816-4 and ASN.1 DER write it.
 const fci = tlv.parse(r.data);
 const name = tlv.find(fci, 0x84)?.value;
 tlv.build(0x6F, tlv.build(0x84, aid), tlv.build(0xA5));
+```
+
+### Bits
+
+A record of bit fields (an Intercode environment, a counter) is read with `Bits` and written
+with `BitWriter`, from the first byte's most significant bit.
+
+| `new Bits(data, position = 0)` | Does |
+|---|---|
+| `read(n)` | The next `n` bits as a number (53 at most) |
+| `readBigInt(n)` | The next `n` bits as a BigInt |
+| `readBytes(n)` | The next `n` bytes, aligned on a byte or not |
+| `peek(n)` | As `read`, without moving |
+| `skip(n)`, `seek(position)` | Moves on `n` bits, or to bit `position` |
+| `position`, `length`, `remaining` | Where it is, how many bits there are, how many are left |
+| `field(name, n, meaning?)` | The next `n` bits as a [field](#fields): `{ name, value, bits, meaning }`, its place in `bytes` when it starts and ends on a byte. A BigInt past 53 bits |
+| `bytesField(name, n, meaning?)` | The next `n` bytes as a field, its value the bytes |
+| `group(name, read, meaning?)` | A field that groups others: `read(bits)` reads them and returns them (a list); the group covers the bits they took |
+
+`meaning` is text, a function of the value that returns text (or `{ meaning, problem }`), or the
+texts of the known values (`{ 0: "Disabled", 1: "Enabled" }`). Reading past the end throws a
+`RangeError` that says where: `Bits: 8 bits asked at bit 232, 0 left`.
+
+| `new BitWriter()` | Does |
+|---|---|
+| `write(value, n)` | Writes `value` (a number or a BigInt from 0) on `n` bits; a value that doesn't fit is an error |
+| `writeBytes(b)` | Writes bytes, aligned on a byte or not |
+| `length` | How many bits are written |
+| `bytes()` | The bits written, the last byte filled with zeros |
+
+```js
+const b = new Bits(r.data);
+const version = b.field("EnvVersionNumber", 6);
+const network = b.group("EnvNetworkId", (bits) => [bits.field("Country", 12), bits.field("Network", 12)]);
+new BitWriter().write(1, 6).write(0x250, 24).bytes();
 ```
 
 ### The card
@@ -146,6 +183,8 @@ A `Reader` has:
 | `step` | The command's description, as `step()` |
 | `expect` | Its expected answer, as `.expect()`: a mismatch fails the command and stops the run |
 | `followUp` | Send GET RESPONSE after `61xx` and the command again after `6Cxx`. By default, the window's **Follow 61xx / 6Cxx** box, or `--follow-up` |
+| `decode` | A function of the answer's data (and the `Response`) that returns a [field](#fields): the tree is checked, attached to the exchange (the detail, **Copy detail**, the report, the log, `--json`) and given back as `decoded` and `values`. An answer without data isn't decoded |
+| `plain` | The clear command that the command sent wraps (secure messaging): the detail decodes it beside the command sent, which can't be read, and the report and `--json` show it under the command |
 
 Each command is judged, counted and reported as a `.apdu` script's: a command with nothing
 expected is judged by its status word's ISO/IEC 7816-4 category (`9000` and `61xx` pass, `62xx`
@@ -163,6 +202,8 @@ A `Response` has:
 | `sw`, `sw1`, `sw2` | The status word, such as `0x9000`, and its bytes (`undefined` for a reader's answer) |
 | `ok` | The status word is in the normal processing category (`9000`, `61xx`) |
 | `took` | How long it took, in milliseconds |
+| `decoded` | The tree `decode` returned, or `undefined` |
+| `values` | The tree's values by name (`values(decoded)`): `r.values.EnvVersionNumber` |
 | `expect(pattern)` | Checks the answer, then returns the response. A mismatch fails the command and throws an `ExpectationError`: the run stops |
 | `check(pattern)` | Checks the answer, and returns whether it matched. A mismatch fails the command; the run goes on |
 
@@ -194,6 +235,7 @@ are read: `toBe 111 (0x6F)`.
 | `toBeTruthy()`, `toBeFalsy()`, `toBeDefined()`, `toBeUndefined()`, `toBeNull()` | As their names say |
 | `toContain(v)` | An array holds `v`, a text holds it, or bytes hold those bytes |
 | `toHaveLength(n)` | `actual.length` is `n` |
+| `toThrow(text?)` | `actual`, a function, throws; with an error message that holds `text`, or matches it (a RegExp) |
 | `.not.…` | The matcher fails |
 
 ```js
@@ -243,6 +285,163 @@ const retail = mac.alg3(kmac, pad.iso9797m2(concat(header, data)));
 const tag = cmac.aes(key, data).slice(0, 8);
 ```
 
+## `apdustudio/decode`
+
+```js
+import * as decode from "apdustudio/decode";
+```
+
+### Fields
+
+A decoded structure is a tree of fields, the same for the decoders built into ApduStudio and
+for the libraries'. A field is a plain object:
+
+| Property | Is |
+|---|---|
+| `name` | Its name (required) |
+| `value` | Its raw value: a number, a BigInt, text, a boolean or bytes |
+| `meaning` | What it means, as shown; without one, the detail shows the value |
+| `bytes` | Where it lies: `[first byte, length]` |
+| `bits` | Or, for a bit field, `[first bit, length]`, from the first byte's most significant bit |
+| `reference` | The clause of the standard that defines it, shown on hover |
+| `problem` | Why the bytes break the standard: the detail shows it in red |
+| `children` | Its fields |
+
+Positions count in the bytes decoded: the answer's data for `send`'s `decode`. A tree is checked
+when it is handed over: a position past the bytes, an unknown property or a wrong type is an
+error that names the field (`decode: Environment > EnvVersionNumber: bits [0, 300] go past the
+232 bits decoded`). A tree has at most 10,000 fields and 64 levels; the detail shows 8 of them.
+
+The detail shows a bit field's place as "bits 12 to 25", its bits and value on hover; hovering a
+field lights its bytes up in the dump.
+
+| Function | Returns |
+|---|---|
+| `atr(b)`, `command(b)` | The trees the detail shows for an ATR and a command |
+| `response(b, command?)` | The tree the detail shows for an answer (status word included). With the command it answers, the answer to GET DATA reads as BER-TLV when it is the object P1-P2 asked for |
+| `tlv(b, options?)` | BER-TLV objects as a tree, each primitive object with its value bytes as `value`; throws if the bytes aren't wholly BER-TLV. `options` names tags: see [Tag dictionaries](#tag-dictionaries) |
+| `values(tree)` | Its values by name: a field with children gives an object of theirs, another its value; a name met twice gives a list |
+| `checkTree(tree, bytes)` | The tree as ApduStudio keeps it, or the error that says what is wrong |
+| `Bits`, `BitWriter` | As in [`apdustudio`](#bits) |
+
+```js
+import { reader, apdu, Bits } from "apdustudio";
+
+function environment(data) {
+  const b = new Bits(data);
+  return {
+    name: "Environment",
+    children: [b.field("EnvVersionNumber", 6), b.field("EnvNetworkId", 24)],
+  };
+}
+
+const r = reader().send(apdu(0x00, 0xB2, 0x01, 0x3C, null, 0x1D), { decode: environment });
+expect(r.values.EnvVersionNumber).toBe(1);
+```
+
+### Tag dictionaries
+
+ApduStudio names the tags ISO/IEC 7816-4 defines. A library names those of its sector by giving
+`tlv` a dictionary, instead of reading BER-TLV again:
+
+| Option | Is |
+|---|---|
+| `tags` | The entries, by tag in hex (`"9F36"`) or by template and tag (`"A5/88"`: tag `88` inside template `A5`, which wins over `"88"`) |
+| `reference` | The reference of the fields the dictionary names, such as `"EMV Book 3, annex A"` |
+
+An entry is a name, or an object:
+
+| Property | Is |
+|---|---|
+| `name` | The tag's name; without one, ApduStudio's |
+| `meaning` | The value's meaning: a function of the value that returns text (or `{ meaning, problem }`), or the texts of known values in hex (`{ "01": "Yes" }`) |
+| `fields` | A function of a primitive object's value that returns its fields (a field or a list); their positions count from the value's first byte, and may not go past it |
+| `reference` | Its reference, in place of the option's |
+
+Functions get a copy of the value. An error in a dictionary, or thrown by one of its functions,
+names the tag (`tlv: 82 > SDA: bytes [0, 2] go past the value's 1 byte`).
+
+```js
+import { Bits, toNumber } from "apdustudio";
+import { tlv, values } from "apdustudio/decode";
+
+const EMV = {
+  tags: {
+    "9F36": { name: "Application transaction counter", meaning: (v) => String(toNumber(v)) },
+    "A5/88": "SFI of the directory file",
+    "82": {
+      name: "Application interchange profile",
+      fields: (v) => {
+        const b = new Bits(v);
+        b.skip(1);
+        return [b.field("SDA supported", 1, { 0: "No", 1: "Yes" })];
+      },
+    },
+  },
+  reference: "EMV Book 3, annex A",
+};
+
+const t = tlv(r.data, EMV);
+values(t); // by the dictionary's names
+```
+
+### Registered decoders
+
+A registered decoder decodes every exchange: those typed by hand, and those sent by a `.apdu`
+or a JavaScript script. It is a module that exports `decode(exchange, context)`:
+
+```js
+// calypso/decoder.js, in a library folder
+import { Bits } from "apdustudio";
+
+export function decode(exchange, context) {
+  if (exchange.command[1] !== 0xB2 || context.sfi !== 0x07 || !exchange.data.length) return null;
+  return environment(exchange.data);
+}
+```
+
+The module's own `decode` hides an import of the same name: `import * as decode from
+"apdustudio/decode"` would make `decode.tlv` "not a function". Import its functions by name
+(`import { tlv } from "apdustudio/decode"`), or the module under another name (`import * as dec`).
+
+| `exchange` | Is |
+|---|---|
+| `target` | `"card"`, or `"reader"` for a CCID escape command |
+| `command` | The command sent |
+| `answer` | The whole answer |
+| `data` | The answer without its status word (a reader's whole answer) |
+| `sw` | The status word, such as `0x9000` (`undefined` for a reader) |
+
+| `context` | Is |
+|---|---|
+| `reader`, `atr` | The reader, and the ATR of the card connected |
+| `application` | The name (AID) of the application last selected (SELECT, P1 `04`), or `undefined` |
+| `file` | The identifier or path of the file last selected (SELECT, P1 `00` to `09`), or `undefined`; selecting an application forgets it |
+| `sfi`, `record`, `offset` | Where the command reads or writes, per ISO/IEC 7816-4: READ RECORD, UPDATE RECORD, APPEND RECORD, READ BINARY, UPDATE BINARY, WRITE BINARY |
+| `state` | An object the decoder keeps from one exchange to the next, for each reader; a new connection empties it |
+
+The context is the card's before the exchange: a SELECT's own answer is decoded with what was
+selected before it. A SELECT counts when its status word is `9000` or `61xx`. An answer that
+comes in parts (`61xx`, then GET RESPONSE) is decoded once, whole, with the command that asked
+for it, when its last part arrives; its parts don't reach the decoders alone.
+
+`decode` returns `null` (not its exchange), a field (positions in the answer's data), or
+`{ command, answer }`, each a field or `null` (the command's positions in the command). Its
+trees show in the detail: an answer's in place of the data's BER-TLV reading, a command's in a
+section of their own.
+
+- The decoders run in an engine and a thread of their own, each exchange once, when it arrives:
+  64 MB of memory, 100 ms for each decoder on each exchange. One that throws, returns a wrong
+  tree or passes its time has a field that says why, in red, in the detail.
+- They read in their folders and the library folders; they don't send commands, ask questions
+  or write files. Their `console` lines go to the exchanges, prefixed with their name.
+- In the window, **Decoders** above the exchanges lists them: **Add...** a module, **Remove**,
+  **Reload** after editing one. Each change decodes the exchanges in the list again. They are
+  kept in `ApduStudio.toml` (`decoders = [...]`).
+- In a terminal, `--decoder MODULE` adds one, before those of the settings; `--no-decoders`
+  leaves those out. Their trees go to the report and the log under the exchange, and to `--json`
+  as `decoded` lines.
+
 ## `apdustudio/ui`
 
 The script says what to ask; the window opens a dialog, the terminal asks a question, and a run
@@ -253,7 +452,21 @@ without a terminal takes `--param`.
 | `prompt(label, options?)` | A value of `options.type` (text by default), with the properties of [Parameters and questions](#parameters-and-questions) |
 | `confirm(label, options?)` | `true` or `false` |
 | `choose(label, choices, options?)` | The label chosen |
+| `form(title, fields)` | Several values at once, in one dialog: `fields` describes them by name as `params` does, and the values come back by name |
 | `progress(done, total, text?)` | Nothing: a bar in the Script panel, a line in the terminal, a JSON line |
+| `show(value, options?)` | Nothing: shows a value (see below) |
+
+`show(value, title)` or `show(value, { title, bytes })` shows bytes as a hex dump, a field as its
+tree (with `bytes`, the bytes its positions count in), a list of objects as a table, another
+object as its names and values, and the rest as text. In the window it is an entry of the
+exchanges, shown in the detail (selected when the detail follows the run); in a terminal, text
+in the report; with `--json`, a `show` line.
+
+```js
+const holder = form("Card holder", { name: { label: "Name" }, pin: { type: "hex", bytes: 4 } });
+show(r.decoded, { title: "Environment", bytes: r.data });
+show(records.map((d, i) => ({ record: i + 1, data: d })), "Records");
+```
 
 `options.name` is the question's name for `--param NAME=VALUE`; by default, the label. Cancelling
 a question in the window stops the run. A question nobody can answer (`--no-input`, or no
@@ -337,7 +550,9 @@ apdustudio-cli run read-application.js --param aid=A0000000041010 --lib ~/cards 
 | Option of `run` | Does |
 |---|---|
 | `--param NAME=VALUE` | A parameter's value, or a question's answer. Unused names are warned about |
-| `--lib DIR` | A library folder, before those of the settings |
+| `--lib DIR` | A library folder, before those of the settings (also for `.apdu` scripts, whose decoders import) |
+| `--decoder MODULE` | A [registered decoder](#registered-decoders), before those of the settings (also for `.apdu` scripts) |
+| `--no-decoders` | Not the decoders of the settings |
 | `--out DIR` | The output folder |
 | `--allow-read PATH`, `--allow-write PATH` | Paths allowed beyond the defaults |
 | `--no-input` | Never ask: what isn't given takes its default, else stops the run |
@@ -371,7 +586,9 @@ people go to the standard error. Bytes are hex text with spaces. Each object has
 |---|---|---|
 | `start` | `script`, `reader`, `atr` | Once connected |
 | `script` | `description` | When the script has one |
-| `exchange` | `iteration`, `number`, `step`, `target` (`card` or `reader`), `command`, `response`, `sw`, `ms`, `error`, `expected`, `verdict` (`passed`, `warning` or `failed`), `problem` | After each command |
+| `exchange` | `iteration`, `number`, `step`, `target` (`card` or `reader`), `command`, `plain` (when `send` gave one), `response`, `sw`, `ms`, `error`, `expected`, `verdict` (`passed`, `warning` or `failed`), `problem` | After each command |
+| `decoded` | `iteration`, `number`, `by` (`the script`, or a decoder's name), `of` (`command` or `answer`: what the positions count in, the answer's data for an answer), `tree` (a [field](#fields), bytes in hex, a BigInt as its digits) | After the exchange, for each tree |
+| `show` | `title`, `kind` (`bytes`, `tree`, `table`, `text`), `value` (hex; a tree; `{ columns, rows }`; text), `bytes` (a tree's) | `show()` |
 | `amend` | `iteration`, `number`, `expected`, `verdict`, `problem` | When `.expect()` or `.check()` judges a command again |
 | `check` | `passed`, `text` | After each `expect` |
 | `message` | `level` (`log`, `info`, `warn`, `error`), `text` | `console` |
@@ -396,7 +613,7 @@ exchanges and the Script panel in the window, on the standard error (or as an `e
 in a terminal. A wrong call says what was expected:
 
 ```text
-TypeError: send: unknown option "expected" (this version knows step, expect, followUp)
+TypeError: send: unknown option "expected" (this version knows step, expect, followUp, plain, decode)
     at main (read.js:12:8)
 RangeError: P1 isn't a byte: 256
 ```
@@ -407,6 +624,8 @@ RangeError: P1 isn't a byte: 256
 |---|---|
 | Memory of a run's engine | 256 MB |
 | JavaScript stack | 8 MB |
+| Registered decoders | 64 MB for their engine; 100 ms for each decoder on each exchange |
+| A decoded tree | 10,000 fields, 64 levels; the detail, the report and the log show 8 |
 | Time | None in the window (Stop ends a run); `--timeout` in a terminal |
 
 ## Editors
@@ -450,6 +669,6 @@ import { environment } from "calypso/intercode.js"; // in a library folder
 - A relative import (`./`, `../`) is taken from the importing module's folder; `.js` and
   `/index.js` may be left out.
 - Any other name is looked up in the library folders, in order: `--lib DIR` first, then the
-  folders set in the window's Script panel (kept in `ApduStudio.toml` as `library = "DIR"`
-  lines).
+  folders set in the window's Script panel (kept in `ApduStudio.toml` as
+  `libraries = [...]`).
 - A library imports `apdustudio` and its modules as a script does.

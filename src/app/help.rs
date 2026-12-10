@@ -382,11 +382,14 @@ pub(super) const TOPICS: &[Topic] = &[
                 "prompt, confirm and choose open a dialog during the run.",
                 "A script reads in its folder, the library folders and its output folder (out/ beside it), and writes in its output folder; elsewhere, it asks.",
                 "Libraries (import \"calypso/intercode.js\") come from the library folders, set in the Script panel.",
+                "send(command, { decode }) attaches the tree a function decodes from the answer's data: the detail shows it, and r.values gives its values by name. Bits and BitWriter read and write bit fields.",
+                "show(value, title) shows bytes, a tree or a table in the detail; form(title, fields) asks several values in one dialog.",
                 "An error names its file, line and column; Open in goes there with Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the JetBrains IDEs.",
             ]),
-            P("Modules: apdustudio (bytes, TLV, the card, checks), apdustudio/crypto (random, DES, \
-               TDES, AES, CMAC, retail MAC, SHA, HMAC), apdustudio/ui (questions, progress), \
-               apdustudio/fs (files). The reference is docs/js-api.md in ApduStudio's \
+            P("Modules: apdustudio (bytes, TLV, bits, the card, checks), apdustudio/crypto \
+               (random, DES, TDES, AES, CMAC, retail MAC, SHA, HMAC), apdustudio/decode \
+               (decoded trees, ApduStudio's own decoders, tag dictionaries), apdustudio/ui (questions, forms, \
+               progress, views), apdustudio/fs (files). The reference is docs/js-api.md in ApduStudio's \
                repository; apdustudio-cli init writes apdustudio.d.ts for your editor."),
         ],
     },
@@ -417,7 +420,16 @@ pub(super) const TOPICS: &[Topic] = &[
                 "A note that shows an ATR (Connected, Card state, Readers' state) opens the ATR decoded by ISO/IEC 7816-3: TS, T0, every interface byte for its protocol (Fi/Di, guard time, T=0 waiting time, T=1 IFSC, BWI/CWI and error code, T=15 clock stop and voltage classes), the historical bytes by ISO/IEC 7816-4 (COMPACT-TLV objects, card capabilities, status indicator) and the TCK, checked. A contactless card's ATR is also read as PC/SC part 3 builds it: a storage card's standard and name, or a type A card's ATS bytes or a type B card's ATQB.",
                 "Bytes that break the standard (a wrong TCK, a missing byte) are shown in red. Other notes have nothing more to show and can't be selected.",
                 "In the detail, Copy detail copies everything decoded there as text (an ATR's fields, or the command's and the answer's, one per line with their standard's clause), Copy answer copies the answer's hex, and To command line puts the command in the command line.",
-                "The answer's data, when it reads wholly as BER-TLV (the FCI after SELECT, the FCP, GET DATA objects...), is shown object by object: its bytes (tag, length and value), its ISO/IEC 7816-4 name and what the value means, by the coding of the file descriptor, file identifier, short EF identifier, life cycle status, sizes and AIDs.",
+                "The answer's data, when it reads wholly as BER-TLV (the FCI after SELECT, the FCP, the object GET DATA asked for, whatever its tag...), is shown object by object: its bytes (tag, length and value), its ISO/IEC 7816-4 name and what the value means, by the coding of the file descriptor, file identifier, short EF identifier, life cycle status, sizes and AIDs.",
+                "Hovering a field lights its bytes up in the dump. A bit field says where it lies (bits 12 to 25), and its bits on hover.",
+            ]),
+            H("Decoders"),
+            List(&[
+                "A registered decoder is a JavaScript module that decodes every exchange: those typed by hand, and those sent by a .apdu or a JavaScript script. It exports decode(exchange, context) and returns a tree of fields, or null when the exchange isn't its own.",
+                "Decoders, above the exchanges, lists them: Add... a module, Remove one, Reload after editing them. Each change decodes the exchanges in the list again. They are kept in the settings.",
+                "The context says what ISO/IEC 7816-4 tells of the card: the reader and its ATR, the application and the file last selected, the SFI, record or offset a command reads or writes. A decoder keeps its own state from one exchange to the next.",
+                "Their trees show in the detail: an answer's in place of the data's BER-TLV reading, a command's in a section of its own. An answer in parts (61xx, then GET RESPONSE) is decoded whole, under its last part.",
+                "They run apart from the window, 100 ms per exchange at most; one that fails says why in red, in the detail. They read files, never send commands.",
             ]),
             H("Find and filter"),
             List(&[
@@ -475,8 +487,8 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Settings",
         blocks: &[
             P("The theme chosen in the top right (System, Light or Dark), the Follow 61xx / \
-               6Cxx box, the JavaScript library folders and the editor scripts open in are kept \
-               for the next runs, in ApduStudio.toml:"),
+               6Cxx box, the JavaScript library folders, the editor scripts open in and the \
+               registered decoders are kept for the next runs, in ApduStudio.toml:"),
             Rows(&[
                 ("Windows", "%APPDATA%\\ApduStudio\\ApduStudio.toml"),
                 ("Linux", "$XDG_CONFIG_HOME/apdu-studio/ApduStudio.toml, else ~/.config/apdu-studio/"),
@@ -520,6 +532,8 @@ pub(super) const TOPICS: &[Topic] = &[
                 ("--timeout SECONDS", "Stop the run after that time."),
                 ("--param NAME=VALUE", "A JavaScript script's parameter, or the answer to its question."),
                 ("--lib DIR", "A folder of JavaScript libraries."),
+                ("--decoder MODULE", "A JavaScript module that decodes every exchange; those set in the window follow."),
+                ("--no-decoders", "Not the decoders set in the window."),
                 ("--out DIR", "A JavaScript script's output folder (default: out/ beside it)."),
                 ("--allow-read, --allow-write", "Let a JavaScript script read or write a path beyond its folders."),
                 ("--no-input", "Never ask: what isn't given stops the run."),

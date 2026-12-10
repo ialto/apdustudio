@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
+use crate::decode;
 use crate::scenario::{self, Target};
 
 /// A line a script adds to the exchanges and the report.
@@ -35,6 +36,75 @@ impl Note {
             Note::Warn => "warn",
             Note::Error => "error",
             Note::File => "file",
+        }
+    }
+}
+
+/// What `show()` shows: in the window's detail, as text in the report and the terminal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Bytes(Vec<u8>),
+    /// A decoded tree, its positions in `source` (empty when it has none).
+    Tree {
+        source: Vec<u8>,
+        tree: decode::Field,
+    },
+    /// A table: its columns' names, and its rows' cells as text.
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Text(String),
+}
+
+impl View {
+    /// What it is, as the exchanges say it when there is no title.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            View::Bytes(_) => "Bytes",
+            View::Tree { .. } => "Decoded tree",
+            View::Table { .. } => "Table",
+            View::Text(_) => "Text",
+        }
+    }
+
+    /// As text: a hex dump, the tree's lines, the table's aligned columns.
+    pub fn text(&self) -> String {
+        match self {
+            View::Bytes(b) => crate::iso::hexdump(b),
+            View::Tree { source, tree } => decode::to_text(std::slice::from_ref(tree), source),
+            View::Table { columns, rows } => {
+                let widths: Vec<usize> = (0..columns.len())
+                    .map(|i| {
+                        rows.iter()
+                            .filter_map(|r| r.get(i))
+                            .chain([&columns[i]])
+                            .map(|c| c.chars().count())
+                            .max()
+                            .unwrap_or(0)
+                    })
+                    .collect();
+                let line = |cells: &[String]| {
+                    let parts: Vec<String> = cells
+                        .iter()
+                        .zip(&widths)
+                        .map(|(c, w)| format!("{c:w$}"))
+                        .collect();
+                    format!("{}\n", parts.join("  ").trim_end())
+                };
+                let mut s = line(columns);
+                for r in rows {
+                    s.push_str(&line(r));
+                }
+                s
+            }
+            View::Text(t) => {
+                let mut t = t.clone();
+                if !t.ends_with('\n') {
+                    t.push('\n');
+                }
+                t
+            }
         }
     }
 }
@@ -261,7 +331,16 @@ pub enum Request {
         apdu: Vec<u8>,
         expected: Option<String>,
         follow_up: Option<bool>,
+        /// The clear command that `apdu` wraps (secure messaging), shown beside it.
+        plain: Option<Vec<u8>>,
         reply: Sender<Result<Exchange, String>>,
+    },
+    /// The tree a script decoded from `source` for exchange `number` (`send`'s `decode`: the
+    /// answer's data).
+    Decoded {
+        number: u32,
+        source: Vec<u8>,
+        tree: decode::Field,
     },
     /// Gives exchange `number` of this iteration its expected answer after the fact
     /// (`.expect()`, `.check()`): it is judged again. The reply says why the answer isn't
@@ -287,6 +366,15 @@ pub enum Request {
         field: Field,
         reply: Sender<Result<Value, String>>,
     },
+    /// Asks the user for several values at once (`form`), in one dialog. Err when nobody can
+    /// answer.
+    Form {
+        title: String,
+        fields: Vec<Field>,
+        reply: Sender<Result<Vec<Value>, String>>,
+    },
+    /// Shows a value (`show()`): in the exchanges, the report and the terminal.
+    Show { title: String, view: View },
     /// Whether the script may read (or write) `path`, outside what it may without asking:
     /// the window asks the user, a terminal says no.
     Allow {
@@ -313,13 +401,17 @@ pub trait Host {
         apdu: &[u8],
         expected: Option<&str>,
         follow_up: Option<bool>,
+        plain: Option<&[u8]>,
     ) -> Result<Exchange, String>;
+    fn decoded(&mut self, number: u32, source: &[u8], tree: &decode::Field);
     fn amend(&mut self, number: u32, expected: &str) -> Result<Option<String>, String>;
     fn reader(&mut self) -> Result<ReaderInfo, String>;
     fn step(&mut self, text: &str);
     fn note(&mut self, note: Note, text: &str);
     fn check(&mut self, passed: bool, text: &str);
     fn ask(&mut self, field: &Field) -> Result<Value, String>;
+    fn form(&mut self, title: &str, fields: &[Field]) -> Result<Vec<Value>, String>;
+    fn show(&mut self, title: &str, view: &View);
     fn allow(&mut self, write: bool, path: &Path) -> bool;
     fn progress(&mut self, done: f64, total: f64, text: &str);
     fn iteration_done(&mut self) -> bool;
@@ -340,8 +432,20 @@ pub fn serve(requests: &Receiver<Request>, host: &mut dyn Host) -> End {
                 apdu,
                 expected,
                 follow_up,
+                plain,
                 reply,
-            } => drop(reply.send(host.send(target, &apdu, expected.as_deref(), follow_up))),
+            } => drop(reply.send(host.send(
+                target,
+                &apdu,
+                expected.as_deref(),
+                follow_up,
+                plain.as_deref(),
+            ))),
+            Request::Decoded {
+                number,
+                source,
+                tree,
+            } => host.decoded(number, &source, &tree),
             Request::Amend {
                 number,
                 expected,
@@ -352,6 +456,12 @@ pub fn serve(requests: &Receiver<Request>, host: &mut dyn Host) -> End {
             Request::Note(note, text) => host.note(note, &text),
             Request::Check { passed, text } => host.check(passed, &text),
             Request::Ask { field, reply } => drop(reply.send(host.ask(&field))),
+            Request::Form {
+                title,
+                fields,
+                reply,
+            } => drop(reply.send(host.form(&title, &fields))),
+            Request::Show { title, view } => host.show(&title, &view),
             Request::Allow { write, path, reply } => drop(reply.send(host.allow(write, &path))),
             Request::Progress { done, total, text } => host.progress(done, total, &text),
             Request::IterationDone { reply } => drop(reply.send(host.iteration_done())),

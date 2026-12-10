@@ -13,6 +13,7 @@
 //! - `widgets`: the theme and small drawing helpers.
 
 mod actions;
+mod decoders;
 mod detail;
 mod dialogs;
 mod editing;
@@ -171,6 +172,8 @@ pub struct ApduStudio {
     settings: Settings,
     /// The help window (F1).
     help: help::HelpState,
+    /// The registered decoders.
+    decoders: decoders::DecoderState,
 
     frames: u32,
     shot_requested: bool,
@@ -305,6 +308,7 @@ impl ApduStudio {
             scenario_layout: ScenarioLayout::default(),
             settings: kept,
             help: help::HelpState::default(),
+            decoders: decoders::DecoderState::default(),
             frames: 0,
             shot_requested: false,
         };
@@ -315,6 +319,7 @@ impl ApduStudio {
                 e
             ));
         }
+        app.start_decoders();
         app.start_resource_manager();
         if let Some(f) = app.opts.open_file.clone() {
             app.open_path(f);
@@ -517,6 +522,10 @@ impl ApduStudio {
             // Look again soon for the reader thread's answer.
             ctx.request_repaint_after(Duration::from_millis(15));
         }
+        self.feed_decoders();
+        if self.decoders_busy() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
         if f1 && self.dialogs.is_empty() {
             self.toggle_help();
         }
@@ -534,6 +543,7 @@ impl ApduStudio {
 
         self.main_window(ui);
         self.help_window(&ctx);
+        self.decoders_window(&ctx);
         self.show_dialog(&ctx);
         self.handle_screenshot(&ctx);
     }

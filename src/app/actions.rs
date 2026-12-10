@@ -281,17 +281,13 @@ impl ApduStudio {
                     .map(|p| format!("{:?}", p))
                     .unwrap_or_else(|| "undefined".to_string());
                 self.card_open = true;
-                self.transcript.note_atrs(
-                    Level::Info,
+                self.transcript.note_connected(
                     format!(
                         "Connected to {name} ({share:?}, protocol {protocol})\nATR {}",
                         hex(&atr)
                     ),
-                    if atr.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![(name.to_string(), atr.clone())]
-                    },
+                    name,
+                    atr.clone(),
                 );
                 self.card_info = Some(CardInfo {
                     share,

@@ -1848,3 +1848,146 @@ export default function ({ file }) {
     );
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }
+
+#[test]
+fn a_decoded_answer_and_its_plain_command_are_in_the_detail() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&[0x00, 0xB2, 0x01, 0x3C, 0x02], &[0x05, 0xC0, 0x90, 0x00]);
+    let mut a = connected(&f);
+    let p = js_script(
+        "decoded",
+        r#"
+import { reader, Bits } from "apdustudio";
+function record(d) {
+  const b = new Bits(d);
+  return { name: "Record", children: [b.field("Count", 8), b.field("Flags", 2, { 3: "Both" })] };
+}
+export default function () {
+  reader().send("00 B2 01 3C 02", { decode: record, plain: "00 B2 01 3C 00" });
+}
+"#,
+    );
+    a.open_path(p.clone());
+    run_js_to_end(&mut a, &|_| None);
+    let e = a
+        .transcript
+        .entries()
+        .rfind(|e| matches!(e.body, Body::Exchange { .. }))
+        .expect("an exchange");
+    let Body::Exchange { plain, decoded, .. } = &e.body else {
+        unreachable!()
+    };
+    assert_eq!(plain.as_deref(), Some(&[0x00, 0xB2, 0x01, 0x3C, 0x00][..]));
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].source, [0x05, 0xC0]);
+    let text = super::detail::detail_text(e);
+    assert!(
+        text.starts_with("Plain command: 00 B2 01 3C 00\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nCommand as sent: 00 B2 01 3C 02\n"),
+        "{text}"
+    );
+    // The script's tree reads the answer's data, in place of BER-TLV.
+    assert!(text.contains("2 bytes, decoded by the script"), "{text}");
+    assert!(text.contains("bits 8 to 9"), "{text}");
+    assert!(text.contains("Flags"), "{text}");
+    assert!(text.contains("Both"), "{text}");
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn a_form_asks_in_one_dialog_and_shown_values_open_in_the_detail() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let p = js_script(
+        "show",
+        r#"
+import { Bits, bytes, expect } from "apdustudio";
+import { show, form } from "apdustudio/ui";
+export default function () {
+  const v = form("Holder", { name: { label: "Name" }, pin: { type: "hex", bytes: 2 } });
+  expect(v.name).toBe("Ann");
+  show("plain words", "Said");
+  const d = bytes("A5");
+  show({ name: "R", children: [new Bits(d).field("X", 4, "ten")] }, { title: "Record", bytes: d });
+}
+"#,
+    );
+    a.open_path(p.clone());
+    run_js_to_end(&mut a, &|name| match name {
+        "name" => Some("Ann".into()),
+        "pin" => Some("1234".into()),
+        _ => None,
+    });
+    assert!(a.status.starts_with("Run finished"), "{}", a.status);
+    let notes = a.transcript.notes(Level::Info);
+    assert!(notes.iter().any(|n| n == "Said\nplain words"), "{notes:?}");
+    // The tree is selected: the detail shows it.
+    let id = a.transcript.selected.expect("the shown tree selected");
+    let e = a.transcript.entries().find(|e| e.id == id).unwrap();
+    assert!(e.body.has_detail());
+    let text = super::detail::detail_text(e);
+    assert!(text.starts_with("Record: A5\n"), "{text}");
+    assert!(text.contains("bits 0 to 3"), "{text}");
+    assert!(text.contains("ten"), "{text}");
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn registered_decoders_decode_the_exchanges_typed_by_hand() {
+    let dir = std::env::temp_dir().join(format!("apdustudio-app-decoders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let module = dir.join("records.js");
+    std::fs::write(
+        &module,
+        r#"
+import { Bits, hex } from "apdustudio";
+export function decode(exchange, context) {
+  if (exchange.command[1] !== 0xB2 || !exchange.data.length) return null;
+  const b = new Bits(exchange.data);
+  return { name: `Record ${context.record} of SFI ${context.sfi} in ${hex(context.application)}`, children: [b.field("Kind", 4)] };
+}
+"#,
+    )
+    .unwrap();
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&[0x00, 0xA4, 0x04, 0x00, 0x02, 0x31, 0x54], &[0x90, 0x00]);
+    f.answer(&[0x00, 0xB2, 0x02, 0x3C, 0x01], &[0xA0, 0x90, 0x00]);
+    let mut a = connected(&f);
+    a.settings.decoders = vec![module.display().to_string()];
+    a.start_decoders();
+    for line in ["00A40400023154", "00B2023C01"] {
+        a.command_text = line.into();
+        a.do_transmit();
+        a.settle();
+    }
+    let decoded = |a: &ApduStudio| {
+        a.transcript.entries().rev().find_map(|e| match &e.body {
+            Body::Exchange { decoded, .. } if !decoded.is_empty() => Some(e.clone()),
+            _ => None,
+        })
+    };
+    let mut found = None;
+    for _ in 0..500 {
+        a.feed_decoders();
+        found = decoded(&a);
+        if found.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let e = found.expect("the record decoded");
+    assert_eq!(a.decoders.status[0].error, None);
+    let text = super::detail::detail_text(&e);
+    assert!(text.contains("1 byte, decoded by records.js"), "{text}");
+    assert!(text.contains("Record 2 of SFI 7 in 31 54"), "{text}");
+    assert!(text.contains("bits 0 to 3"), "{text}");
+    // Without the decoder, the exchanges have their trees no more.
+    a.settings.decoders.clear();
+    a.start_decoders();
+    assert!(decoded(&a).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

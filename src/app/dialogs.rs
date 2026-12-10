@@ -27,6 +27,8 @@ pub(super) enum Confirm {
 pub(super) enum FormReply {
     Params(Sender<Result<Vec<Value>, String>>),
     Ask(Sender<Result<Value, String>>),
+    /// `form()`: several values at once.
+    Form(Sender<Result<Vec<Value>, String>>),
 }
 
 pub(super) enum Dialog {

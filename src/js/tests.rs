@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::engine::{self, Options};
-use super::host::{self, End, Exchange, Failure, Field, Host, Meta, Note, ReaderInfo, Value};
+use super::host::{self, End, Exchange, Failure, Field, Host, Meta, Note, ReaderInfo, Value, View};
 use super::session::Session;
+use crate::decode::{self, Span};
 use crate::reader::fake::FakeSystem;
 use crate::reader::{CardLink, CardSystem, Proto, Share};
 use crate::runner::Settings;
@@ -31,6 +32,9 @@ struct TestHost {
     allow: bool,
     asked: Vec<String>,
     progress: Vec<(f64, f64, String)>,
+    /// The trees decoded: exchange number, bytes decoded, tree.
+    decoded: Vec<(u32, Vec<u8>, decode::Field)>,
+    shown: Vec<(String, View)>,
     log: String,
 }
 
@@ -55,6 +59,7 @@ impl Host for TestHost {
         apdu: &[u8],
         expected: Option<&str>,
         follow_up: Option<bool>,
+        plain: Option<&[u8]>,
     ) -> Result<Exchange, String> {
         let log = &mut self.log;
         let (ex, _) = self.session.send(
@@ -62,10 +67,18 @@ impl Host for TestHost {
             apdu,
             expected,
             follow_up,
+            plain,
             Some(self.link.as_mut()),
             &mut |l| log.push_str(l),
         );
         Ok(ex)
+    }
+
+    fn decoded(&mut self, number: u32, source: &[u8], tree: &decode::Field) {
+        let log = &mut self.log;
+        self.session
+            .decoded(None, source, tree, &mut |l| log.push_str(l));
+        self.decoded.push((number, source.to_vec(), tree.clone()));
     }
 
     fn amend(&mut self, number: u32, expected: &str) -> Result<Option<String>, String> {
@@ -103,6 +116,16 @@ impl Host for TestHost {
             .get(&field.name)
             .ok_or_else(|| format!("no answer to \"{}\"", field.name))?;
         field.parse(a)
+    }
+
+    fn form(&mut self, _: &str, fields: &[Field]) -> Result<Vec<Value>, String> {
+        fields.iter().map(|f| self.ask(f)).collect()
+    }
+
+    fn show(&mut self, title: &str, view: &View) {
+        let log = &mut self.log;
+        self.session.show(title, view, &mut |l| log.push_str(l));
+        self.shown.push((title.to_string(), view.clone()));
     }
 
     fn allow(&mut self, _: bool, _: &Path) -> bool {
@@ -153,6 +176,8 @@ fn run_with(
         allow: false,
         asked: Vec::new(),
         progress: Vec::new(),
+        decoded: Vec::new(),
+        shown: Vec::new(),
         log: first,
     };
     setup(&mut host);
@@ -662,4 +687,259 @@ fn iterations_call_the_function_again_and_stop_ends_a_loop() {
     let r = run_with(&f, &p, 1, opts, |_| {});
     let (_, message) = failed_message(&r.end);
     assert!(message.contains("memory"), "{message}");
+}
+
+#[test]
+fn bits_read_and_write_fields_where_they_lie() {
+    let dir = folder("bits");
+    let r = run(
+        &card(),
+        &dir,
+        r#"
+import { Bits, BitWriter, expect, hex } from "apdustudio";
+export default function () {
+  const w = new BitWriter().write(1, 6).write(0x3FF, 10).write(5, 3).writeBytes("AB").write(2n ** 60n, 61);
+  expect(w.length).toBe(6 + 10 + 3 + 8 + 61);
+  const data = w.bytes();
+  expect(data.length).toBe(11);
+  const b = new Bits(data);
+  expect(b.field("Version", 6, { 1: "Version 1" })).toEqual({ name: "Version", value: 1, bits: [0, 6], meaning: "Version 1" });
+  expect(b.peek(10)).toBe(0x3FF);
+  expect(b.read(10)).toBe(0x3FF);
+  expect(b.field("Kind", 3, (v) => ({ meaning: "odd", problem: v > 4 ? "too big" : undefined }))).toEqual({ name: "Kind", value: 5, bits: [16, 3], meaning: "odd", problem: "too big" });
+  expect(hex(b.readBytes(1))).toBe("AB");
+  expect(b.readBigInt(61)).toBe(2n ** 60n);
+  expect(b.remaining).toBe(0);
+  expect(() => b.read(4)).toThrow("4 bits asked at bit 88, 0 left");
+  expect(() => b.read(0)).not.toThrow();
+  expect(() => new BitWriter().write(8, 3)).toThrow("doesn't fit in 3 bits");
+  const g = new Bits("01 02 03").group("Header", (bits) => [bits.field("A", 8), bits.bytesField("B", 2)]);
+  expect(g.bytes).toEqual([0, 3]);
+  expect(g.children[0].bytes).toEqual([0, 1]);
+  expect(hex(g.children[1].value)).toBe("02 03");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+}
+
+#[test]
+fn a_decoded_answer_reaches_the_exchange_its_values_the_script() {
+    let dir = folder("decoded");
+    let f = card();
+    f.answer(
+        &[0x00, 0xB2, 0x01, 0x3C, 0x03],
+        &[0b0000_0111, 0xFF, 0x80, 0x90, 0x00],
+    );
+    let r = run(
+        &f,
+        &dir,
+        r#"
+import { reader, expect, Bits } from "apdustudio";
+function environment(data) {
+  const b = new Bits(data);
+  return {
+    name: "Environment",
+    children: [
+      b.field("Version", 6),
+      b.group("Network", (bits) => [bits.field("Country", 10), bits.field("Region", 7, "North")]),
+      b.field("Flag", 1, { 0: "Off", 1: "On" }),
+    ],
+  };
+}
+export default function () {
+  const card = reader();
+  const r = card.send("00 B2 01 3C 03", { decode: environment, expect: "90 00", plain: "00 B2 01 3C 00" });
+  expect(r.values).toEqual({ Version: 1, Network: { Country: 0x3FF, Region: 64 }, Flag: 0 });
+  expect(r.decoded.name).toBe("Environment");
+  // No data, nothing to decode.
+  const none = card.send("00 B0 00 00 02", { decode: environment });
+  expect(none.decoded).toBe(undefined);
+  expect(() => card.send("00 84 00 00 08", { decode: () => ({ name: "Bad", bits: [60, 8] }) })).toThrow("go past the 64 bits decoded");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    let (number, source, tree) = &r.host.decoded[0];
+    assert_eq!(r.host.decoded.len(), 1);
+    assert_eq!(*number, 1);
+    assert_eq!(source, &[0b0000_0111, 0xFF, 0x80]);
+    assert_eq!(tree.name, "Environment");
+    assert_eq!(tree.children[0].at, Span::Bits { first: 0, len: 6 });
+    assert_eq!(tree.children[1].children[1].meaning, "North");
+    assert_eq!(tree.children[2].shown(), "Off");
+    assert!(
+        r.report
+            .contains("[1]\n    card    00 B2 01 3C 03\n    plain   00 B2 01 3C 00\n"),
+        "{}",
+        r.report
+    );
+    assert!(r.report.contains("bits 0 to 5"), "{}", r.report);
+    assert!(r.report.contains("Country"), "{}", r.report);
+}
+
+#[test]
+fn the_built_in_decoders_give_their_trees_to_scripts() {
+    let dir = folder("builtin");
+    let r = run(
+        &card(),
+        &dir,
+        r#"
+import { bytes, expect } from "apdustudio";
+import * as decode from "apdustudio/decode";
+export default function () {
+  const c = decode.command("00 A4 04 00 02 3F 00");
+  expect(c.name).toBe("Command");
+  expect(c.bytes).toEqual([0, 7]);
+  const ins = c.children.find((f) => f.name === "INS");
+  expect(ins.bytes).toEqual([1, 1]);
+  const t = decode.tlv("6F 04 84 02 A0 00");
+  expect(t.children[0].bytes).toEqual([0, 2]);
+  expect(t.children[0].children[0].bytes).toEqual([2, 4]);
+  expect(() => decode.tlv("84 05 A0")).toThrow("aren't wholly BER-TLV");
+  // Asked for, BER-TLV is read whatever its first tag: here a primitive one ISO/IEC 7816-4 doesn't name.
+  const atc = decode.tlv("9F 36 02 10 8A");
+  expect(atc.children[0].bytes).toEqual([0, 5]);
+  expect(atc.children[0].value).toEqual(bytes("10 8A"));
+  // An answer alone is only guessed at; GET DATA's command says it is the object asked for.
+  expect(decode.response("9F 36 02 10 8A 90 00").children[0].children).toBe(undefined);
+  const got = decode.response("9F 36 02 10 8A 90 00", "80 CA 9F 36 00");
+  expect(got.children[0].meaning).toBe("5 bytes, read as BER-TLV");
+  expect(decode.response("9F 36 02 10 8A 90 00", "80 CA 9F 13 00").children[0].children).toBe(undefined);
+  expect(decode.response("90 00").children.at(-1).bytes).toEqual([0, 2]);
+  expect(decode.values({ name: "R", children: [{ name: "A", value: 1 }, { name: "A", value: 2 }] })).toEqual({ A: [1, 2] });
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+}
+
+#[test]
+fn tag_dictionaries_name_and_read_tlv_objects() {
+    let dir = folder("tags");
+    let r = run(
+        &card(),
+        &dir,
+        r#"
+import { bytes, expect, Bits } from "apdustudio";
+import { tlv, values, checkTree } from "apdustudio/decode";
+export default function () {
+  // A record (70) holding a counter, an AIP-like bit set and a known value; A5/88 differs from 88.
+  const data = bytes("70 0B 9F 36 02 10 8A 82 01 40 88 01 02 A5 03 88 01 01");
+  const t = tlv(data, {
+    tags: {
+      "9F36": { name: "Counter", meaning: (v) => String(v[0] * 256 + v[1]) },
+      "82": { name: "Profile", fields: (v) => { const b = new Bits(v); b.skip(1); return [b.field("Signed", 1, { 0: "No", 1: "Yes" })]; } },
+      "88": { name: "Mode", meaning: { "02": "Two" } },
+      "a5/88": "Inner",
+      "A5": "Template",
+    },
+    reference: "Book 3",
+  });
+  expect(checkTree(t, data).name).toBe("BER-TLV");
+  const [rec, tmpl] = t.children;
+  const [counter, profile, mode] = rec.children;
+  expect([counter.name, counter.meaning, counter.reference]).toEqual(["Counter", "4234", "Book 3"]);
+  expect(counter.value).toEqual(bytes("10 8A"));
+  expect(profile.children[0].bits).toEqual([73, 1]);
+  expect(profile.children[0].meaning).toBe("Yes");
+  expect([mode.name, mode.meaning]).toEqual(["Mode", "Two"]);
+  expect([tmpl.name, tmpl.children[0].name]).toEqual(["Template", "Inner"]);
+  expect(rec.name).toBe("Tag 70, application class");
+  expect(values(t)["Tag 70, application class"].Counter).toEqual(bytes("10 8A"));
+  // Mistakes say where they are.
+  expect(() => tlv(data, { tag: {} })).toThrow('unknown option "tag"');
+  expect(() => tlv(data, { tags: { "9F3": "X" } })).toThrow('tags["9F3"]: a key is a tag in hex');
+  expect(() => tlv(data, { tags: { "82": { label: "X" } } })).toThrow('unknown key "label"');
+  expect(() => tlv(data, { tags: { "82": { meaning: 3 } } })).toThrow("meaning is 3");
+  expect(() => tlv(data, { tags: { "82": { fields: (v) => [{ name: "Far", bytes: [0, 2] }] } } })).toThrow("tlv: 82 > Far: bytes [0, 2] go past the value's 1 byte");
+  expect(() => tlv(data, { tags: { "9F36": { meaning: (v) => v.nope.x } } })).toThrow("tlv: 9F36: ");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+}
+
+#[test]
+fn text_reads_and_writes_as_utf8() {
+    let dir = folder("text");
+    let r = run(
+        &card(),
+        &dir,
+        r#"
+import { bytes, expect, fromText, toText } from "apdustudio";
+export default function () {
+  expect(fromText("1PAY.SYS.DDF01")).toEqual(bytes("31 50 41 59 2E 53 59 53 2E 44 44 46 30 31"));
+  expect(fromText("é€😀")).toEqual(bytes("C3 A9 E2 82 AC F0 9F 98 80"));
+  expect(toText("C3 A9 E2 82 AC F0 9F 98 80")).toBe("é€😀");
+  expect(toText("41 FF 42 C3")).toBe("A�B�");
+  expect(toText("C0 80")).toBe("��");
+  expect(() => bytes("1PAY")).toThrow("fromText gives a text's bytes");
+  expect(() => fromText(3)).toThrow("fromText takes text");
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+}
+
+#[test]
+fn shown_values_and_forms_reach_the_host() {
+    let dir = folder("show");
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        r#"
+import { Bits, bytes, expect } from "apdustudio";
+import { show, form } from "apdustudio/ui";
+export default function () {
+  const v = form("Holder", { name: { label: "Name" }, pin: { type: "hex", bytes: 2 } });
+  expect(v.name).toBe("Ann");
+  expect(v.pin).toEqual(bytes("1234"));
+  show(bytes("01 02"), "Two bytes");
+  const d = bytes("A5");
+  show({ name: "R", children: [new Bits(d).field("X", 4)] }, { title: "Tree", bytes: d });
+  show([{ a: 1, b: bytes("FF") }, { a: 2, c: "x" }], "Rows");
+  show({ k: 1 });
+  show("hello");
+  expect(() => show({ name: "Bad", bits: [0, 9] }, { bytes: "00" })).toThrow("go past the 8 bits");
+  expect(() => form("Nothing", {})).toThrow("no field to ask");
+}
+"#,
+    )
+    .unwrap();
+    let r = run_with(&card(), &p, 1, Options::default(), |h| {
+        h.answers.insert("name".into(), "Ann".into());
+        h.answers.insert("pin".into(), "12 34".into());
+    });
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert_eq!(r.host.asked, ["Name", "pin"]);
+    let shown = &r.host.shown;
+    assert_eq!(shown[0], ("Two bytes".into(), View::Bytes(vec![1, 2])));
+    let View::Tree { source, tree } = &shown[1].1 else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(source, &[0xA5]);
+    assert_eq!(tree.children[0].at, Span::Bits { first: 0, len: 4 });
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        shown[2].1,
+        View::Table {
+            columns: s(&["a", "b", "c"]),
+            rows: vec![s(&["1", "FF", ""]), s(&["2", "", "x"])],
+        }
+    );
+    assert_eq!(
+        shown[3],
+        (
+            String::new(),
+            View::Table {
+                columns: s(&["Name", "Value"]),
+                rows: vec![s(&["k", "1"])],
+            }
+        )
+    );
+    assert_eq!(shown[4], (String::new(), View::Text("hello".into())));
+    assert!(r.report.contains("    show    Two bytes\n"), "{}", r.report);
+    assert!(r.report.contains("0000  01 02"), "{}", r.report);
+    assert!(r.report.contains("a  b   c\n"), "{}", r.report);
 }
