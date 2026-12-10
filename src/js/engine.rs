@@ -31,9 +31,10 @@ const THREAD_STACK: usize = 16 << 20;
 const JS_STACK: usize = 8 << 20;
 
 /// ApduStudio's modules: their names and sources.
-const BUILT_IN: [(&str, &str); 5] = [
+const BUILT_IN: [(&str, &str); 6] = [
     ("apdustudio", include_str!("lib/apdustudio.js")),
     ("apdustudio/crypto", include_str!("lib/crypto.js")),
+    ("apdustudio/decode", include_str!("lib/decode.js")),
     ("apdustudio/ui", include_str!("lib/ui.js")),
     ("apdustudio/fs", include_str!("lib/fs.js")),
     (CONSOLE, include_str!("lib/console.js")),
@@ -168,6 +169,8 @@ pub(super) struct State {
     pub places: RefCell<Places>,
     /// The default function is running: the card and questions may be used.
     pub running: Cell<bool>,
+    /// The engine of the registered decoders: they only read the exchanges.
+    pub decoder: bool,
 }
 
 // SAFETY: State holds no JavaScript value, so it lives as long as anything.
@@ -177,8 +180,23 @@ unsafe impl<'js> JsLifetime<'js> for State {
 
 /// Why a call fails after Stop.
 const STOPPED: &str = "the run was stopped";
+/// Why a registered decoder can't send, ask or write.
+pub(super) const FOR_SCRIPTS: &str =
+    "a registered decoder only reads the exchanges: that is for scripts";
 
 impl State {
+    /// The registered decoders' state: `tx` gets their console's lines.
+    pub(super) fn for_decoders(tx: Sender<Request>, places: Places) -> State {
+        State {
+            tx,
+            stop: Arc::new(AtomicBool::new(false)),
+            deadline: None,
+            places: RefCell::new(places),
+            running: Cell::new(false),
+            decoder: true,
+        }
+    }
+
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed) || self.deadline.is_some_and(|d| Instant::now() >= d)
     }
@@ -187,6 +205,9 @@ impl State {
     pub fn call<T>(&self, make: impl FnOnce(Sender<T>) -> Request) -> Result<T, String> {
         if self.stopped() {
             return Err(STOPPED.into());
+        }
+        if self.decoder {
+            return Err(FOR_SCRIPTS.into());
         }
         let (tx, rx) = mpsc::channel();
         self.tx.send(make(tx)).map_err(|_| STOPPED.to_string())?;
@@ -202,6 +223,9 @@ impl State {
 
     /// Err while the script loads: `what` (the card, a question) needs the default function.
     pub fn need_run(&self, what: &str) -> Result<(), String> {
+        if self.decoder {
+            return Err(format!("{what}: {FOR_SCRIPTS}"));
+        }
         if self.running.get() {
             Ok(())
         } else {
@@ -225,8 +249,8 @@ impl State {
 }
 
 /// Finds the scripts' modules.
-struct Modules {
-    libs: Vec<PathBuf>,
+pub(super) struct Modules {
+    pub(super) libs: Vec<PathBuf>,
 }
 
 fn is_built_in(name: &str) -> bool {
@@ -249,7 +273,7 @@ fn find_file(p: &Path) -> Option<PathBuf> {
 }
 
 /// The name of the module `name` imported from `base`; Err says why there is none.
-fn resolve(base: &str, name: &str, libs: &[PathBuf]) -> Result<String, String> {
+pub(super) fn resolve(base: &str, name: &str, libs: &[PathBuf]) -> Result<String, String> {
     if BUILT_IN.iter().any(|(n, _)| *n == name) && name != CONSOLE {
         return Ok(name.to_string());
     }
@@ -260,12 +284,9 @@ fn resolve(base: &str, name: &str, libs: &[PathBuf]) -> Result<String, String> {
             Err("it is ApduStudio's own: import from \"apdustudio\" and its modules".into())
         };
     }
-    if name == "apdustudio/decode" {
-        return Err("apdustudio/decode comes with ApduStudio 1.3.0".into());
-    }
     if is_built_in(name) {
         return Err(
-            "ApduStudio's modules are apdustudio, apdustudio/crypto, apdustudio/ui and apdustudio/fs"
+            "ApduStudio's modules are apdustudio, apdustudio/crypto, apdustudio/decode, apdustudio/ui and apdustudio/fs"
                 .into(),
         );
     }
@@ -364,6 +385,7 @@ fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) 
             deadline,
             places: RefCell::new(places),
             running: Cell::new(false),
+            decoder: false,
         };
         if ctx.store_userdata(state).is_err() {
             return End::NotStarted("the JavaScript engine can't start".into());
@@ -390,14 +412,7 @@ fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) 
 }
 
 fn load_and_call<'js>(ctx: &Ctx<'js>, path: &Path) -> rquickjs::Result<End> {
-    // The console global first, for the script's top level too.
-    let (_, p) = Module::declare(
-        ctx.clone(),
-        "apdustudio:setup",
-        "import \"apdustudio:console\";",
-    )?
-    .eval()?;
-    p.finish::<()>()?;
+    set_console(ctx)?;
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -458,6 +473,17 @@ fn load_and_call<'js>(ctx: &Ctx<'js>, path: &Path) -> rquickjs::Result<End> {
             Err(_) => return Ok(End::Stopped),
         }
     }
+}
+
+/// Sets the console global, for the top level of the modules too.
+pub(super) fn set_console(ctx: &Ctx) -> rquickjs::Result<()> {
+    let (_, p) = Module::declare(
+        ctx.clone(),
+        "apdustudio:setup",
+        "import \"apdustudio:console\";",
+    )?
+    .eval()?;
+    p.finish::<()>()
 }
 
 /// Calls the default function; an `async` one is run to its end.
@@ -528,7 +554,7 @@ fn read_params(ns: &Object) -> Result<Vec<Field>, String> {
 }
 
 /// The end of a run that threw `e`.
-fn failure<'js>(ctx: &Ctx<'js>, e: rquickjs::Error) -> End {
+pub(super) fn failure<'js>(ctx: &Ctx<'js>, e: rquickjs::Error) -> End {
     let (name, message, stack) = match e {
         rquickjs::Error::Exception => {
             let v = ctx.catch();
@@ -638,9 +664,13 @@ mod tests {
             .unwrap_err()
             .contains("ApduStudio's own"));
         assert_eq!(resolve("apdustudio/ui", NATIVE, &libs), Ok(NATIVE.into()));
-        assert!(resolve(&base, "apdustudio/decode", &libs)
+        assert_eq!(
+            resolve(&base, "apdustudio/decode", &libs),
+            Ok("apdustudio/decode".into())
+        );
+        assert!(resolve(&base, "apdustudio/nothing", &libs)
             .unwrap_err()
-            .contains("1.3.0"));
+            .contains("apdustudio/decode"));
         assert_eq!(
             resolve(&base, "./helper.js", &libs),
             Ok(module_name(&dir.join("helper.js")))

@@ -9,68 +9,216 @@
 //! Values outside what the standards define are said to be so, never guessed. The texts are
 //! written here from the standards' values; none is copied from them.
 
+use std::borrow::Cow;
+
 use crate::iso;
 
-/// One decoded field, possibly with sub-fields.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a field lies in the bytes it was decoded from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Span {
+    /// Nowhere: a field that groups others, or stands for missing bytes.
+    #[default]
+    None,
+    /// `len` bytes from byte `first`.
+    Bytes { first: usize, len: usize },
+    /// `len` bits from bit `first`, counted from the first byte's most significant bit.
+    Bits { first: usize, len: usize },
+}
+
+impl Span {
+    pub fn bytes(first: usize, len: usize) -> Span {
+        Span::Bytes { first, len }
+    }
+
+    /// The same place in bytes that start `by` bytes earlier.
+    pub fn shifted(self, by: usize) -> Span {
+        match self {
+            Span::None => Span::None,
+            Span::Bytes { first, len } => Span::Bytes {
+                first: first + by,
+                len,
+            },
+            Span::Bits { first, len } => Span::Bits {
+                first: first + 8 * by,
+                len,
+            },
+        }
+    }
+
+    /// The bytes it covers in `source` (for bits, every byte they touch), as far as `source`
+    /// goes.
+    pub fn slice(self, source: &[u8]) -> &[u8] {
+        let (from, to) = match self {
+            Span::None => return &[],
+            Span::Bytes { first, len } => (first, first.saturating_add(len)),
+            Span::Bits { first, len: 0 } => (first / 8, first / 8),
+            Span::Bits { first, len } => (first / 8, (first + len - 1) / 8 + 1),
+        };
+        let to = to.min(source.len());
+        source.get(from.min(to)..to).unwrap_or_default()
+    }
+
+    /// A bit field's bits in `source`, in binary, grouped by four from the first one
+    /// ("0110 1001 01"), and their value when it fits in 64 bits. None for bytes.
+    pub fn bits(self, source: &[u8]) -> Option<(String, Option<u64>)> {
+        let Span::Bits { first, len } = self else {
+            return None;
+        };
+        let mut digits = String::new();
+        let mut value = Some(0u64);
+        for (k, i) in (first..first.saturating_add(len)).enumerate() {
+            let byte = *source.get(i / 8)?;
+            let bit = (byte >> (7 - i % 8)) & 1;
+            if k > 0 && k % 4 == 0 {
+                digits.push(' ');
+            }
+            digits.push(if bit == 1 { '1' } else { '0' });
+            value = value
+                .and_then(|v| v.checked_mul(2))
+                .map(|v| v | u64::from(bit));
+        }
+        Some((digits, if len <= 64 { value } else { None }))
+    }
+
+    /// As the detail's first column shows it: the bytes in hex, or "bits 12 to 25".
+    pub fn text(self, source: &[u8]) -> String {
+        match self {
+            Span::Bits { first, len: 1 } => format!("bit {first}"),
+            Span::Bits { first, len } => format!("bits {first} to {}", first + len.max(1) - 1),
+            _ => hex(self.slice(source)),
+        }
+    }
+}
+
+/// The raw value of a field, as a library's decoder gives it (`Field.value` in JavaScript).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Number(f64),
+    /// A BigInt, in decimal.
+    Integer(String),
+    Text(String),
+    Bool(bool),
+    Bytes(Vec<u8>),
+}
+
+impl Value {
+    /// As the detail shows it: a whole number without decimals, bytes in hex.
+    pub fn text(&self) -> String {
+        match self {
+            Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", *n as i64),
+            Value::Number(n) => n.to_string(),
+            Value::Integer(i) => i.clone(),
+            Value::Text(t) => t.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Bytes(b) => hex(b),
+        }
+    }
+}
+
+/// One decoded field, possibly with sub-fields: the tree the detail shows, the same for the
+/// decoders built in here and for the JavaScript libraries' (`Field` in `apdustudio.d.ts`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// The bytes it covers, in hex ("3B", "96", "80 5A ...").
-    pub bytes: String,
     pub name: String,
+    /// The raw value, when the decoder gives it.
+    pub value: Option<Value>,
+    /// What it means, as shown.
     pub meaning: String,
+    /// Where it lies in the bytes decoded.
+    pub at: Span,
     /// Where the standard defines it ("ISO/IEC 7816-3 §8.3").
-    pub reference: &'static str,
+    pub reference: Cow<'static, str>,
+    /// Why the bytes break the standard (a wrong TCK, a missing byte, bytes past the end).
+    pub problem: Option<String>,
     pub children: Vec<Field>,
-    /// The bytes break the standard (a wrong TCK, a missing byte, bytes past the end).
-    pub problem: bool,
+}
+
+impl Field {
+    /// What the detail's third column shows: the meaning, else the value; and why the bytes
+    /// break the standard, when the meaning doesn't say it.
+    pub fn shown(&self) -> String {
+        let base = match &self.value {
+            Some(v) if self.meaning.is_empty() => v.text(),
+            _ => self.meaning.replace('\n', " "),
+        };
+        match &self.problem {
+            Some(p) if *p != self.meaning && base.is_empty() => p.clone(),
+            Some(p) if *p != self.meaning => format!("{base} ({p})"),
+            _ => base,
+        }
+    }
+
+    /// The same field and its children in bytes that start `by` bytes earlier.
+    pub fn shifted(mut self, by: usize) -> Field {
+        self.at = self.at.shifted(by);
+        self.children = shift(self.children, by);
+        self
+    }
+}
+
+/// Fields decoded from a part of some bytes, placed in the whole: the part starts at `by`.
+pub fn shift(fields: Vec<Field>, by: usize) -> Vec<Field> {
+    fields.into_iter().map(|f| f.shifted(by)).collect()
 }
 
 /// The name of a response's status word field.
 pub const SW: &str = "SW1 SW2";
+/// The name of a response's data field.
+pub const DATA: &str = "Data";
 
 /// Widest bytes column in `to_text` (8 bytes); longer bytes push their row's other columns on.
 const TEXT_BYTES: usize = 3 * 8 - 1;
 
-/// Fields as plain text, one per line, in the detail's columns: the bytes (in full), the name
-/// (indented two spaces a level), the meaning, then the standard's clause in brackets. Each
-/// column is padded to its widest entry, the bytes column to 8 bytes at most.
-pub fn to_text(fields: &[Field]) -> String {
-    fn rows<'a>(fs: &'a [Field], depth: usize, out: &mut Vec<(&'a Field, String)>) {
+/// Fields decoded from `source`, as plain text, one per line, in the detail's columns: the
+/// bytes (in full, or the bits), the name (indented two spaces a level), the meaning, then the
+/// standard's clause in brackets. Each column is padded to its widest entry, the bytes column
+/// to 8 bytes at most.
+pub fn to_text(fields: &[Field], source: &[u8]) -> String {
+    fn rows(fs: &[Field], depth: usize, source: &[u8], out: &mut Vec<[String; 4]>) {
         for f in fs {
-            out.push((f, format!("{}{}", "  ".repeat(depth), f.name)));
+            out.push([
+                f.at.text(source),
+                format!("{}{}", "  ".repeat(depth), f.name),
+                f.shown(),
+                f.reference.to_string(),
+            ]);
             // As deep as the detail shows them.
-            if depth < 4 {
-                rows(&f.children, depth + 1, out);
+            if depth < MAX_DEPTH {
+                rows(&f.children, depth + 1, source, out);
             }
         }
     }
     let mut all = Vec::new();
-    rows(fields, 0, &mut all);
+    rows(fields, 0, source, &mut all);
     let bytes_w = all
         .iter()
-        .map(|(f, _)| f.bytes.chars().count())
+        .map(|r| r[0].chars().count())
         .max()
         .unwrap_or(0)
         .min(TEXT_BYTES);
-    let name_w = all
-        .iter()
-        .map(|(_, n)| n.chars().count())
-        .max()
-        .unwrap_or(0);
+    let name_w = all.iter().map(|r| r[1].chars().count()).max().unwrap_or(0);
     let mut s = String::new();
-    for (f, name) in all {
-        let mut line = format!(
-            "{:bytes_w$}  {name:name_w$}  {}",
-            f.bytes,
-            f.meaning.replace('\n', " ")
-        );
-        if !f.reference.is_empty() {
-            line.push_str(&format!("  [{}]", f.reference));
+    for [bytes, name, meaning, reference] in all {
+        let mut line = format!("{bytes:bytes_w$}  {name:name_w$}  {meaning}");
+        if !reference.is_empty() {
+            line.push_str(&format!("  [{reference}]"));
         }
         s.push_str(line.trim_end());
         s.push('\n');
     }
     s
+}
+
+/// How deep the detail, its text and the log show a tree: a library's decoder may nest more.
+pub const MAX_DEPTH: usize = 8;
+
+/// "1 byte", "2 bytes".
+pub fn count_bytes(n: usize) -> String {
+    if n == 1 {
+        "1 byte".into()
+    } else {
+        format!("{n} bytes")
+    }
 }
 
 fn hex(b: &[u8]) -> String {
@@ -80,33 +228,46 @@ fn hex(b: &[u8]) -> String {
         .join(" ")
 }
 
+/// A field of the bytes at `at`.
 pub(crate) fn field(
-    bytes: &[u8],
+    at: Span,
     name: impl Into<String>,
     meaning: impl Into<String>,
     reference: &'static str,
 ) -> Field {
     Field {
-        bytes: hex(bytes),
         name: name.into(),
+        value: None,
         meaning: meaning.into(),
-        reference,
+        at,
+        reference: Cow::Borrowed(reference),
+        problem: None,
         children: Vec::new(),
-        problem: false,
     }
 }
 
-/// A field whose bytes break the standard.
+/// A field whose bytes break the standard: its meaning says why.
 fn problem(
-    bytes: &[u8],
+    at: Span,
     name: impl Into<String>,
     meaning: impl Into<String>,
     reference: &'static str,
 ) -> Field {
-    Field {
-        problem: true,
-        ..field(bytes, name, meaning, reference)
-    }
+    let mut f = field(at, name, meaning, reference);
+    f.problem = Some(f.meaning.clone());
+    f
+}
+
+/// `n` bytes from `first`.
+fn at(first: usize, n: usize) -> Span {
+    Span::bytes(first, n)
+}
+
+/// Where `part`, a slice of `whole`, starts in it.
+pub(crate) fn offset_in(whole: &[u8], part: &[u8]) -> usize {
+    (part.as_ptr() as usize)
+        .saturating_sub(whole.as_ptr() as usize)
+        .min(whole.len())
 }
 
 const ISO3_ATR: &str = "ISO/IEC 7816-3 §8.2";
@@ -289,11 +450,13 @@ fn interface_meaning(letter: char, i: usize, t: u8, b: u8) -> (String, &'static 
 /// Decodes an ATR.
 pub fn atr(atr: &[u8]) -> Vec<Field> {
     let mut out = Vec::new();
+    // Where the bytes left start.
+    let here = |rest: &[u8]| atr.len() - rest.len();
     let Some((&ts, rest)) = atr.split_first() else {
         return out;
     };
     out.push(field(
-        &[ts],
+        at(0, 1),
         "TS",
         match ts {
             0x3B => "Direct convention",
@@ -307,7 +470,7 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
     };
     let k = usize::from(t0 & 0x0F);
     out.push(field(
-        &[t0],
+        at(1, 1),
         "T0",
         format!("{} historical bytes; {}", k, present_list(t0, 1)),
         ISO3_ATR,
@@ -323,9 +486,10 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
             if y & bit == 0 {
                 continue;
             }
+            let p = here(rest);
             let Some((&b, r)) = rest.split_first() else {
                 out.push(problem(
-                    &[],
+                    Span::None,
                     "Malformed",
                     "The ATR ends inside its interface bytes",
                     ISO3_ATR,
@@ -338,7 +502,7 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
                 let t = b & 0x0F;
                 protocols.push(t);
                 out.push(field(
-                    &[b],
+                    at(p, 1),
                     name,
                     format!("{}; {}", protocol_name(t), present_list(b, i + 1)),
                     ISO3_ATR,
@@ -346,7 +510,7 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
                 td = Some(b);
             } else {
                 let (meaning, reference) = interface_meaning(letter, i, t_of_group, b);
-                out.push(field(&[b], name, meaning, reference));
+                out.push(field(at(p, 1), name, meaning, reference));
             }
         }
         match td {
@@ -362,21 +526,22 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
         }
     }
     // Historical bytes.
+    let h_at = here(rest);
     let hist = rest.get(..k.min(rest.len())).unwrap_or_default();
     rest = rest.get(hist.len()..).unwrap_or_default();
     if !hist.is_empty() {
         let mut h = field(
-            hist,
+            at(h_at, hist.len()),
             "Historical bytes",
-            format!("{} bytes", hist.len()),
+            count_bytes(hist.len()),
             ISO4_HIST,
         );
-        h.children = historical(hist);
+        h.children = shift(historical(hist), h_at);
         out.push(h);
     }
     if hist.len() < k {
         out.push(problem(
-            &[],
+            Span::None,
             "Malformed",
             format!("{} historical bytes missing", k - hist.len()),
             ISO3_ATR,
@@ -384,29 +549,31 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
     }
     // TCK: present unless only T=0 is indicated.
     let needs_tck = protocols.iter().any(|t| *t != 0);
+    let p = here(rest);
     match (rest.split_first(), needs_tck) {
-        (Some((&tck, extra)), true) => {
+        (Some((_, extra)), true) => {
             let sum = atr
                 .get(1..)
                 .unwrap_or_default()
                 .iter()
                 .fold(0u8, |a, b| a ^ b);
-            out.push(Field {
-                problem: sum != 0,
-                ..field(
-                    &[tck],
-                    "TCK",
-                    if sum == 0 {
-                        "Check byte: correct (the XOR from T0 to TCK is 0)".to_string()
-                    } else {
-                        format!("Check byte: wrong (the XOR from T0 to TCK is {sum:02X}, not 00)")
-                    },
-                    ISO3_ATR,
-                )
-            });
+            let mut f = field(
+                at(p, 1),
+                "TCK",
+                if sum == 0 {
+                    "Check byte: correct (the XOR from T0 to TCK is 0)".to_string()
+                } else {
+                    format!("Check byte: wrong (the XOR from T0 to TCK is {sum:02X}, not 00)")
+                },
+                ISO3_ATR,
+            );
+            if sum != 0 {
+                f.problem = Some(f.meaning.clone());
+            }
+            out.push(f);
             if !extra.is_empty() {
                 out.push(problem(
-                    extra,
+                    at(p + 1, extra.len()),
                     "Malformed",
                     "Bytes after the end of the ATR",
                     ISO3_ATR,
@@ -414,13 +581,13 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
             }
         }
         (None, true) => out.push(problem(
-            &[],
+            Span::None,
             "TCK",
             "Missing (required when a protocol other than T=0 is indicated)",
             ISO3_ATR,
         )),
         (Some(_), false) => out.push(problem(
-            rest,
+            at(p, rest.len()),
             "Malformed",
             "Bytes after the end of the ATR (no TCK with T=0 only)",
             ISO3_ATR,
@@ -471,36 +638,36 @@ fn historical(h: &[u8]) -> Vec<Field> {
     match cat {
         0x80 => {
             out.push(field(
-                &[cat],
+                at(0, 1),
                 "Category indicator",
                 "COMPACT-TLV data objects follow",
                 ISO4_HIST,
             ));
-            out.extend(compact_tlv(body));
+            out.extend(shift(compact_tlv(body), 1));
         }
         0x00 => {
             out.push(field(
-                &[cat],
+                at(0, 1),
                 "Category indicator",
                 "COMPACT-TLV data objects, then a 3-byte status indicator",
                 ISO4_HIST,
             ));
             let n = body.len().saturating_sub(3);
-            out.extend(compact_tlv(body.get(..n).unwrap_or_default()));
+            out.extend(shift(compact_tlv(body.get(..n).unwrap_or_default()), 1));
             if let Some(st) = body.get(n..).filter(|s| s.len() == 3) {
-                out.push(status_indicator(st));
+                out.push(status_indicator(st).shifted(1 + n));
             }
         }
         0x10 => {
             out.push(field(
-                &[cat],
+                at(0, 1),
                 "Category indicator",
                 "A DIR data reference follows",
                 ISO4_HIST,
             ));
             if !body.is_empty() {
                 out.push(field(
-                    body,
+                    at(1, body.len()),
                     "DIR data reference",
                     "Reference of the card's DIR data",
                     ISO4_HIST,
@@ -508,13 +675,13 @@ fn historical(h: &[u8]) -> Vec<Field> {
             }
         }
         0x81..=0x8F => out.push(field(
-            h,
+            at(0, h.len()),
             "Category indicator",
             "Reserved for future use",
             ISO4_HIST,
         )),
         _ => out.push(field(
-            h,
+            at(0, h.len()),
             "Proprietary",
             "Category indicator outside ISO/IEC 7816-4: the content is the issuer's",
             ISO4_HIST,
@@ -523,26 +690,28 @@ fn historical(h: &[u8]) -> Vec<Field> {
     out
 }
 
-fn compact_tlv(mut b: &[u8]) -> Vec<Field> {
+fn compact_tlv(data: &[u8]) -> Vec<Field> {
     let mut out = Vec::new();
+    let mut b = data;
     while let Some((&tl, rest)) = b.split_first() {
+        let off = data.len() - b.len();
         let tag = tl >> 4;
         let len = usize::from(tl & 0x0F);
         let Some(value) = rest.get(..len) else {
             out.push(problem(
-                b,
+                at(off, b.len()),
                 "Malformed",
                 "A COMPACT-TLV object runs past the historical bytes",
                 ISO4_HIST,
             ));
             break;
         };
-        let all = b.get(..=len).unwrap_or_default();
+        let all = at(off, len + 1);
         let name = compact_tlv_name(tag);
         let mut f = match tag {
             0x7 => {
                 let mut f = field(all, name, hex(value), ISO4_HIST);
-                f.children = card_capabilities(value);
+                f.children = shift(card_capabilities(value), off + 1);
                 f
             }
             0x8 => {
@@ -568,7 +737,7 @@ fn status_indicator(v: &[u8]) -> Field {
         [lcs, a, b] => format!("Life cycle status 0x{lcs:02X}, SW {a:02X}{b:02X}"),
         _ => hex(v),
     };
-    field(v, "Status indicator", meaning, ISO4_HIST)
+    field(at(0, v.len()), "Status indicator", meaning, ISO4_HIST)
 }
 
 fn card_capabilities(v: &[u8]) -> Vec<Field> {
@@ -584,11 +753,16 @@ fn card_capabilities(v: &[u8]) -> Vec<Field> {
             (0x02, "record number supported"),
             (0x01, "record identifier supported"),
         ];
-        out.push(field(&[b], "Selection methods", bits(b, &flags), ISO4_HIST));
+        out.push(field(
+            at(0, 1),
+            "Selection methods",
+            bits(b, &flags),
+            ISO4_HIST,
+        ));
     }
     if let Some(&b) = v.get(1) {
         out.push(field(
-            &[b],
+            at(1, 1),
             "Data coding byte",
             format!("0x{b:02X}"),
             ISO4_HIST,
@@ -610,7 +784,7 @@ fn card_capabilities(v: &[u8]) -> Vec<Field> {
         };
         parts.push(channels.into());
         parts.push(format!("up to {} logical channels", (b & 0x07) + 1));
-        out.push(field(&[b], "Third byte", parts.join(", "), ISO4_HIST));
+        out.push(field(at(2, 1), "Third byte", parts.join(", "), ISO4_HIST));
     }
     out
 }
@@ -671,12 +845,7 @@ fn contactless(atr: &[u8]) -> Option<Field> {
     }
     let n = usize::from(t0 & 0x0F);
     let h = hist.get(..n)?;
-    let mut f = field(
-        atr.get(..4).unwrap_or_default(),
-        "Contactless card",
-        "",
-        PCSC3,
-    );
+    let mut f = field(at(0, 4), "Contactless card", "", PCSC3);
     if let [0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, ss, n1, n2, ..] = h {
         let nn = u16::from_be_bytes([*n1, *n2]);
         f.meaning = format!(
@@ -685,20 +854,15 @@ fn contactless(atr: &[u8]) -> Option<Field> {
             storage_card(nn)
         );
         f.children = vec![
-            field(&[*ss], "Standard (SS)", storage_standard(*ss), PCSC3_SUP),
-            field(&[*n1, *n2], "Card name (NN)", storage_card(nn), PCSC3_SUP),
+            field(at(12, 1), "Standard (SS)", storage_standard(*ss), PCSC3_SUP),
+            field(at(13, 2), "Card name (NN)", storage_card(nn), PCSC3_SUP),
         ];
-    } else if let [a0, a1, a2, a3, p0, p1, p2, mbli] = h {
+    } else if let [_, _, _, _, p0, p1, p2, mbli] = h {
         f.meaning = "ISO/IEC 14443-4 card, probably type B: the reader copied the ATQB".into();
         f.children = vec![
+            field(at(4, 4), "Application data", "From the ATQB", PCSC3),
             field(
-                &[*a0, *a1, *a2, *a3],
-                "Application data",
-                "From the ATQB",
-                PCSC3,
-            ),
-            field(
-                &[*p0, *p1, *p2],
+                at(8, 3),
                 "Protocol info",
                 format!(
                     "Bit rates 0x{p0:02X}; frame size index {}, protocol type {}; FWI {}",
@@ -709,7 +873,7 @@ fn contactless(atr: &[u8]) -> Option<Field> {
                 PCSC3,
             ),
             field(
-                &[*mbli],
+                at(11, 1),
                 "MBLI and CID",
                 format!("MBLI {}, CID {}", mbli >> 4, mbli & 0x0F),
                 PCSC3,
@@ -764,7 +928,7 @@ fn class(cla: u8) -> Field {
         0x20..=0x3F => "Reserved for future use".to_string(),
         _ => "Proprietary class: its commands are the card issuer's".to_string(),
     };
-    field(&[cla], "CLA", meaning, ISO4_CLA)
+    field(at(0, 1), "CLA", meaning, ISO4_CLA)
 }
 
 fn pcsc_pseudo(ins: u8, p1: u8) -> Option<String> {
@@ -785,8 +949,8 @@ fn pcsc_pseudo(ins: u8, p1: u8) -> Option<String> {
 fn p1p2(cla: u8, ins: u8, p1: u8, p2: u8) -> Vec<Field> {
     if cla == 0xFF || cla & 0x80 != 0 {
         return vec![
-            field(&[p1], "P1", "Defined by the command", ISO4_CMD),
-            field(&[p2], "P2", "Defined by the command", ISO4_CMD),
+            field(at(2, 1), "P1", "Defined by the command", ISO4_CMD),
+            field(at(3, 1), "P2", "Defined by the command", ISO4_CMD),
         ];
     }
     let (m1, m2) = match ins {
@@ -914,8 +1078,8 @@ fn p1p2(cla: u8, ins: u8, p1: u8, p2: u8) -> Vec<Field> {
         ),
     };
     vec![
-        field(&[p1], "P1", m1, ISO4_CMD),
-        field(&[p2], "P2", m2, ISO4_CMD),
+        field(at(2, 1), "P1", m1, ISO4_CMD),
+        field(at(3, 1), "P2", m2, ISO4_CMD),
     ]
 }
 
@@ -923,7 +1087,7 @@ fn p1p2(cla: u8, ins: u8, p1: u8, p2: u8) -> Vec<Field> {
 pub fn command(apdu: &[u8]) -> Vec<Field> {
     let Some(c) = iso::parse_command(apdu) else {
         return vec![field(
-            apdu,
+            at(0, apdu.len()),
             "Command",
             format!(
                 "{} bytes: no ISO/IEC 7816-4 case matches this length",
@@ -950,7 +1114,7 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
         }
     };
     out.push(field(
-        &[c.ins],
+        at(1, 1),
         "INS",
         ins_meaning,
         if c.cla == 0xFF { PCSC3_SUP } else { ISO4_CMD },
@@ -966,7 +1130,7 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
     // Each part shows its own bytes: Lc (1 byte, or 00 and 2 bytes when extended), the data,
     // then Le (what is left).
     let mut b = field(
-        &[],
+        Span::None,
         "Body",
         format!("Case {case}, {length} lengths"),
         ISO4_CMD,
@@ -974,22 +1138,25 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
     let mut le_at = 4usize;
     if let Some(lc) = c.lc {
         let lc_len = if c.extended { 3 } else { 1 };
-        let lc_bytes = apdu.get(4..4 + lc_len).unwrap_or_default();
         b.children.push(field(
-            lc_bytes,
+            at(4, lc_len),
             "Lc",
-            format!("{lc} bytes of data"),
+            format!("{} of data", count_bytes(lc)),
             ISO4_CMD,
         ));
-        b.children
-            .push(field(c.data, "Data", format!("{lc} bytes"), ISO4_CMD));
+        b.children.push(field(
+            at(4 + lc_len, c.data.len()),
+            "Data",
+            count_bytes(lc),
+            ISO4_CMD,
+        ));
         le_at = 4 + lc_len + c.data.len();
     }
     if let Some(le) = c.le {
         b.children.push(field(
-            apdu.get(le_at..).unwrap_or_default(),
+            at(le_at, apdu.len().saturating_sub(le_at)),
             "Le",
-            format!("Up to {le} bytes expected back"),
+            format!("Up to {} expected back", count_bytes(le)),
             ISO4_CMD,
         ));
     }
@@ -997,7 +1164,7 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
         out.push(b);
     } else {
         out.push(field(
-            &[],
+            Span::None,
             "Body",
             "Case 1: no data, no answer data expected",
             ISO4_CMD,
@@ -1008,14 +1175,45 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
 
 /// Decodes a response: its data and its status word.
 pub fn response(resp: &[u8]) -> Vec<Field> {
+    response_to(None, resp)
+}
+
+/// Whether `data`, the answer to `command`, is the data object GET DATA asked for (INS `CA`,
+/// P1-P2 its tag, ISO/IEC 7816-4): then it is BER-TLV, though its tag has no
+/// interindustry name.
+fn asked_object(command: Option<&[u8]>, data: &[u8]) -> bool {
+    let Some(&[cla, 0xCA, p1, p2]) = command.and_then(|c| c.first_chunk::<4>()) else {
+        return false;
+    };
+    let tag = if p1 == 0 {
+        u32::from(p2)
+    } else {
+        u32::from(u16::from_be_bytes([p1, p2]))
+    };
+    cla != 0xFF && crate::tlv::first_tag(data) == Some(tag)
+}
+
+/// An answer, status word included, decoded; `command`, the command it answers, tells what its
+/// data is when the data alone doesn't.
+pub fn response_to(command: Option<&[u8]>, resp: &[u8]) -> Vec<Field> {
     let Some((data, sw)) = resp.split_last_chunk::<2>() else {
-        return vec![field(resp, "Answer", "Shorter than a status word", ISO4_SW)];
+        return vec![field(
+            at(0, resp.len()),
+            "Answer",
+            "Shorter than a status word",
+            ISO4_SW,
+        )];
     };
     let mut out = Vec::new();
     if !data.is_empty() {
-        let mut d = field(&[], "Data", format!("{} bytes", data.len()), ISO4_SW);
-        if let Some(objects) = crate::tlv::decode(data) {
-            d.meaning = format!("{} bytes, read as BER-TLV", data.len());
+        let mut d = field(Span::None, DATA, count_bytes(data.len()), ISO4_SW);
+        let objects = if asked_object(command, data) {
+            crate::tlv::decode_any(data)
+        } else {
+            crate::tlv::decode(data)
+        };
+        if let Some(objects) = objects {
+            d.meaning = format!("{}, read as BER-TLV", count_bytes(data.len()));
             d.children = objects;
         }
         out.push(d);
@@ -1044,7 +1242,7 @@ pub fn response(resp: &[u8]) -> Vec<Field> {
         0x6C => meaning.push_str(&format!(". Send the command again with Le = {b:02X}")),
         _ => {}
     }
-    out.push(field(&[a, b], SW, meaning, ISO4_SW));
+    out.push(field(at(data.len(), 2), SW, meaning, ISO4_SW));
     out
 }
 
@@ -1081,12 +1279,17 @@ mod tests {
             find(h, "Category indicator").meaning,
             "COMPACT-TLV data objects follow"
         );
+        // Its bytes, placed in the whole ATR.
         assert_eq!(
-            find(h, "Card issuer's data").bytes,
+            find(h, "Card issuer's data").at.text(&a),
             "5A 48 80 C1 20 50 17 AE C1 1A 5C"
         );
         assert_eq!(find(h, "Status indicator").meaning, "SW 9000");
-        assert!(f.iter().all(|x| x.name != "TCK" && !x.problem), "{f:#?}");
+        assert_eq!(find(h, "Status indicator").at.text(&a), "82 90 00");
+        assert!(
+            f.iter().all(|x| x.name != "TCK" && x.problem.is_none()),
+            "{f:#?}"
+        );
     }
 
     #[test]
@@ -1095,15 +1298,16 @@ mod tests {
         let ok = crate::demo::ATR.to_vec();
         let f = atr(&ok);
         assert_eq!(
-            find(&f, "Historical bytes").bytes,
+            find(&f, "Historical bytes").at.text(&ok),
             "00 00 00 00 77 81 80 00"
         );
         assert!(find(&f, "TD2").meaning.starts_with("T=1"), "{f:#?}");
         assert!(find(&f, "TCK").meaning.contains("correct"));
         let mut bad = ok.clone();
         *bad.last_mut().unwrap() ^= 1;
-        assert!(find(&atr(&bad), "TCK").problem);
-        assert!(!find(&f, "TCK").problem);
+        assert!(find(&atr(&bad), "TCK").problem.is_some());
+        assert!(find(&f, "TCK").problem.is_none());
+        assert_eq!(find(&f, "TCK").at, Span::bytes(ok.len() - 1, 1));
         // T=1 interface bytes: TA3 IFSC, TB3 BWI/CWI, TC3 LRC.
         let t1 = [0x3B, 0x80, 0x81, 0x31, 0xFE, 0x45, 0x00];
         let f = atr(&t1);
@@ -1191,9 +1395,10 @@ mod tests {
 
     #[test]
     fn command_headers_decode_by_iso_7816_4() {
-        let f = command(&[
+        let select = [
             0x00, 0xA4, 0x04, 0x00, 0x07, 0xA0, 0, 0, 0, 0x04, 0x10, 0x10,
-        ]);
+        ];
+        let f = command(&select);
         assert!(find(&f, "CLA").meaning.contains("logical channel 0"));
         assert_eq!(find(&f, "INS").meaning, "SELECT");
         assert_eq!(find(&f, "P1").meaning, "Select by DF name");
@@ -1203,14 +1408,16 @@ mod tests {
         );
         assert_eq!(find(&f, "Body").meaning, "Case 3, short lengths");
         let body = &find(&f, "Body").children;
-        assert_eq!(find(body, "Lc").bytes, "07");
-        assert_eq!(find(body, "Data").bytes, "A0 00 00 00 04 10 10");
+        assert_eq!(find(body, "Lc").at.text(&select), "07");
+        assert_eq!(find(body, "Data").at.text(&select), "A0 00 00 00 04 10 10");
+        assert_eq!(find(&f, "Body").at, Span::None);
         // Case 4 extended: Lc 00 00 02, data, Le 01 00.
-        let f = command(&[0x00, 0x88, 0, 0, 0x00, 0x00, 0x02, 0xAB, 0xCD, 0x01, 0x00]);
+        let ext = [0x00, 0x88, 0, 0, 0x00, 0x00, 0x02, 0xAB, 0xCD, 0x01, 0x00];
+        let f = command(&ext);
         let body = &find(&f, "Body").children;
         assert_eq!(find(&f, "Body").meaning, "Case 4, extended lengths");
-        assert_eq!(find(body, "Lc").bytes, "00 00 02");
-        assert_eq!(find(body, "Le").bytes, "01 00");
+        assert_eq!(find(body, "Lc").at.text(&ext), "00 00 02");
+        assert_eq!(find(body, "Le").at.text(&ext), "01 00");
         let f = command(&[0x00, 0xB2, 0x01, 0x0C, 0x00]);
         assert_eq!(
             find(&f, "P2").meaning,
@@ -1235,6 +1442,27 @@ mod tests {
     }
 
     #[test]
+    fn the_object_get_data_asked_for_reads_as_ber_tlv() {
+        // 9F36 has no interindustry name: alone, the answer is only bytes.
+        let r = [0x9F, 0x36, 0x02, 0x10, 0x8A, 0x90, 0x00];
+        assert_eq!(find(&response(&r), "Data").meaning, "5 bytes");
+        let f = response_to(Some(&[0x80, 0xCA, 0x9F, 0x36, 0x00]), &r);
+        let d = find(&f, "Data");
+        assert_eq!(d.meaning, "5 bytes, read as BER-TLV");
+        assert_eq!(d.children[0].at, Span::bytes(0, 5));
+        // Another tag asked for, or a reader's GET DATA (class FF): not the object asked for.
+        let other = response_to(Some(&[0x80, 0xCA, 0x9F, 0x13, 0x00]), &r);
+        assert_eq!(find(&other, "Data").meaning, "5 bytes");
+        let reader = response_to(Some(&[0xFF, 0xCA, 0x9F, 0x36, 0x00]), &r);
+        assert_eq!(find(&reader, "Data").meaning, "5 bytes");
+        // A one-byte tag: P1 00.
+        let one = [0x9A, 0x01, 0x07, 0x90, 0x00];
+        assert_eq!(find(&response(&one), "Data").meaning, "3 bytes");
+        let f = response_to(Some(&[0x00, 0xCA, 0x00, 0x9A, 0x00]), &one);
+        assert_eq!(find(&f, "Data").meaning, "3 bytes, read as BER-TLV");
+    }
+
+    #[test]
     fn status_words_have_a_category_and_a_next_step() {
         let f = response(&[0x6F, 0x10, 0x90, 0x00]);
         assert_eq!(
@@ -1247,6 +1475,14 @@ mod tests {
         assert_eq!(d.meaning, "5 bytes, read as BER-TLV");
         assert_eq!(d.children.len(), 1);
         assert!(find(&f, "SW1 SW2").meaning.starts_with("Normal processing"));
+        assert_eq!(find(&f, "SW1 SW2").at, Span::bytes(5, 2));
+        // The objects are placed in the whole answer.
+        assert_eq!(
+            d.children[0].children[0]
+                .at
+                .text(&[0x6F, 0x03, 0x84, 0x01, 0xA0, 0x90, 0x00]),
+            "84 01 A0"
+        );
         assert!(find(&response(&[0x61, 0x1C]), "SW1 SW2")
             .meaning
             .contains("GET RESPONSE with Le = 1C"));
@@ -1264,10 +1500,12 @@ mod tests {
 
     #[test]
     fn fields_as_text_line_up_in_columns() {
-        let mut parent = field(&[0x3B], "TS", "Direct convention", "ISO/IEC 7816-3 §8.1");
-        parent.children = vec![field(&[0x01], "Bit", "One", "")];
-        let long = field(&[0xAA; 10], "Data", "Ten bytes", "Ref");
-        let text = to_text(&[parent, long]);
+        let mut source = vec![0x3B, 0x01];
+        source.extend([0xAA; 10]);
+        let mut parent = field(at(0, 1), "TS", "Direct convention", "ISO/IEC 7816-3 §8.1");
+        parent.children = vec![field(at(1, 1), "Bit", "One", "")];
+        let long = field(at(2, 10), "Data", "Ten bytes", "Ref");
+        let text = to_text(&[parent, long], &source);
         let lines: Vec<&str> = text.lines().collect();
         // The bytes column is 8 bytes wide; longer bytes push their row on.
         assert_eq!(
@@ -1283,6 +1521,36 @@ mod tests {
             Some(format!("{}  Data   Ten bytes  [Ref]", ["AA"; 10].join(" ")).as_str())
         );
         assert_eq!(lines.len(), 3);
-        assert_eq!(to_text(&[]), "");
+        assert_eq!(to_text(&[], &[]), "");
+    }
+
+    #[test]
+    fn bit_fields_say_their_bits_and_their_value() {
+        // 0xA5 0x3C: 1010 0101 0011 1100.
+        let source = [0xA5, 0x3C];
+        let f = Span::Bits { first: 4, len: 6 };
+        assert_eq!(f.text(&source), "bits 4 to 9");
+        assert_eq!(f.slice(&source), &source[..]);
+        assert_eq!(
+            f.bits(&source),
+            Some(("0101 00".to_string(), Some(0b010100)))
+        );
+        let one = Span::Bits { first: 15, len: 1 };
+        assert_eq!(one.text(&source), "bit 15");
+        assert_eq!(one.bits(&source), Some(("0".to_string(), Some(0))));
+        assert_eq!(one.slice(&source), &[0x3C]);
+        // Placed in bytes that start 3 bytes earlier: 24 bits further.
+        assert_eq!(f.shifted(3), Span::Bits { first: 28, len: 6 });
+        // Past the end: no bits, and the bytes as far as they go.
+        assert_eq!(Span::Bits { first: 12, len: 8 }.bits(&source), None);
+        assert_eq!(Span::bytes(1, 5).slice(&source), &[0x3C]);
+        assert_eq!(Span::None.text(&source), "");
+    }
+
+    #[test]
+    fn a_problem_that_the_meaning_does_not_say_is_added_to_it() {
+        let mut f = field(at(0, 1), "X", "Ten", "");
+        f.problem = Some("must be below 8".into());
+        assert_eq!(to_text(&[f], &[0x0A]), "0A  X  Ten (must be below 8)\n");
     }
 }

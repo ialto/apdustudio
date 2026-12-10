@@ -1,8 +1,9 @@
 # JavaScript scripts: design
 
-Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.2.0 implements its first part:
-[js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
-[What 1.2.0 implements](#what-120-implements) says where it departs from this design. The names
+Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.3.0 implements its first two
+parts: [js-api.md](js-api.md) and `apdustudio.d.ts` are the reference of what exists, and
+[What 1.2.0 implements](#what-120-implements) and [What 1.3.0 implements](#what-130-implements)
+say where they depart from this design. The names
 and signatures below are indicative for what is still to come.
 
 ## Why
@@ -81,7 +82,7 @@ QuickJS, through the [`rquickjs`](https://crates.io/crates/rquickjs) crate (0.15
   the program), V8 through Deno (tens of MB).
 - No timers (`setTimeout`): `sleep(ms)` waits.
 - Limits: 256 MB of memory for a run's engine; 64 MB for the registered decoders' engine, and
-  100 ms for each exchange they decode. 1.2.0 fixes them; settings may adjust them later. A run has no time
+  100 ms for each exchange they decode. They are constants; settings may adjust them later. A run has no time
   limit, since Stop ends it in the window; in a terminal, `--timeout SECONDS` sets one.
 
 ## A script
@@ -235,7 +236,8 @@ interface Field {
   `r.values` the same values as a plain object by name (`r.values.EnvVersionNumber`). The
   detail shows the tree.
 - The built-in decoders are exposed in the same form: `atr(bytes)`, `command(bytes)`,
-  `response(bytes)`, `tlv(bytes)`.
+  `response(bytes)`, `tlv(bytes)`. A library extends `tlv` with its own tag dictionary rather
+  than reading BER-TLV again.
 - **Registered decoders** decode every exchange, also those typed by hand or sent by a `.apdu`
   script. The settings name their modules, which export `decode(exchange, context)`,
   returning a `Field` or `null`. The context holds what ISO/IEC 7816-4 tells: the reader and
@@ -470,6 +472,45 @@ The 1.2.0 row of the table above, with these differences from the design:
   in the Script panel (`editor` in `ApduStudio.toml`), else Visual Studio Code, else Notepad,
   TextEdit or the desktop's application. Never the system's own action for the file: on Windows
   it runs `.js` files. Known editors go to the line and column.
+
+## What 1.3.0 implements
+
+The 1.3.0 row of the table above, with these differences from the design:
+
+- Positions count in the bytes decoded: the answer's data for `send`'s `decode` and for a
+  registered decoder's answer tree, the whole command for its command tree. A tree is checked
+  when it is handed over (positions, properties, types), at most 10,000 fields and 64 levels.
+- A registered decoder returns a field for the answer, or `{ command, answer }`. The context
+  holds the record and the offset as well as the SFI, for the record and binary commands that
+  write too (UPDATE, APPEND, WRITE). A decoder that fails isn't left out silently: its tree is
+  a field that says why, in red.
+- An answer in parts (`61xx`, then GET RESPONSE) reaches registered decoders once, whole, with
+  the command that asked for it; the window shows its tree under the last GET RESPONSE.
+- In the window, registered decoders decode after the exchange is shown, so their trees are in
+  the detail and **Copy detail**, not in the log, and their `console` lines may come after the
+  next entries of a run. In a terminal they decode before the next
+  command: their trees are in the report, the log and `--json` (`decoded` lines, with `by`).
+- **Decoders** above the exchanges adds and removes them, and reloads them after an edit; each
+  change decodes the exchanges in the list again. `--decoder MODULE` and `--no-decoders` do it
+  in a terminal, for `.apdu` scripts too.
+- `show(value, options)` takes a title, or `{ title, bytes }`: a tree's positions need its
+  bytes to be shown. A list of objects is a table, another object its names and values.
+- `form(title, fields)` returns the values by name; cancelling it stops the run, as a question.
+- `expect(fn).toThrow(text?)` checks that a function throws.
+- `apdustudio/decode` re-exports `Bits`, `BitWriter`, `checkTree` and `values`, which
+  `apdustudio` exports too.
+- `tlv(bytes, { tags, reference })` lets a library name the tags of its sector without
+  rewriting the BER-TLV reading: by tag (`"9F36"`) or by template and tag (`"A5/88"`), with a
+  meaning (a function, or the texts of known values) and fields (positions counted in the
+  value). Each primitive object gets its value bytes as `value`, so `values()` reads a TLV
+  tree by the dictionary's names. A tag the dictionary doesn't name keeps ApduStudio's
+  ISO/IEC 7816-4 name.
+- `tlv(bytes)` reads any well-formed BER-TLV, since it is asked for. Only the detail's reading
+  of an answer guesses, and wants a first object that is constructed or has an interindustry
+  name; it also reads the answer to GET DATA (INS `CA`) as BER-TLV when its first tag is the
+  one P1-P2 asked for. `response(bytes, command)` reads an answer the same way.
+- `fromText(text)` and `toText(bytes)` convert UTF-8 text, for application names written in
+  ASCII (`"1PAY.SYS.DDF01"`); `bytes()` takes hex only.
 
 ## Decided
 

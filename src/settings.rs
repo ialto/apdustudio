@@ -26,6 +26,9 @@ pub struct Settings {
     pub libraries: Vec<PathBuf>,
     /// The program JavaScript scripts open in (**Open in ...**); None: the default one.
     pub editor: Option<PathBuf>,
+    /// The registered decoders: JavaScript modules, files or paths in the library folders,
+    /// that decode every exchange.
+    pub decoders: Vec<String>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
@@ -37,6 +40,7 @@ impl Default for Settings {
             follow_up: false,
             libraries: Vec::new(),
             editor: None,
+            decoders: Vec::new(),
             version: VERSION,
         }
     }
@@ -119,6 +123,7 @@ pub fn parse(text: &str) -> Settings {
             },
             "libraries" => s.libraries = strings(raw).into_iter().map(PathBuf::from).collect(),
             "editor" => s.editor = strings(raw).into_iter().next().map(PathBuf::from),
+            "decoders" => s.decoders = strings(raw),
             _ => {}
         }
     }
@@ -145,6 +150,13 @@ pub fn to_text(s: &Settings) -> String {
         text.push_str(&format!(
             "# the program JavaScript scripts open in\neditor = {}\n",
             quoted(e)
+        ));
+    }
+    if !s.decoders.is_empty() {
+        let list: Vec<String> = s.decoders.iter().map(|d| quoted(Path::new(d))).collect();
+        text.push_str(&format!(
+            "# the JavaScript modules that decode every exchange\ndecoders = [{}]\n",
+            list.join(", ")
         ));
     }
     text
@@ -235,6 +247,7 @@ pub mod tests {
                     follow_up,
                     libraries: vec![PathBuf::from(r"C:\cards\lib"), PathBuf::from("/opt/cards")],
                     editor: Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe")),
+                    decoders: vec![r"C:\cards\calypso.js".into(), "calypso/decoder.js".into()],
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -290,6 +303,7 @@ pub mod tests {
             follow_up: true,
             libraries: Vec::new(),
             editor: None,
+            decoders: Vec::new(),
             version: VERSION,
         };
         save(&path, &s).expect("save");

@@ -8,7 +8,7 @@
 //! Data is shown as BER-TLV only when all of it reads as BER-TLV and its first object is
 //! constructed or has an interindustry name: random bytes (a challenge, a UID) rarely do both.
 
-use crate::decode::{field, Field};
+use crate::decode::{field, offset_in, Field, Span};
 
 const BER: &str = "ISO/IEC 7816-4 §5.2 (BER-TLV)";
 const IDS: &str = "ISO/IEC 7816-4 §8 (interindustry data objects)";
@@ -202,7 +202,7 @@ fn value_meaning(tag: u32, parent: Option<u32>, v: &[u8]) -> Option<String> {
         0x84 if fcp => aid(v)
             .map(|a| format!("Coded as an AID: {a}"))
             .or_else(|| text(v)),
-        0x80 | 0x81 if fcp => number(v).map(|n| format!("{n} bytes")),
+        0x80 | 0x81 if fcp => number(v).map(|n| size(n as usize)),
         0x82 if fcp => file_descriptor(v),
         0x83 if fcp => match v {
             [0x3F, 0x00] => Some("3F00, the MF".into()),
@@ -317,6 +317,7 @@ fn life_cycle(b: u8) -> &'static str {
 }
 
 fn fields(
+    data: &[u8],
     objs: Vec<Object<'_>>,
     parent: Option<u32>,
     depth: usize,
@@ -331,19 +332,23 @@ fn fields(
             Some(n) => n.to_string(),
             None => format!("Tag {:X}, {}", o.tag, class(o.tag)),
         };
-        let mut f = field(o.header, label, "", reference(o.tag, parent));
+        let first = offset_in(data, o.header);
+        let mut f = field(
+            Span::bytes(first, o.header.len()),
+            label,
+            "",
+            reference(o.tag, parent),
+        );
         let inner = (o.constructed && depth < MAX_DEPTH)
             .then(|| objects(o.value, count))
             .flatten();
         match inner {
             Some(children) => {
                 f.meaning = format!("Constructed, {}", size(o.value.len()));
-                f.children = fields(children, Some(o.tag), depth + 1, count);
+                f.children = fields(data, children, Some(o.tag), depth + 1, count);
             }
             None => {
-                if !o.value.is_empty() {
-                    f.bytes = format!("{} {}", f.bytes, hex(o.value));
-                }
+                f.at = Span::bytes(first, o.header.len() + o.value.len());
                 f.meaning = match value_meaning(o.tag, parent, o.value) {
                     Some(m) => m,
                     None if o.value.is_empty() => "Empty".to_string(),
@@ -360,7 +365,8 @@ fn fields(
     out
 }
 
-/// The data as BER-TLV fields, or None when it doesn't read as BER-TLV.
+/// The data as BER-TLV fields, or None when it doesn't read as BER-TLV: all of it must, and its
+/// first object must be constructed or have an interindustry name, since the data is guessed at.
 pub fn decode(data: &[u8]) -> Option<Vec<Field>> {
     let mut count = 0;
     let objs = objects(data, &mut count)?;
@@ -368,16 +374,30 @@ pub fn decode(data: &[u8]) -> Option<Vec<Field>> {
     if !first.constructed && name(first.tag, None).is_none() {
         return None;
     }
-    Some(fields(objs, None, 0, &mut count))
+    Some(fields(data, objs, None, 0, &mut count))
+}
+
+/// The data as BER-TLV fields when it is known to be BER-TLV, whatever its first object: None
+/// only when it doesn't wholly read as BER-TLV.
+pub fn decode_any(data: &[u8]) -> Option<Vec<Field>> {
+    let mut count = 0;
+    let objs = objects(data, &mut count)?;
+    Some(fields(data, objs, None, 0, &mut count))
+}
+
+/// The tag of the first object of `data`, when it reads as one.
+pub fn first_tag(data: &[u8]) -> Option<u32> {
+    object(data).map(|(o, _)| o.tag)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn find<'a>(fs: &'a [Field], prefix: &str) -> &'a Field {
+    /// The field whose bytes in `src` start with `prefix`.
+    fn find<'a>(fs: &'a [Field], src: &[u8], prefix: &str) -> &'a Field {
         fs.iter()
-            .find(|f| f.bytes.starts_with(prefix))
+            .find(|f| f.at.text(src).starts_with(prefix))
             .unwrap_or_else(|| panic!("no {prefix} in {fs:#?}"))
     }
 
@@ -389,22 +409,22 @@ mod tests {
             0x02, 0x44, 0x4D,
         ];
         let f = decode(&fci).expect("BER-TLV");
-        let t = find(&f, "6F ");
-        assert_eq!(t.bytes, "6F 0F");
+        let t = find(&f, &fci, "6F ");
+        assert_eq!(t.at.text(&fci), "6F 0F");
         assert_eq!(t.meaning, "Constructed, 15 bytes");
         assert_eq!(t.name, "File control information (FCI)");
-        let name = find(&t.children, "84 ");
-        assert_eq!(name.bytes, "84 07 A0 00 00 00 04 10 10");
+        let name = find(&t.children, &fci, "84 ");
+        assert_eq!(name.at.text(&fci), "84 07 A0 00 00 00 04 10 10");
         assert_eq!(name.name, "DF name");
         assert_eq!(
             name.meaning,
             "Coded as an AID: RID A0 00 00 00 04 (registered), PIX 10 10"
         );
-        let a5 = find(&t.children, "A5 ");
-        assert_eq!(a5.bytes, "A5 04");
-        let label = find(&a5.children, "50 ");
+        let a5 = find(&t.children, &fci, "A5 ");
+        assert_eq!(a5.at.text(&fci), "A5 04");
+        let label = find(&a5.children, &fci, "50 ");
         assert_eq!(
-            (label.bytes.as_str(), label.meaning.as_str()),
+            (label.at.text(&fci).as_str(), label.meaning.as_str()),
             ("50 02 44 4D", "\"DM\"")
         );
     }
@@ -417,18 +437,18 @@ mod tests {
             0x01, 0x08, 0x8A, 0x01, 0x05, 0x80, 0x02, 0x00, 0x82, 0x81, 0x81, 0x01, 0x07,
         ];
         let f = decode(&fcp).expect("BER-TLV");
-        let c = &find(&f, "62 ").children;
+        let c = &find(&f, &fcp, "62 ").children;
         assert_eq!(
-            find(c, "82 ").meaning,
+            find(c, &fcp, "82 ").meaning,
             "working EF, linear fixed; data coding 0x41, records up to 26 bytes, 5 records"
         );
-        assert_eq!(find(c, "83 ").meaning, "2F01");
-        assert_eq!(find(c, "88 ").meaning, "Short EF identifier 1");
-        assert_eq!(find(c, "8A ").meaning, "Operational state, activated");
-        assert_eq!(find(c, "80 ").meaning, "130 bytes");
-        let long = find(c, "81 ");
+        assert_eq!(find(c, &fcp, "83 ").meaning, "2F01");
+        assert_eq!(find(c, &fcp, "88 ").meaning, "Short EF identifier 1");
+        assert_eq!(find(c, &fcp, "8A ").meaning, "Operational state, activated");
+        assert_eq!(find(c, &fcp, "80 ").meaning, "130 bytes");
+        let long = find(c, &fcp, "81 ");
         assert_eq!(
-            (long.bytes.as_str(), long.meaning.as_str()),
+            (long.at.text(&fcp).as_str(), long.meaning.as_str()),
             ("81 81 01 07", "7 bytes")
         );
     }
@@ -481,12 +501,17 @@ mod tests {
 
     #[test]
     fn unnamed_tags_say_their_class() {
-        let f = decode(&[0x70, 0x04, 0x9F, 0x36, 0x01, 0x05]).expect("BER-TLV");
-        let t = find(&f, "70 ");
+        let src = [0x70, 0x04, 0x9F, 0x36, 0x01, 0x05];
+        let f = decode(&src).expect("BER-TLV");
+        let t = find(&f, &src, "70 ");
         assert_eq!(t.name, "Tag 70, application class");
-        let atc = find(&t.children, "9F 36");
+        let atc = find(&t.children, &src, "9F 36");
         assert_eq!(
-            (atc.bytes.as_str(), atc.name.as_str(), atc.meaning.as_str()),
+            (
+                atc.at.text(&src).as_str(),
+                atc.name.as_str(),
+                atc.meaning.as_str()
+            ),
             ("9F 36 01 05", "Tag 9F36, context-specific class", "1 byte")
         );
     }
@@ -500,12 +525,16 @@ mod tests {
         ];
         let f = decode(&fci).expect("BER-TLV");
         assert_eq!(
-            find(&f[0].children, "84 ").meaning,
+            find(&f[0].children, &fci, "84 ").meaning,
             "Coded as an AID: RID A0 00 00 04 04 (registered), PIX 01 25 09 01 01 + 6 × 00"
         );
         // A DF name that isn't an AID reads as text.
-        let named = decode(b"\x6F\x0A\x84\x081TIC.ICA").expect("BER-TLV");
-        assert_eq!(find(&named[0].children, "84 ").meaning, "\"1TIC.ICA\"");
+        let named_src = b"\x6F\x0A\x84\x081TIC.ICA";
+        let named = decode(named_src).expect("BER-TLV");
+        assert_eq!(
+            find(&named[0].children, named_src, "84 ").meaning,
+            "\"1TIC.ICA\""
+        );
         // An AID object; a single trailing zero is shown as it is.
         let app = decode(&[0x4F, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x00]).expect("BER-TLV");
         assert_eq!(app[0].meaning, "RID A0 00 00 00 04 (registered), PIX 10 00");

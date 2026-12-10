@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use super::host::{End, Exchange, Failure, Note};
+use super::host::{End, Exchange, Failure, Note, View};
+use crate::decode;
 use crate::reader::CardLink;
 use crate::runner::{Done, Outcome, Run, Settings, Step, Summary, STOPPED_BY_USER};
 use crate::scenario::{Command, Target};
@@ -18,6 +19,15 @@ pub fn hex(b: &[u8]) -> String {
         .map(|x| format!("{x:02X}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A decoded tree as the report shows it: a registered decoder's name first.
+pub fn tree_text(by: Option<&str>, source: &[u8], tree: &decode::Field) -> String {
+    let text = decode::to_text(std::slice::from_ref(tree), source);
+    match by {
+        Some(b) => format!("{b}\n{}", text.trim_end()),
+        None => text.trim_end().to_string(),
+    }
 }
 
 /// The run of one JavaScript script.
@@ -53,18 +63,23 @@ impl Session {
         self.run.report()
     }
 
-    /// Sends a command, judges, counts and reports it. Returns what the script sees, and what
-    /// the window shows.
+    /// Sends a command, judges, counts and reports it, after the clear command it wraps when
+    /// there is one. Returns what the script sees, and what the window shows.
+    #[allow(clippy::too_many_arguments)]
     pub fn send(
         &mut self,
         target: Target,
         apdu: &[u8],
         expected: Option<&str>,
         follow_up: Option<bool>,
+        plain: Option<&[u8]>,
         link: Option<&mut dyn CardLink>,
         log: &mut dyn FnMut(&str),
     ) -> (Exchange, Done) {
         let idx = self.dones.len();
+        if let Some(p) = plain {
+            self.run.set_plain(hex(p));
+        }
         let cmd = Command {
             target,
             text: hex(apdu),
@@ -123,6 +138,37 @@ impl Session {
         let why = self.run.amend(&mut done, expected, latest, log);
         self.dones[idx] = done.clone();
         Ok((why, done))
+    }
+
+    /// A tree decoded from `source` (by the script, else by registered decoder `by`): in the
+    /// report under the exchange.
+    pub fn decoded(
+        &mut self,
+        by: Option<&str>,
+        source: &[u8],
+        tree: &decode::Field,
+        log: &mut dyn FnMut(&str),
+    ) {
+        self.latest = None;
+        self.run.note("decoded", &tree_text(by, source, tree), log);
+    }
+
+    /// A line in the report (a registered decoder's console, or why it can't decode).
+    pub fn report_note(&mut self, label: &str, text: &str, log: &mut dyn FnMut(&str)) {
+        self.latest = None;
+        self.run.note(label, text, log);
+    }
+
+    /// A value the script shows (`show()`), in the report.
+    pub fn show(&mut self, title: &str, view: &View, log: &mut dyn FnMut(&str)) {
+        self.latest = None;
+        let body = view.text();
+        let text = if title.is_empty() {
+            body
+        } else {
+            format!("{title}\n{body}")
+        };
+        self.run.note("show", text.trim_end(), log);
     }
 
     pub fn step(&mut self, text: &str) {

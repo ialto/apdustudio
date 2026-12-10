@@ -5,7 +5,7 @@
 
 import * as native from "apdustudio:native";
 
-/** ApduStudio's version, such as "1.2.0". */
+/** ApduStudio's version, such as "1.3.0". */
 export const version = native.version();
 /** The version of this API: a script's `meta.api` may not be higher. */
 export const api = native.api();
@@ -14,7 +14,7 @@ export const api = native.api();
 
 function hexText(s) {
   const t = s.replace(/\s+/g, "");
-  if (!/^[0-9A-Fa-f]*$/.test(t)) throw new TypeError(`not hexadecimal: "${s}"`);
+  if (!/^[0-9A-Fa-f]*$/.test(t)) throw new TypeError(`not hexadecimal: "${s}" (fromText gives a text's bytes)`);
   if (t.length % 2) throw new TypeError(`an odd number of hex digits: "${s}"`);
   const out = new Uint8Array(t.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(t.substr(2 * i, 2), 16);
@@ -142,6 +142,48 @@ export function fromBase64(s) {
   return Uint8Array.from(out);
 }
 
+/** A text's bytes, in UTF-8: fromText("1PAY.SYS.DDF01"). */
+export function fromText(s) {
+  if (typeof s !== "string") throw new TypeError(`fromText takes text, not ${format(s)}`);
+  const out = [];
+  for (const ch of s) {
+    let c = ch.codePointAt(0);
+    if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd; // a lone surrogate
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return Uint8Array.from(out);
+}
+
+/** Bytes read as UTF-8 text; a byte that isn't UTF-8 reads as U+FFFD. */
+export function toText(b) {
+  const v = bytes(b);
+  let s = "";
+  for (let i = 0; i < v.length; ) {
+    const x = v[i];
+    const n = x < 0x80 ? 0 : x >= 0xc2 && x <= 0xdf ? 1 : x >= 0xe0 && x <= 0xef ? 2 : x >= 0xf0 && x <= 0xf4 ? 3 : -1;
+    let c = n === 0 ? x : x & (0x3f >> n);
+    let ok = n >= 0 && i + n < v.length;
+    for (let k = 1; ok && k <= n; k++) {
+      if ((v[i + k] & 0xc0) !== 0x80) ok = false;
+      else c = (c << 6) | (v[i + k] & 63);
+    }
+    // Overlong forms, surrogates and code points past U+10FFFF aren't UTF-8.
+    if (ok && n === 2 && (c < 0x800 || (c >= 0xd800 && c <= 0xdfff))) ok = false;
+    if (ok && n === 3 && (c < 0x10000 || c > 0x10ffff)) ok = false;
+    if (ok) {
+      s += String.fromCodePoint(c);
+      i += n + 1;
+    } else {
+      s += "\ufffd";
+      i += 1;
+    }
+  }
+  return s;
+}
+
 // ---------------------------------------------------------------- BER-TLV
 
 function readTlv(v, at, end) {
@@ -260,6 +302,267 @@ export function apdu(cla, ins, p1, p2, data, le) {
   return join(parts);
 }
 
+// ---------------------------------------------------------------- bits
+
+/**
+ * Reads a bit string field by field, from the first byte's most significant bit:
+ * const b = new Bits(data); b.field("EnvVersionNumber", 6).
+ */
+export class Bits {
+  constructor(data, position = 0) {
+    this.data = bytes(data);
+    this.seek(position);
+  }
+
+  /** How many bits there are. */
+  get length() {
+    return this.data.length * 8;
+  }
+
+  /** How many bits are left after the position. */
+  get remaining() {
+    return this.length - this.position;
+  }
+
+  /** Moves to bit `position`. */
+  seek(position) {
+    if (!Number.isInteger(position) || position < 0 || position > this.length) {
+      throw new RangeError(`Bits: no bit ${position} in ${this.length}`);
+    }
+    this.position = position;
+    return this;
+  }
+
+  /** Skips `n` bits. */
+  skip(n) {
+    this.#need(n);
+    this.position += n;
+    return this;
+  }
+
+  #need(n) {
+    if (!Number.isInteger(n) || n < 0) throw new RangeError(`Bits: ${n} isn't a number of bits`);
+    if (n > this.remaining) {
+      throw new RangeError(`Bits: ${n} bits asked at bit ${this.position}, ${this.remaining} left`);
+    }
+  }
+
+  #bit(i) {
+    return (this.data[i >> 3] >> (7 - (i & 7))) & 1;
+  }
+
+  /** The next `n` bits as a number (53 at most: readBigInt for more), without moving. */
+  peek(n) {
+    if (n > 53) throw new RangeError(`Bits: ${n} bits don't fit in a number: readBigInt(${n})`);
+    this.#need(n);
+    let v = 0;
+    for (let i = 0; i < n; i++) v = v * 2 + this.#bit(this.position + i);
+    return v;
+  }
+
+  /** The next `n` bits as a number (53 at most: readBigInt for more). */
+  read(n) {
+    const v = this.peek(n);
+    this.position += n;
+    return v;
+  }
+
+  /** The next `n` bits as a BigInt. */
+  readBigInt(n) {
+    this.#need(n);
+    let v = 0n;
+    for (let i = 0; i < n; i++) v = (v << 1n) | BigInt(this.#bit(this.position + i));
+    this.position += n;
+    return v;
+  }
+
+  /** The next `n` bytes, aligned on a byte or not. */
+  readBytes(n) {
+    this.#need(8 * n);
+    if (this.position % 8 === 0) {
+      const at = this.position / 8;
+      this.position += 8 * n;
+      return this.data.slice(at, at + n);
+    }
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = this.read(8);
+    return out;
+  }
+
+  /**
+   * The next `n` bits as a field: { name, value, bits or bytes, meaning }. `meaning` is text,
+   * a function of the value (returning text, or { meaning, problem }), or the texts of the
+   * known values ({ 0: "Disabled", 1: "Enabled" }).
+   */
+  field(name, n, meaning) {
+    const first = this.position;
+    const value = n > 53 ? this.readBigInt(n) : this.read(n);
+    return described({ name, value, ...span(first, n) }, value, meaning);
+  }
+
+  /** The next `n` bytes as a field, its value the bytes. */
+  bytesField(name, n, meaning) {
+    const first = this.position;
+    const value = this.readBytes(n);
+    return described({ name, value, ...span(first, 8 * n) }, value, meaning);
+  }
+
+  /**
+   * A field that groups others: `read(bits)` reads them and returns them (a list of fields);
+   * the group covers the bits they took.
+   */
+  group(name, read, meaning) {
+    const first = this.position;
+    const children = read(this);
+    if (!Array.isArray(children)) throw new TypeError(`Bits.group("${name}"): its function returns a list of fields`);
+    return described({ name, ...span(first, this.position - first), children }, undefined, meaning);
+  }
+}
+
+/** A field's place: whole bytes when it starts and ends on a byte, else bits. */
+function span(first, n) {
+  return first % 8 === 0 && n % 8 === 0 && n > 0 ? { bytes: [first / 8, n / 8] } : { bits: [first, n] };
+}
+
+function described(f, value, meaning) {
+  if (meaning === undefined || meaning === null) return f;
+  let m = meaning;
+  if (typeof meaning === "function") m = meaning(value);
+  else if (typeof meaning === "object") m = meaning[String(value)];
+  if (m && typeof m === "object") {
+    if (m.meaning !== undefined) f.meaning = String(m.meaning);
+    if (m.problem !== undefined) f.problem = String(m.problem);
+  } else if (m !== undefined && m !== null) {
+    f.meaning = String(m);
+  }
+  return f;
+}
+
+/** Writes a bit string field by field: new BitWriter().write(1, 6).write(250, 24).bytes(). */
+export class BitWriter {
+  #bits = [];
+
+  /** How many bits are written. */
+  get length() {
+    return this.#bits.length;
+  }
+
+  /** Writes `value` (a number or a BigInt from 0) on `n` bits, most significant first. */
+  write(value, n) {
+    if (!Number.isInteger(n) || n < 0) throw new RangeError(`BitWriter: ${n} isn't a number of bits`);
+    let v;
+    try {
+      v = BigInt(value);
+    } catch {
+      throw new TypeError(`BitWriter: ${format(value)} isn't a whole number`);
+    }
+    if (v < 0n || v >> BigInt(n) !== 0n) throw new RangeError(`BitWriter: ${value} doesn't fit in ${n} bits`);
+    for (let i = n - 1; i >= 0; i--) this.#bits.push(Number((v >> BigInt(i)) & 1n));
+    return this;
+  }
+
+  /** Writes bytes, aligned on a byte or not. */
+  writeBytes(b) {
+    for (const x of bytes(b)) this.write(x, 8);
+    return this;
+  }
+
+  /** The bits written, the last byte filled with zeros. */
+  bytes() {
+    const out = new Uint8Array(Math.ceil(this.#bits.length / 8));
+    this.#bits.forEach((bit, i) => {
+      out[i >> 3] |= bit << (7 - (i & 7));
+    });
+    return out;
+  }
+}
+
+// ---------------------------------------------------------------- decoded trees
+
+const FIELD_KEYS = ["name", "value", "meaning", "bytes", "bits", "reference", "problem", "children"];
+
+/** What a value is, for errors: "a number", "an object". */
+function kind(v) {
+  if (Array.isArray(v)) return "a list";
+  if (v instanceof Uint8Array) return "bytes";
+  const t = typeof v;
+  return t === "object" ? "an object" : t === "string" ? "text" : `a ${t}`;
+}
+
+/**
+ * A decoded tree, checked against the bytes it was decoded from, in the form ApduStudio keeps
+ * (a BigInt as its digits): an error says which field is wrong and why.
+ */
+export function checkTree(tree, source) {
+  const size = source.length;
+  let count = 0;
+  const check = (f, path) => {
+    if (++count > 10000) throw new RangeError("decode: a tree has at most 10000 fields");
+    if (path.length > 64) throw new RangeError("decode: a tree nests at most 64 levels deep");
+    if (!f || typeof f !== "object" || Array.isArray(f)) throw new TypeError(`decode: ${path.join(" > ") || "the tree"} isn't a field ({ name, ... })`);
+    if (typeof f.name !== "string") throw new TypeError(`decode: ${path.join(" > ") || "the tree"} has no name`);
+    const here = [...path, f.name];
+    const at = here.join(" > ");
+    for (const k of Object.keys(f)) {
+      if (!FIELD_KEYS.includes(k)) throw new TypeError(`decode: ${at}: unknown key "${k}" (a field has ${FIELD_KEYS.join(", ")})`);
+    }
+    const out = { name: f.name };
+    const v = f.value;
+    if (typeof v === "bigint") out.bigint = v.toString();
+    else if (v === undefined || v === null || typeof v === "number" || typeof v === "string" || typeof v === "boolean" || v instanceof Uint8Array) {
+      if (v !== undefined && v !== null) out.value = v;
+    } else throw new TypeError(`decode: ${at}: value is ${kind(v)}; a field's value is a number, a BigInt, text, a boolean or bytes`);
+    for (const k of ["meaning", "reference", "problem"]) {
+      if (f[k] === undefined || f[k] === null) continue;
+      if (typeof f[k] !== "string") {
+        const hint = k === "meaning" && typeof f[k] !== "number" ? " (Bits.field takes a function or the texts of known values, and makes the text)" : "";
+        throw new TypeError(`decode: ${at}: ${k} is ${kind(f[k])}, not text${hint}`);
+      }
+      out[k] = f[k];
+    }
+    if (f.bytes !== undefined && f.bits !== undefined) throw new TypeError(`decode: ${at}: bytes or bits, not both`);
+    for (const [k, unit, total] of [["bytes", "bytes", size], ["bits", "bits", 8 * size]]) {
+      const p = f[k];
+      if (p === undefined || p === null) continue;
+      if (!Array.isArray(p) || p.length !== 2 || !p.every((x) => Number.isInteger(x) && x >= 0)) {
+        throw new TypeError(`decode: ${at}: ${k} is ${Array.isArray(p) ? `[${p.join(", ")}]` : kind(p)}; it is [first, length], two whole numbers from 0`);
+      }
+      if (p[0] + p[1] > total) {
+        throw new RangeError(`decode: ${at}: ${k} [${p[0]}, ${p[1]}] go past the ${total} ${unit} decoded`);
+      }
+      out[k] = [p[0], p[1]];
+    }
+    if (f.children !== undefined && f.children !== null) {
+      if (!Array.isArray(f.children)) throw new TypeError(`decode: ${at}: children is ${kind(f.children)}, not a list of fields`);
+      out.children = f.children.map((c) => check(c, here));
+    }
+    return out;
+  };
+  return check(tree, []);
+}
+
+/**
+ * A tree's values as a plain object by name: a field with children gives an object of
+ * theirs, another its value. A name met twice gives a list.
+ */
+export function values(tree) {
+  const kids = tree?.children;
+  if (!kids || kids.length === 0) return tree && tree.name ? { [tree.name]: tree.value } : {};
+  const out = {};
+  const lists = new Set();
+  for (const c of kids) {
+    const v = c.children && c.children.length ? values(c) : c.value;
+    if (!Object.hasOwn(out, c.name)) {
+      out[c.name] = v;
+    } else {
+      if (!lists.has(c.name)) out[c.name] = [out[c.name]];
+      lists.add(c.name);
+      out[c.name].push(v);
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- the card
 
 /** A check failed: the run stops there and counts it. */
@@ -289,6 +592,10 @@ export class Response {
     /** How long it took, in milliseconds. */
     this.took = took;
     this.target = target;
+    /** The tree `send`'s `decode` gave, if it was asked and the answer has data. */
+    this.decoded = undefined;
+    /** The decoded tree's values by name (`values(decoded)`). */
+    this.values = undefined;
   }
 
   /** The data, without the status word (a reader's whole answer). */
@@ -333,20 +640,33 @@ export class Response {
   }
 }
 
-const OPTIONS = ["step", "expect", "followUp"];
+const OPTIONS = ["step", "expect", "followUp", "plain", "decode"];
 
 function sendTo(target, command, options = {}) {
   for (const k of Object.keys(options)) {
     if (!OPTIONS.includes(k)) throw new TypeError(`send: unknown option "${k}" (this version knows ${OPTIONS.join(", ")})`);
   }
+  const decode = options.decode;
+  if (decode !== undefined && typeof decode !== "function") {
+    throw new TypeError("send: decode is a function of the answer's data that returns a field ({ name, ... })");
+  }
   if (options.step !== undefined) step(options.step);
   const cmd = bytes(command);
   const expected = options.expect === undefined ? null : String(options.expect);
   const followUp = options.followUp === undefined ? null : Boolean(options.followUp);
-  const r = native.send(target, cmd, expected, followUp);
+  const plain = options.plain === undefined || options.plain === null ? null : bytes(options.plain);
+  const r = native.send(target, cmd, expected, followUp, plain);
   if (r.error !== undefined) throw new ExchangeError(`[${r.number}] no answer: ${r.error}`);
   const response = new Response(r.number, target, cmd, r.reply, r.took);
   if (r.mismatch) throw new ExpectationError(`[${r.number}] expected ${expected}: ${r.mismatch}`);
+  // An answer without data (6A 82, say) has nothing to decode.
+  if (decode && response.data.length) {
+    const data = response.data.slice();
+    const tree = decode(data, response);
+    native.decoded(r.number, data, checkTree(tree, data));
+    response.decoded = tree;
+    response.values = values(tree);
+  }
   return response;
 }
 
@@ -467,6 +787,27 @@ function matchers(actual, soft, negated) {
       verify(passed, "toContain", e);
     },
     toHaveLength: (n) => verify(actual?.length === n, "toHaveLength", n, true, true),
+    // `actual` is a function: it throws, with a message holding `e` (text) or matching it.
+    toThrow: (e) => {
+      if (typeof actual !== "function") throw new TypeError("toThrow: expect(() => ...) takes a function");
+      let thrown;
+      try {
+        actual();
+      } catch (err) {
+        thrown = err ?? new Error(String(err));
+      }
+      const message = thrown === undefined ? undefined : String(thrown?.message ?? thrown);
+      let passed = thrown !== undefined;
+      if (passed && e instanceof RegExp) passed = e.test(message);
+      else if (passed && e !== undefined) passed = message.includes(String(e));
+      const got = thrown === undefined ? "nothing thrown" : message;
+      const ok = negated ? !passed : passed;
+      const name = negated ? "not.toThrow" : "toThrow";
+      const exp = e === undefined ? "" : ` ${e instanceof RegExp ? String(e) : format(e, 1)}`;
+      const at = where();
+      native.check(ok, `${name}${exp}${ok ? "" : `, received ${format(got, 1)}`}${at ? ` (${at})` : ""}`);
+      if (!ok && !soft) throw new ExpectationError(`expected ${name}${exp}, received ${format(got, 1)}${at ? ` (${at})` : ""}`);
+    },
   };
   if (!negated) Object.defineProperty(m, "not", { get: () => matchers(actual, soft, true) });
   return m;

@@ -14,12 +14,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::dialogs::{Dialog, FormReply};
 use super::editor;
-use super::transcript::{Channel, Level, Verdict};
+use super::transcript::{Channel, Decoded, Level, Verdict, SCRIPT};
 use super::ApduStudio;
 use crate::card;
 use crate::js::engine::{self, Handle, Options};
 use crate::js::host::{
-    End, Exchange, Field, Kind, Location, Meta, Note, ReaderInfo, Request, Value,
+    End, Exchange, Field, Kind, Location, Meta, Note, ReaderInfo, Request, Value, View,
 };
 use crate::js::session::Session;
 use crate::runner::{Done, Outcome, Run};
@@ -299,8 +299,27 @@ impl ApduStudio {
                 apdu,
                 expected,
                 follow_up,
+                plain,
                 reply,
-            } => self.js_send(r, target, apdu, expected, follow_up, reply),
+            } => self.js_send(r, target, apdu, expected, follow_up, plain, reply),
+            Request::Decoded {
+                number,
+                source,
+                tree,
+            } => {
+                self.with_session(r, |s, log| s.decoded(None, &source, &tree, log));
+                let at = (number as usize).checked_sub(1);
+                if let Some(id) = at.and_then(|i| r.ids.get(i)) {
+                    self.transcript.add_decoded(
+                        *id,
+                        Decoded {
+                            by: SCRIPT.into(),
+                            source,
+                            tree,
+                        },
+                    );
+                }
+            }
             Request::Amend {
                 number,
                 expected,
@@ -374,6 +393,49 @@ impl ApduStudio {
                 ));
                 r.waiting = true;
             }
+            Request::Form {
+                title,
+                fields,
+                reply,
+            } => {
+                let values = self
+                    .js
+                    .as_ref()
+                    .map(|j| j.values.clone())
+                    .unwrap_or_default();
+                let texts = fields.iter().map(|f| first_text(f, &values)).collect();
+                let title = if title.is_empty() {
+                    "The script asks".to_string()
+                } else {
+                    title
+                };
+                self.dialogs
+                    .push_back(Dialog::form(title, fields, texts, FormReply::Form(reply)));
+                r.waiting = true;
+            }
+            Request::Show { title, view } => {
+                self.with_session(r, |s, log| s.show(&title, &view, log));
+                let title = if title.is_empty() {
+                    view.kind().to_string()
+                } else {
+                    title
+                };
+                // The detail follows the run when it shows nothing or its last entry.
+                let follow = self.transcript.selected.is_none()
+                    || self.transcript.selected == self.transcript.last_id();
+                let id = match view {
+                    // Text reads in the list: nothing more for the detail.
+                    View::Text(t) => {
+                        self.transcript
+                            .note(Level::Info, format!("{title}\n{}", t.trim_end()));
+                        None
+                    }
+                    v => Some(self.transcript.note_view(title, v)),
+                };
+                if follow && id.is_some() {
+                    self.transcript.selected = id;
+                }
+            }
             Request::Allow { write, path, reply } => {
                 let known = self
                     .js
@@ -415,6 +477,7 @@ impl ApduStudio {
     }
 
     /// Sends a command of the script on the reader thread.
+    #[allow(clippy::too_many_arguments)]
     fn js_send(
         &mut self,
         r: &mut JsRun,
@@ -422,6 +485,7 @@ impl ApduStudio {
         apdu: Vec<u8>,
         expected: Option<String>,
         follow_up: Option<bool>,
+        plain: Option<Vec<u8>>,
         reply: Sender<Result<Exchange, String>>,
     ) {
         let Some(mut session) = r.session.take() else {
@@ -437,10 +501,11 @@ impl ApduStudio {
                     &apdu,
                     expected.as_deref(),
                     follow_up,
+                    plain.as_deref(),
                     d.link(),
                     &mut |l| lines.push(l.to_string()),
                 );
-                (session, ex, done, lines)
+                (session, ex, done, lines, plain)
             },
             move |app: &mut ApduStudio, answer| {
                 let Some(r) = app.js_run.as_mut() else {
@@ -448,9 +513,12 @@ impl ApduStudio {
                 };
                 r.waiting = false;
                 match answer {
-                    Ok((session, ex, done, lines)) => {
+                    Ok((session, ex, done, lines, plain)) => {
                         app.write_log_lines(&lines);
                         let id = app.record_js(&done);
+                        if let Some(p) = plain {
+                            app.transcript.set_plain(id, p);
+                        }
                         if let Some(r) = app.js_run.as_mut() {
                             r.session = Some(session);
                             r.ids.push(id);
@@ -566,7 +634,7 @@ impl ApduStudio {
             match reply {
                 FormReply::Params(tx) => drop(tx.send(Err("the parameters were cancelled".into()))),
                 // A question cancelled stops the run.
-                FormReply::Ask(_) => self.stop_requested = true,
+                FormReply::Ask(_) | FormReply::Form(_) => self.stop_requested = true,
             }
             return;
         }
@@ -581,7 +649,7 @@ impl ApduStudio {
             }
         }
         match reply {
-            FormReply::Params(tx) => drop(tx.send(Ok(values))),
+            FormReply::Params(tx) | FormReply::Form(tx) => drop(tx.send(Ok(values))),
             FormReply::Ask(tx) => {
                 drop(tx.send(values.pop().ok_or_else(|| "no answer".to_string())))
             }

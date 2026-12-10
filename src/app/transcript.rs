@@ -5,8 +5,11 @@
 //! (connections, readings, warnings), in order. It is what the window shows; the log file is
 //! written apart from it (`journal`).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
+
+use crate::decode;
+use crate::js::host::View;
 
 /// Most entries kept; the oldest go first, so a long session can't fill the memory.
 pub(super) const MAX_ENTRIES: usize = 5000;
@@ -30,6 +33,20 @@ pub(super) enum Verdict {
     Failed(String),
 }
 
+/// Who decoded a tree that `send`'s `decode` gave.
+pub(super) const SCRIPT: &str = "the script";
+
+/// A tree decoded from an exchange's bytes by a script (`send`'s `decode`) or a registered
+/// decoder.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Decoded {
+    /// Who decoded it: "the script", or a decoder's module.
+    pub(super) by: String,
+    /// The bytes its positions count from: the answer's data, most often.
+    pub(super) source: Vec<u8>,
+    pub(super) tree: decode::Field,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Level {
     Info,
@@ -46,6 +63,9 @@ pub(super) enum Body {
         reply: Result<Vec<u8>, String>,
         took: Option<Duration>,
         verdict: Verdict,
+        /// The clear command `sent` wraps (secure messaging), as the script gave it.
+        plain: Option<Vec<u8>>,
+        decoded: Vec<Decoded>,
     },
     Note {
         level: Level,
@@ -56,6 +76,8 @@ pub(super) enum Body {
         /// An answer the note stands for (one put together from several commands after 61xx
         /// or 6Cxx), which the detail decodes.
         answer: Option<Vec<u8>>,
+        /// A value a script shows (`show()`): the detail shows it, the note's text is its title.
+        view: Option<View>,
     },
 }
 
@@ -65,7 +87,9 @@ impl Body {
     pub(super) fn has_detail(&self) -> bool {
         match self {
             Body::Exchange { .. } => true,
-            Body::Note { atrs, answer, .. } => !atrs.is_empty() || answer.is_some(),
+            Body::Note {
+                atrs, answer, view, ..
+            } => !atrs.is_empty() || answer.is_some() || view.is_some(),
         }
     }
 }
@@ -85,6 +109,8 @@ pub(super) struct Transcript {
     next_id: u64,
     /// The entry shown in detail.
     pub(super) selected: Option<u64>,
+    /// The notes of a card's connection: the registered decoders start again there.
+    connections: HashSet<u64>,
 }
 
 impl Transcript {
@@ -94,6 +120,7 @@ impl Transcript {
             entries: VecDeque::new(),
             next_id: 0,
             selected: None,
+            connections: HashSet::new(),
         }
     }
 
@@ -127,7 +154,56 @@ impl Transcript {
             text: text.into(),
             atrs,
             answer: None,
+            view: None,
         });
+    }
+
+    /// A value a script shows, under `title`; returns its id.
+    pub(super) fn note_view(&mut self, title: String, view: View) -> u64 {
+        self.push(Body::Note {
+            level: Level::Info,
+            text: title,
+            atrs: Vec::new(),
+            answer: None,
+            view: Some(view),
+        })
+    }
+
+    /// The id of the last entry.
+    pub(super) fn last_id(&self) -> Option<u64> {
+        self.entries.back().map(|e| e.id)
+    }
+
+    /// The note of a card's connection in `reader`, with its ATR.
+    pub(super) fn note_connected(&mut self, text: impl Into<String>, reader: &str, atr: Vec<u8>) {
+        let atrs = if atr.is_empty() {
+            Vec::new()
+        } else {
+            vec![(reader.to_string(), atr)]
+        };
+        self.note_atrs(Level::Info, text, atrs);
+        if let Some(id) = self.last_id() {
+            self.connections.insert(id);
+        }
+    }
+
+    pub(super) fn is_connection(&self, id: u64) -> bool {
+        self.connections.contains(&id)
+    }
+
+    /// The id the next entry will have.
+    pub(super) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Forgets the registered decoders' trees (they are about to decode again): a script's
+    /// stay.
+    pub(super) fn forget_decoders(&mut self) {
+        for e in self.entries.iter_mut() {
+            if let Body::Exchange { decoded, .. } = &mut e.body {
+                decoded.retain(|d| d.by == SCRIPT);
+            }
+        }
     }
 
     /// A note that stands for an answer put together from several commands; the detail
@@ -138,6 +214,7 @@ impl Transcript {
             text: text.into(),
             atrs: Vec::new(),
             answer: Some(answer),
+            view: None,
         });
     }
 
@@ -156,7 +233,32 @@ impl Transcript {
             reply,
             took,
             verdict,
+            plain: None,
+            decoded: Vec::new(),
         })
+    }
+
+    /// Exchange `id`'s entry, if it is still kept.
+    fn exchange_mut(&mut self, id: u64) -> Option<&mut Body> {
+        self.entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .map(|e| &mut e.body)
+            .filter(|b| matches!(b, Body::Exchange { .. }))
+    }
+
+    /// Gives exchange `id` the clear command it wraps.
+    pub(super) fn set_plain(&mut self, id: u64, command: Vec<u8>) {
+        if let Some(Body::Exchange { plain, .. }) = self.exchange_mut(id) {
+            *plain = Some(command);
+        }
+    }
+
+    /// Adds a decoded tree to exchange `id`.
+    pub(super) fn add_decoded(&mut self, id: u64, d: Decoded) {
+        if let Some(Body::Exchange { decoded, .. }) = self.exchange_mut(id) {
+            decoded.push(d);
+        }
     }
 
     /// The id of the last exchange.
@@ -206,6 +308,7 @@ impl Transcript {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.selected = None;
+        self.connections.clear();
     }
 
     /// The last exchange, if any.
@@ -348,6 +451,7 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
             reply,
             took,
             verdict,
+            ..
         } => {
             let pad = " ".repeat(t.len());
             let ms = took

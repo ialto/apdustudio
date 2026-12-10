@@ -924,6 +924,7 @@ impl ApduStudio {
                 {
                     ui.ctx().copy_text(self.transcript.to_text_of(&self.filter));
                 }
+                self.decoders_button(ui, p);
                 ui.checkbox(&mut self.filter.problems_only, "Problems only")
                     .on_hover_text(
                         "Failed exchanges, unexpected answers, status words other than 9000 \
@@ -1192,6 +1193,7 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
             reply,
             took,
             verdict,
+            ..
         } => {
             let sent_hex = list_hex(sent);
             let tag = format!("   {}", channel_label(*channel));

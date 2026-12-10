@@ -12,17 +12,20 @@ use rquickjs::{Array, Ctx, Exception, Function, Object, TypedArray, Value};
 
 use super::engine::{with_state, State, API};
 use super::fs::size_text;
-use super::host::{Field, Kind, Note, Request, Value as Given};
+use super::host::{Field, Kind, Note, Request, Value as Given, View};
 use super::session::hex;
+use super::tree;
 use crate::crypto::{self, Cipher, Hash, Mode};
 use crate::scenario::{self, Target};
 
 pub struct Native;
 
-const NAMES: [&str; 30] = [
+const NAMES: [&str; 34] = [
     "version",
     "api",
     "send",
+    "decoded",
+    "builtin",
     "amend",
     "reader",
     "step",
@@ -32,6 +35,8 @@ const NAMES: [&str; 30] = [
     "display",
     "sleep",
     "ask",
+    "form",
+    "show",
     "progress",
     "cipher",
     "cbcMac",
@@ -59,7 +64,7 @@ fn throw(ctx: &Ctx, msg: impl AsRef<str>) -> rquickjs::Error {
 }
 
 /// A copy of the bytes of `t`.
-fn bytes_of(t: &TypedArray<'_, u8>) -> Vec<u8> {
+pub(super) fn bytes_of(t: &TypedArray<'_, u8>) -> Vec<u8> {
     // SAFETY: the bytes are copied at once, before any JavaScript runs.
     t.as_raw()
         .map(|p| unsafe { p.as_ref() }.to_vec())
@@ -214,6 +219,9 @@ fn state<'js, T>(ctx: &Ctx<'js>, f: impl FnOnce(&State) -> Result<T, String>) ->
 /// The path a script gives, after checking it may read (or write) it.
 fn allowed(ctx: &Ctx, path: &str, write: bool) -> R<PathBuf> {
     state(ctx, |s| {
+        if write && s.decoder {
+            return Err(super::engine::FOR_SCRIPTS.into());
+        }
         let p = s.places.borrow().resolve(path);
         let ok = if write {
             s.places.borrow().may_write(&p)
@@ -284,13 +292,15 @@ impl ModuleDef for Native {
                          target: String,
                          apdu: TypedArray<'js, u8>,
                          expected: Option<String>,
-                         follow_up: Option<bool>|
+                         follow_up: Option<bool>,
+                         plain: Option<TypedArray<'js, u8>>|
          -> R<Object<'js>> {
             let target = match target.as_str() {
                 "reader" => Target::Reader,
                 _ => Target::Card,
             };
             let apdu = bytes_of(&apdu);
+            let plain = plain.as_ref().map(bytes_of);
             if let Some(x) = &expected {
                 scenario::check_expected(x)
                     .map_err(|m| throw(&ctx, format!("expected answer \"{x}\": {m}")))?;
@@ -302,6 +312,7 @@ impl ModuleDef for Native {
                     apdu,
                     expected,
                     follow_up,
+                    plain,
                     reply,
                 })?
             })?;
@@ -314,6 +325,33 @@ impl ModuleDef for Native {
             }
             o.set("mismatch", ex.mismatch)?;
             Ok(o)
+        });
+        export!("decoded", |ctx: Ctx<'js>,
+                            number: u32,
+                            source: TypedArray<'js, u8>,
+                            field: Value<'js>|
+         -> R<()> {
+            let tree = tree::from_js(&field).map_err(|e| throw(&ctx, format!("decode: {e}")))?;
+            let source = bytes_of(&source);
+            with_state(&ctx, |s| {
+                s.tell(Request::Decoded {
+                    number,
+                    source,
+                    tree,
+                })
+            });
+            Ok(())
+        });
+        export!("builtin", |ctx: Ctx<'js>,
+                            name: String,
+                            b: TypedArray<'js, u8>,
+                            command: Option<TypedArray<'js, u8>>|
+         -> R<Value<'js>> {
+            let command = command.as_ref().map(bytes_of);
+            match tree::builtin(&name, &bytes_of(&b), command.as_deref()) {
+                Some(f) => Ok(tree::to_js(&ctx, &f)?.into_value()),
+                None => Ok(Value::new_null(ctx.clone())),
+            }
         });
         export!("amend", |ctx: Ctx<'js>,
                           number: u32,
@@ -380,6 +418,67 @@ impl ModuleDef for Native {
                 s.call(|reply| Request::Ask { field, reply })?
             })?;
             value_to_js(&ctx, &v)
+        });
+        export!("form", |ctx: Ctx<'js>,
+                         title: String,
+                         specs: Object<'js>|
+         -> R<Object<'js>> {
+            let mut fields = Vec::new();
+            for k in specs.keys::<String>() {
+                let name = k?;
+                let spec: Object = specs
+                    .get(name.as_str())
+                    .map_err(|_| throw(&ctx, format!("form: {name} is an object")))?;
+                fields.push(
+                    field_of(&name, &spec)
+                        .map_err(|e| throw(&ctx, format!("form: {name}: {e}")))?,
+                );
+            }
+            if fields.is_empty() {
+                return Err(throw(&ctx, "form: no field to ask"));
+            }
+            let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+            let values = state(&ctx, |s| {
+                s.need_run("A question")?;
+                s.call(|reply| Request::Form {
+                    title,
+                    fields,
+                    reply,
+                })?
+            })?;
+            let o = Object::new(ctx.clone())?;
+            for (name, v) in names.iter().zip(&values) {
+                o.set(name.as_str(), value_to_js(&ctx, v)?)?;
+            }
+            Ok(o)
+        });
+        export!("show", |ctx: Ctx<'js>,
+                         title: String,
+                         spec: Object<'js>|
+         -> R<()> {
+            let kind: String = spec.get("kind")?;
+            let bytes = |key: &str| -> R<Vec<u8>> {
+                let t: Option<TypedArray<'js, u8>> = spec.get(key)?;
+                Ok(t.as_ref().map(bytes_of).unwrap_or_default())
+            };
+            let view = match kind.as_str() {
+                "bytes" => View::Bytes(bytes("bytes")?),
+                "tree" => {
+                    let tree: Value = spec.get("tree")?;
+                    View::Tree {
+                        source: bytes("bytes")?,
+                        tree: tree::from_js(&tree)
+                            .map_err(|e| throw(&ctx, format!("show: {e}")))?,
+                    }
+                }
+                "table" => View::Table {
+                    columns: spec.get("columns")?,
+                    rows: spec.get("rows")?,
+                },
+                _ => View::Text(spec.get("text")?),
+            };
+            with_state(&ctx, |s| s.tell(Request::Show { title, view }));
+            Ok(())
         });
         export!(
             "progress",
