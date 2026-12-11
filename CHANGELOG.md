@@ -37,6 +37,10 @@ major number.
   failed": pcsc panics) and lost the connection. It is now refused, the connection kept, with
   what to do: connect Shared or Exclusive, or send the reader a CCID escape command. The
   window, scripts and agents alike.
+- An internal error (a bug) in an agent's call no longer ends `apdustudio-cli mcp`, which the
+  agent only saw as its connection closing: the call answers what failed, and where to report
+  it, and the server goes on, its connection closed to be safe. In the window, such a call no
+  longer leaves the window believing it is still connected.
 
 ## [1.5.0] - 2026-12-10
 

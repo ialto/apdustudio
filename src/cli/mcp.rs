@@ -148,6 +148,11 @@ impl Tools for Attaching {
         self.attached = Some(true);
         r
     }
+
+    fn recover(&mut self) -> Option<String> {
+        // The window keeps its own state: a panic there is answered by the window.
+        self.local.recover()
+    }
 }
 
 /// What the person answers when a command doesn't only read: Ok, or why not. Called on the
@@ -978,6 +983,17 @@ impl Tools for Local {
             _ => Err(format!("unknown tool: {name}")),
         };
         r.unwrap_or_else(Reply::error)
+    }
+
+    fn recover(&mut self) -> Option<String> {
+        // The call may have left its connection, its decoders or its console half way.
+        let name = self.card.as_ref().map(|c| c.name.clone());
+        self.close();
+        self.decoded_for = None;
+        self.console = None;
+        name.map(|n| {
+            format!("Its connection to {n} was closed, to be safe: connect again to go on.")
+        })
     }
 }
 

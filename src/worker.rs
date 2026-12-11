@@ -72,6 +72,14 @@ impl fmt::Display for WorkerError {
     }
 }
 
+/// What a panic said, from its payload.
+pub fn panic_text(p: &(dyn Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown error".into())
+}
+
 /// A job that panicked on the worker thread: its answer, in place of the expected one.
 struct JobPanicked(String);
 
@@ -110,14 +118,7 @@ impl<A> Worker<A> {
             // Ends when the window drops its sender (the app closes).
             while let Ok(job) = job_rx.recv() {
                 let answer = panic::catch_unwind(AssertUnwindSafe(|| job(&mut devices)))
-                    .unwrap_or_else(|p| {
-                        let why = p
-                            .downcast_ref::<&str>()
-                            .map(|s| s.to_string())
-                            .or_else(|| p.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "unknown error".into());
-                        Box::new(JobPanicked(why))
-                    });
+                    .unwrap_or_else(|p| Box::new(JobPanicked(panic_text(p.as_ref()))));
                 if answer_tx.send(answer).is_err() {
                     break;
                 }

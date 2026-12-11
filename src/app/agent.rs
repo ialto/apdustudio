@@ -468,8 +468,24 @@ impl ApduStudio {
                 self.agent_connection(after, &cur.client, &reply);
                 reply
             }
-            // The session was lost with the job: the next call starts a new one.
-            Err(e) => Reply::error(format!("ApduStudio's reader thread failed: {e}")),
+            // A panic (a bug): the session was lost with the job, and the window's connection
+            // it held. The next call starts a new session.
+            Err(WorkerError::Panicked(why)) => {
+                let closed = if self.connection().is_some() {
+                    " The connection was closed, to be safe: connect again to go on."
+                } else {
+                    ""
+                };
+                let reply = Reply::error(format!(
+                    "{} failed on an internal error of ApduStudio: {why}. The window goes on \
+                     serving.{closed} This is a bug: please report it at {}.",
+                    cur.tool,
+                    crate::mcp::ISSUES
+                ));
+                self.agent_connection(None, &cur.client, &reply);
+                reply
+            }
+            Err(e) => Reply::error(e.to_string()),
         };
         let first = reply.text.lines().find(|l| !l.trim().is_empty());
         self.status = if cur.cancel.cancelled() && !cur.cancel.timed_out() {

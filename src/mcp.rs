@@ -13,6 +13,7 @@ pub mod guard;
 pub mod prompts;
 
 use std::io::{BufRead, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -174,6 +175,35 @@ pub trait Tools {
     fn client(&mut self, _name: &str) {}
     /// Calls the tool `name` with `args`; `cancel` says when the client gives up.
     fn call(&mut self, name: &str, args: &Map<String, Value>, cancel: &Cancel) -> Reply;
+    /// A call panicked (a bug): drops what it may have left half done, and says what for
+    /// the agent.
+    fn recover(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// The issues of ApduStudio, where a bug is reported.
+pub const ISSUES: &str = "https://github.com/ialto/apdustudio/issues";
+
+/// Calls `tools`' `name`; a panic (a bug) becomes an error for the agent, and the server
+/// goes on serving instead of ending with it (the client would only see its connection close).
+pub(crate) fn call_safely(
+    tools: &mut dyn Tools,
+    name: &str,
+    args: &Map<String, Value>,
+    cancel: &Cancel,
+) -> Reply {
+    match panic::catch_unwind(AssertUnwindSafe(|| tools.call(name, args, cancel))) {
+        Ok(r) => r,
+        Err(p) => {
+            let why = crate::worker::panic_text(p.as_ref());
+            let done = tools.recover().map(|d| format!(" {d}")).unwrap_or_default();
+            Reply::error(format!(
+                "{name} failed on an internal error of ApduStudio: {why}. It goes on \
+                 serving.{done} This is a bug: please report it at {ISSUES}."
+            ))
+        }
+    }
 }
 
 /// The output both threads write messages to.
@@ -349,7 +379,7 @@ fn handle(msg: &Value, out: &Output, current: &Current, tools: &mut dyn Tools) {
                 }
                 c.current = Some((id.clone(), cancel.clone()));
             }
-            let reply = tools.call(name, &args, &cancel);
+            let reply = call_safely(tools, name, &args, &cancel);
             if let Ok(mut c) = current.lock() {
                 c.current = None;
             }

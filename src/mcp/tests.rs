@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Tools that say what they were called with; `wait` waits for its cancel.
+/// Tools that say what they were called with; `wait` waits for its cancel, `panic` panics.
 #[derive(Default)]
 struct Echo {
     client: String,
@@ -20,6 +20,9 @@ impl Tools for Echo {
     }
 
     fn call(&mut self, name: &str, args: &Map<String, Value>, cancel: &Cancel) -> Reply {
+        if name == "eval" && args.get("code").and_then(Value::as_str) == Some("panic") {
+            panic!("a bug in the tool");
+        }
         if name == "eval" && args.get("code").and_then(Value::as_str) == Some("wait") {
             if let Some(s) = &self.started {
                 let _ = s.send(());
@@ -39,6 +42,10 @@ impl Tools for Echo {
             data: Some(json!({ "tool": name })),
             error: name == "disconnect",
         }
+    }
+
+    fn recover(&mut self) -> Option<String> {
+        Some("Its state was dropped.".into())
     }
 }
 
@@ -258,6 +265,27 @@ fn every_prompt_names_its_arguments_in_its_text_and_shows_without_braces() {
         );
         assert!(!shown.contains("  "), "{}: a double space", p.name);
     }
+}
+
+#[test]
+fn a_tool_s_panic_is_an_error_for_the_agent_and_the_server_goes_on() {
+    let out = exchange(&[
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"eval","arguments":{"code":"panic"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"readers"}}"#,
+    ]);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["id"], 1);
+    assert_eq!(out[0]["result"]["isError"], true);
+    let text = out[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "eval failed on an internal error of ApduStudio: a bug in the tool. It goes on \
+             serving. Its state was dropped. This is a bug: please report it at {ISSUES}."
+        )
+    );
+    assert_eq!(out[1]["id"], 2);
+    assert_eq!(out[1]["result"]["isError"], false, "{}", out[1]);
 }
 
 #[test]

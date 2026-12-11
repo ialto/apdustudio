@@ -357,6 +357,8 @@ pub mod fake {
         pub default_answer: Vec<u8>,
         /// How long each APDU takes to answer (a slow card).
         pub delay: Duration,
+        /// APDUs the fake panics on, as a driver's bug would.
+        pub panics: Vec<Vec<u8>>,
         pub sent: Vec<Sent>,
     }
 
@@ -419,6 +421,16 @@ pub mod fake {
                 .filter(|(r, _)| r == reader)
                 .map(|(_, a)| a.clone())
                 .collect()
+        }
+
+        /// Panics whenever `apdu` is sent, as a bug would (what survives it).
+        pub fn panic_on(&self, apdu: &[u8]) -> &Self {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .panics
+                .push(apdu.to_vec());
+            self
         }
 
         /// Answers `response` whenever `apdu` is sent.
@@ -618,12 +630,20 @@ pub mod fake {
             if self.card.is_none() {
                 return Err(Error::NoSmartcard);
             }
-            let delay = self
-                .system
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .delay;
+            let (delay, panics) = {
+                let s = self
+                    .system
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (s.delay, s.panics.iter().any(|a| a == apdu))
+            };
+            if panics {
+                panic!(
+                    "a fake driver's bug on {}",
+                    crate::scenario::hex_spaced(apdu)
+                );
+            }
             if !delay.is_zero() {
                 std::thread::sleep(delay);
             }

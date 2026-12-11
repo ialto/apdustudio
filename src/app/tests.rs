@@ -2439,6 +2439,41 @@ fn approve(a: &mut ApduStudio, ok: bool, session: bool) -> Vec<Vec<u8>> {
     commands
 }
 
+/// A bug in an agent's call loses the connection the window lent it: the window says so, and
+/// goes on serving.
+#[test]
+fn an_agent_call_that_panics_ends_the_connection_and_the_window_goes_on() {
+    const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x04];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.panic_on(&READ);
+    let mut a = connected(&f);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 B0 00 00 04" }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with(
+            "send failed on an internal error of ApduStudio: a fake driver's bug on 00 B0 00 00 \
+             04. The window goes on serving. The connection was closed"
+        ),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains(crate::mcp::ISSUES), "{}", r.text);
+    assert!(!a.card_open, "the window knows its connection ended");
+    // The window goes on: the agent's next command connects again.
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(a.card_open, "connected again: {}", a.status);
+}
+
 const VERIFY: [u8; 13] = [
     0x00, 0x20, 0x00, 0x80, 0x08, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
 ];

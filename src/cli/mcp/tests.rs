@@ -157,6 +157,43 @@ fn a_card_command_on_a_direct_connection_says_why_and_keeps_the_connection() {
 }
 
 #[test]
+fn a_panic_in_a_call_closes_the_connection_and_the_session_goes_on() {
+    const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x04];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.panic_on(&READ);
+    let mut s = session(&f, false);
+    let r = call(&mut s, "connect", json!({}));
+    assert!(!r.error, "{}", r.text);
+    let Value::Object(args) = json!({ "command": "00 B0 00 00 04" }) else {
+        unreachable!()
+    };
+    let r = crate::mcp::call_safely(&mut s, "send", &args, &Cancel::default());
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with(
+            "send failed on an internal error of ApduStudio: a fake driver's bug on 00 B0 00 00 \
+             04. It goes on serving."
+        ),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains(&format!(
+            "Its connection to {READER} was closed, to be safe"
+        )),
+        "{}",
+        r.text
+    );
+    assert!(f.sent().contains(&Sent::Disconnect(Disp::Leave)));
+    // The session goes on: its next command connects again.
+    let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("Status word 9000"), "{}", r.text);
+    assert_eq!(connects(&f), 2);
+}
+
+#[test]
 fn connect_decodes_the_atr_and_with_all_commands_every_command_goes() {
     let f = FakeSystem::with_card(READER, &ATR);
     f.add_reader("Other Reader 1", &[0x3B, 0x00]);
