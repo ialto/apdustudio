@@ -343,13 +343,14 @@ mod tests {
 
     #[test]
     fn other_editors_get_the_file_only() {
-        let e = Editor::of_program(Path::new(r"C:\Windows\System32\notepad.exe"));
+        // A path of the system the tests run on: on Linux and macOS, a backslash is part of a
+        // file's name.
+        let notepad = Path::new("Windows").join("System32").join("notepad.exe");
+        let e = Editor::of_program(&notepad);
         assert_eq!(e.name, "Notepad");
         assert!(!e.goes_to_lines());
-        assert_eq!(
-            line(&e, "s.js"),
-            [r"C:\Windows\System32\notepad.exe", "s.js"]
-        );
+        let program = notepad.display().to_string();
+        assert_eq!(line(&e, "s.js"), [program.as_str(), "s.js"]);
         let e = Editor::of_program(Path::new("/usr/bin/gedit"));
         assert_eq!(
             e.name, "gedit",
