@@ -49,6 +49,11 @@ major number.
   said "No smart card reader found" until ApduStudio was started again, and an agent's first
   call failed: Refresh, Connect and agents' calls now open the service again, once.
 - `exchanges` gives `next` in its text too, for the clients that show the agent the text only.
+- When an agent cancelled its call (Codex does when its time limit runs out) while a command
+  waited for the person's approval, the window said the call "was stopped in ApduStudio's
+  window": it now says the agent cancelled it, and the person stopping it says so too.
+- An exchange's time (`ms`) given to agents is rounded to the microsecond: 20.085, not
+  20.084999999999997.
 
 ## [1.5.0] - 2026-12-10
 

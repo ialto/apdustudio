@@ -268,6 +268,16 @@ fn every_prompt_names_its_arguments_in_its_text_and_shows_without_braces() {
 }
 
 #[test]
+fn an_exchange_s_time_is_to_the_microsecond() {
+    assert_eq!(millis(Duration::from_nanos(20_084_999)), 20.085);
+    assert_eq!(millis(Duration::from_micros(12_814)), 12.814);
+    assert_eq!(
+        json!(millis(Duration::from_nanos(20_084_999))).to_string(),
+        "20.085"
+    );
+}
+
+#[test]
 fn a_tool_s_panic_is_an_error_for_the_agent_and_the_server_goes_on() {
     let out = exchange(&[
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"eval","arguments":{"code":"panic"}}}"#,

@@ -561,7 +561,7 @@ impl Local {
                     runner::time_taken(ex.took)
                 ));
                 data["response"] = json!(hex(r));
-                data["ms"] = json!(ex.took.as_secs_f64() * 1000.0);
+                data["ms"] = json!(protocol::millis(ex.took));
                 if target == Target::Card {
                     if let Some((a, b, meaning)) = crate::iso::sw_of(r) {
                         let m = meaning.unwrap_or_else(|| "not defined by ISO/IEC 7816-4".into());

@@ -350,12 +350,17 @@ Desktop, `%APPDATA%\Claude\claude_desktop_config.json`, then restart it):
 }
 ```
 
-Some clients stop a tool's call sooner than ApduStudio does: Codex CLI after 60 seconds, unless
-`tool_timeout_sec` says otherwise in its `[mcp_servers.apdustudio]` table (300 lets a long
-script finish). Antigravity CLI asks before the first use of a server's tools, except with `-p`,
-where it can't ask: allow them first with the rule `mcp(apdustudio/*)` in `permissions.allow`
-of its settings. The window names the agent as its client introduces itself (Claude Code,
-antigravity-client...).
+Clients give a tool's call a time limit: Codex CLI 0.177 waits 300 seconds, which
+`tool_timeout_sec` changes in its `[mcp_servers.apdustudio]` table. When the time runs out on a
+command waiting for the person's approval, Codex cancels the call and the window drops the
+approval: the command isn't sent. Codex CLI asks before the tools that don't only read
+(`connect`, `disconnect`, `send`, `run`, `eval`); `codex exec` can't ask, and refuses them
+unless that table has `default_tools_approval_mode = "approve"`. ApduStudio still guards the
+card: in the window the person approves the commands that don't only read, and without it
+they aren't sent (unless `--allow-all-commands`). Antigravity CLI asks before the first use of a
+server's tools, except with `-p`, where it can't ask: allow them first with the rule
+`mcp(apdustudio/*)` in `permissions.allow` of its settings. The window names the agent as its
+client introduces itself (Claude Code, antigravity-client, Codex...).
 
 | Tool | Does |
 |---|---|

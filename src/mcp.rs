@@ -185,6 +185,11 @@ pub trait Tools {
 /// The issues of ApduStudio, where a bug is reported.
 pub const ISSUES: &str = "https://github.com/ialto/apdustudio/issues";
 
+/// An exchange's time in milliseconds, to the microsecond (20.085, not 20.084999999999997).
+pub fn millis(d: std::time::Duration) -> f64 {
+    (d.as_secs_f64() * 1_000_000.0).round() / 1000.0
+}
+
 /// The exchanges reply's last line: the `next` of its data, for the clients that show the
 /// agent the text only.
 pub fn next_line(next: u64) -> String {

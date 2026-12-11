@@ -2704,6 +2704,68 @@ fn the_agent_s_connection_is_the_window_s() {
     assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::Reset)));
 }
 
+/// Waits until the agent's call asks the person's approval.
+fn approval_asked(a: &mut ApduStudio) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !a.dialogs.front().is_some_and(|d| d.is_agent()) {
+        assert!(Instant::now() < end, "no approval asked: {}", a.status);
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn an_approval_the_agent_cancels_says_who_and_sends_nothing() {
+    // Codex gives up a call after its time limit, and says so (notifications/cancelled).
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    approval_asked(&mut a);
+    a.agent_test_cancel();
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("the agent cancelled the call before the person answered"),
+        "{}",
+        r.text
+    );
+    assert!(!a.dialogs.iter().any(|d| d.is_agent()), "the approval went");
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+    assert_eq!(a.status, "Test Agent cancelled its send.");
+    let m = messages(&a);
+    assert!(
+        !m.iter().any(|m| m.contains("ApduStudio's window")),
+        "the person didn't stop it: {m:?}"
+    );
+}
+
+#[test]
+fn an_approval_the_person_stops_says_who() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    approval_asked(&mut a);
+    a.stop_agent();
+    let r = agent_reply(&mut a, &rx);
+    assert!(
+        r.error
+            && r.text
+                .contains("the person stopped the call in ApduStudio's window before answering"),
+        "{}",
+        r.text
+    );
+    assert_eq!(transmits(&f), 0);
+    assert_eq!(a.status, "Test Agent's send stopped.");
+}
+
 #[test]
 fn esc_stops_the_agent_s_call() {
     let f = FakeSystem::with_card(READER, &ATR);

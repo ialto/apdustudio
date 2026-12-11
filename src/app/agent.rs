@@ -49,7 +49,15 @@ struct Current {
     reply: Sender<Value>,
     /// Lines of the call showed in the exchanges.
     shown: bool,
+    /// The agent cancelled the call (its client's time limit, for one), not the person.
+    by_agent: bool,
 }
+
+/// The answer of an approval still asked when the person stops the agent's call.
+const STOPPED_BY_PERSON: &str =
+    "the person stopped the call in ApduStudio's window before answering";
+/// The answer of an approval still asked when the agent cancels its call.
+const CANCELLED_BY_AGENT: &str = "the agent cancelled the call before the person answered";
 
 /// Commands that don't only read, from the reader thread, which waits for the answer.
 struct Asked {
@@ -266,6 +274,16 @@ impl ApduStudio {
         answer
     }
 
+    /// The agent cancels its running call, as its client's `notifications/cancelled` does.
+    #[cfg(test)]
+    pub(super) fn agent_test_cancel(&mut self) {
+        let id = self.agent.current.as_ref().expect("a call runs").id.clone();
+        self.agent
+            .incoming_tx
+            .send(Incoming::Cancel(id))
+            .expect("the window listens");
+    }
+
     /// The exchanges the agent's calls made.
     #[cfg(test)]
     pub(super) fn agent_entries(&self) -> &HashSet<u64> {
@@ -334,18 +352,39 @@ impl ApduStudio {
 
     /// Stops the agent's call (Esc, Stop): its script stops, its approvals are dropped.
     pub(super) fn stop_agent(&mut self) {
-        let Some(cur) = self.agent.current.as_ref() else {
+        self.end_agent_call(false);
+    }
+
+    /// Ends the agent's call, the person's doing or the agent's (`by_agent`): its script stops,
+    /// and the approvals it asked are answered why, then dropped.
+    fn end_agent_call(&mut self, by_agent: bool) {
+        let Some(cur) = self.agent.current.as_mut() else {
             return;
         };
+        cur.by_agent = by_agent;
         cur.cancel.cancel();
-        self.status = format!("Stopping {}'s {}...", cur.client, cur.tool);
-        // The reader thread waits for no answer any more.
-        self.dialogs.retain(|d| !d.is_agent());
+        self.status = if by_agent {
+            format!("{} cancelled its {}...", cur.client, cur.tool)
+        } else {
+            format!("Stopping {}'s {}...", cur.client, cur.tool)
+        };
+        let why = if by_agent {
+            CANCELLED_BY_AGENT
+        } else {
+            STOPPED_BY_PERSON
+        };
+        self.dialogs.retain(|d| match d {
+            super::dialogs::Dialog::Agent(ap) => {
+                let _ = ap.reply.send(Err(why.into()));
+                false
+            }
+            _ => true,
+        });
     }
 
     fn cancel_agent_call(&mut self, id: String) {
         if self.agent.current.as_ref().is_some_and(|c| c.id == id) {
-            self.stop_agent();
+            self.end_agent_call(true);
         } else if let Some(i) = self.agent.queue.iter().position(|c| c.id == id) {
             self.agent.queue.remove(i);
         } else {
@@ -366,9 +405,9 @@ impl ApduStudio {
             })
             .map_err(|_| "ApduStudio's window closed.".to_string())?;
             wake(&ctx);
-            answer.recv().unwrap_or_else(|_| {
-                Err("the call was stopped in ApduStudio's window before the person answered".into())
-            })
+            answer
+                .recv()
+                .unwrap_or_else(|_| Err("the call ended before the person answered".into()))
         });
         let (lines, ctx) = (self.agent.lines_tx.clone(), self.agent.ctx.clone());
         let watch: Watch = Box::new(move |l: &str| {
@@ -404,6 +443,7 @@ impl ApduStudio {
             cancel,
             reply: c.reply,
             shown: false,
+            by_agent: false,
         });
         self.worker.call(
             move |d| {
@@ -489,7 +529,11 @@ impl ApduStudio {
         };
         let first = reply.text.lines().find(|l| !l.trim().is_empty());
         self.status = if cur.cancel.cancelled() && !cur.cancel.timed_out() {
-            format!("{}'s {} stopped.", cur.client, cur.tool)
+            if cur.by_agent {
+                format!("{} cancelled its {}.", cur.client, cur.tool)
+            } else {
+                format!("{}'s {} stopped.", cur.client, cur.tool)
+            }
         } else if reply.error {
             format!(
                 "{}'s {}: {}",
@@ -746,7 +790,7 @@ impl ApduStudio {
                 Err(why) => x["error"] = json!(why),
             }
             if let Some(t) = took {
-                x["ms"] = json!(t.as_secs_f64() * 1000.0);
+                x["ms"] = json!(crate::mcp::millis(*t));
             }
             match verdict {
                 Verdict::Unchecked => {}
