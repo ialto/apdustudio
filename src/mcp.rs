@@ -185,6 +185,12 @@ pub trait Tools {
 /// The issues of ApduStudio, where a bug is reported.
 pub const ISSUES: &str = "https://github.com/ialto/apdustudio/issues";
 
+/// The exchanges reply's last line: the `next` of its data, for the clients that show the
+/// agent the text only.
+pub fn next_line(next: u64) -> String {
+    format!("next: {next} (the number to ask from next time)")
+}
+
 /// Calls `tools`' `name`; a panic (a bug) becomes an error for the agent, and the server
 /// goes on serving instead of ending with it (the client would only see its connection close).
 pub(crate) fn call_safely(

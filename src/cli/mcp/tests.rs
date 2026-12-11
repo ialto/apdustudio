@@ -157,6 +157,57 @@ fn a_card_command_on_a_direct_connection_says_why_and_keeps_the_connection() {
 }
 
 #[test]
+fn a_direct_connection_has_no_protocol_and_its_reader_s_state_is_unavailable() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, false);
+    let r = call(&mut s, "connect", json!({ "share": "direct" }));
+    assert!(
+        r.text
+            .starts_with("Connected to Test Reader 0 (direct, protocol undefined)."),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "readers", json!({}));
+    assert_eq!(
+        r.text,
+        "0  Test Reader 0  (state unavailable)  <- connected"
+    );
+    assert_eq!(r.data.as_ref().unwrap()["readers"][0]["card"], Value::Null);
+    call(&mut s, "disconnect", json!({}));
+    let r = call(&mut s, "readers", json!({}));
+    assert_eq!(r.text, "0  Test Reader 0  (card, ATR 3B 02 14 50)");
+}
+
+#[test]
+fn the_first_call_after_the_service_stopped_opens_it_again() {
+    // Windows stops its service when the last reader goes, and starts it again with the next.
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut s = session(&f, false);
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    f.stop_service();
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    f.stop_service();
+    let r = call(&mut s, "connect", json!({}));
+    assert!(!r.error, "{}", r.text);
+    let r = call(&mut s, "exchanges", json!({}));
+    assert_eq!(
+        r.text,
+        "No exchange from number 1: the session has 0.\nnext: 1 (the number to ask from next time)"
+    );
+    call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    let r = call(&mut s, "exchanges", json!({}));
+    assert!(
+        r.text
+            .ends_with("\nnext: 2 (the number to ask from next time)"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
 fn a_panic_in_a_call_closes_the_connection_and_the_session_goes_on() {
     const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x04];
     let f = FakeSystem::with_card(READER, &ATR);

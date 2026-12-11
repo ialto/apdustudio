@@ -772,7 +772,7 @@ impl ApduStudio {
                 .join("\n")
         };
         Reply {
-            text,
+            text: format!("{text}\n{}", crate::mcp::next_line(next)),
             data: Some(json!({ "exchanges": list, "next": next })),
             error: false,
         }

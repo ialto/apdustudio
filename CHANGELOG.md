@@ -41,6 +41,14 @@ major number.
   agent only saw as its connection closing: the call answers what failed, and where to report
   it, and the server goes on, its connection closed to be safe. In the window, such a call no
   longer leaves the window believing it is still connected.
+- While a Direct connection held the reader, the window noted "Card removed" (Windows can't
+  read the reader's state then), and `readers` said "no card": the state is now unavailable,
+  and nothing is noted. A Direct connection no longer gives the protocol the card was last used
+  with: it has none (`undefined`).
+- After Windows stopped its smart card service (it does when the last reader goes), Refresh
+  said "No smart card reader found" until ApduStudio was started again, and an agent's first
+  call failed: Refresh, Connect and agents' calls now open the service again, once.
+- `exchanges` gives `next` in its text too, for the clients that show the agent the text only.
 
 ## [1.5.0] - 2026-12-10
 

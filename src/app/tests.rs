@@ -1779,6 +1779,85 @@ fn reader_info_without_a_connection_opens_a_direct_one_for_it() {
 
 /// In Direct mode the connection is the reader's: Transmit says so instead of failing the
 /// reader thread (pcsc panics on a direct transmit), and the connection stays open.
+/// The reader watch's look, now.
+fn look_at_reader(a: &mut ApduStudio) {
+    a.last_presence_check = None;
+    a.watch_reader();
+    a.settle();
+}
+
+#[test]
+fn a_direct_connection_takes_no_card_out_and_has_no_protocol() {
+    // Windows can't read the state of a reader a Direct connection holds
+    // (SCARD_STATE_UNAVAILABLE): that isn't a card taken out.
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    look_at_reader(&mut a);
+    a.do_connect(Share::Direct, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "connected: {}", a.status);
+    let note = last_note(&a);
+    assert!(
+        note.starts_with(&format!(
+            "Connected to {READER} (Direct, protocol undefined)"
+        )),
+        "{note}"
+    );
+    let n = a.transcript.len();
+    look_at_reader(&mut a);
+    look_at_reader(&mut a);
+    assert_eq!(
+        a.transcript.len(),
+        n,
+        "nothing noted: {:?}",
+        a.transcript.notes(Level::Info)
+    );
+    assert!(!a.card_removed, "{}", a.status);
+    a.do_disconnect(Disp::Leave);
+    a.settle();
+    let n = a.transcript.len();
+    look_at_reader(&mut a);
+    assert_eq!(a.transcript.len(), n, "the card never went: no card put in");
+}
+
+#[test]
+fn refresh_and_connect_open_the_service_again_once_it_stopped() {
+    // Windows stops its service when the last reader goes, and starts it again with the next:
+    // the window's old context fails (SCARD_E_SERVICE_STOPPED).
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    f.stop_service();
+    a.refresh_readers();
+    a.settle();
+    assert_eq!(a.readers, [READER], "{}", a.status);
+    assert!(messages(&a).is_empty(), "{:?}", messages(&a));
+    f.stop_service();
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "{}", a.status);
+}
+
+#[test]
+fn readers_that_cant_be_listed_say_why_not_that_there_is_none() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    f.stop_service();
+    f.state.lock().unwrap().open_error = Some(Error::NoService);
+    a.refresh_readers();
+    a.settle();
+    assert!(a.readers.is_empty());
+    let m = messages(&a);
+    assert!(
+        m.iter()
+            .any(|m| m.starts_with("Can't list the readers: The smart card service stopped")),
+        "{m:?}"
+    );
+    assert!(
+        !m.iter().any(|m| m.contains("No smart card reader")),
+        "{m:?}"
+    );
+}
+
 #[test]
 fn transmit_on_a_direct_connection_says_why_and_keeps_the_connection() {
     let f = FakeSystem::with_card(READER, &ATR);
@@ -2534,6 +2613,12 @@ fn an_agent_reads_through_the_window_s_connection_and_its_exchanges_show() {
     assert_eq!(list[1]["source"], "agent");
     assert_eq!(list[1]["sw"], "9000");
     let next = r.data.as_ref().unwrap()["next"].clone();
+    assert!(
+        r.text
+            .ends_with(&crate::mcp::next_line(next.as_u64().unwrap())),
+        "the text says it too, for clients that show nothing else: {}",
+        r.text
+    );
     let r = agent(&mut a, "exchanges", serde_json::json!({ "from": next }));
     assert!(r.text.starts_with("No exchange from number"), "{}", r.text);
 }

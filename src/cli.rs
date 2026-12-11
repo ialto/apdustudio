@@ -25,7 +25,7 @@ use crate::js::host::{
 use crate::js::readers::{self, Conn, Readers};
 use crate::js::session::{tree_text, Session};
 use crate::mcp::Cancel;
-use crate::reader::{CardLink, CardSystem, Disp, Proto, Share, State, SystemOpener};
+use crate::reader::{self, CardLink, CardSystem, Disp, Proto, Share, SystemOpener};
 use crate::runner::{self, AtrCheck, Done, Mark, Outcome, Run, Step, Summary};
 use crate::scenario::{self, Target};
 
@@ -584,12 +584,12 @@ fn list_readers(open: &SystemOpener, out: &mut dyn Write, err: &mut dyn Write) -
     let states = system.reader_states(&names).unwrap_or_default();
     for (i, name) in names.iter().enumerate() {
         let st = states.iter().find(|s| &s.name == name);
-        let card = match st {
-            Some(s) if s.state.contains(State::PRESENT) && !s.atr.is_empty() => {
-                format!("card, ATR {}", hex(&s.atr))
-            }
-            Some(s) if s.state.contains(State::PRESENT) => "card".to_string(),
-            Some(_) => "no card".to_string(),
+        let card = match st.map(|s| (reader::card_present(s.state), s)) {
+            Some((Some(true), s)) if !s.atr.is_empty() => format!("card, ATR {}", hex(&s.atr)),
+            Some((Some(true), _)) => "card".to_string(),
+            Some((Some(false), _)) => "no card".to_string(),
+            // Windows' while a Direct connection holds the reader.
+            Some((None, _)) => "state unavailable".to_string(),
             None => "state unknown".to_string(),
         };
         let _ = writeln!(out, "{i}  {name}  ({card})");

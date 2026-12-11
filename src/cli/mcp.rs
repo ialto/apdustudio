@@ -273,10 +273,18 @@ impl Local {
     }
 
     fn reader_names(&mut self) -> Result<Vec<String>, String> {
-        let names = self.system()?.readers();
+        let fresh = self.system.is_none();
+        let mut names = self.system()?.readers();
+        if let Err(e) = names {
+            if !fresh && reader::stale_context(e) {
+                // A context opened before the service stopped (Windows stops it when the last
+                // reader goes, and starts it again with the next): a new one, once.
+                self.system = None;
+                names = self.system()?.readers();
+            }
+        }
         names.map_err(|e| {
-            // The service may have stopped (Windows stops it with no reader): open it again
-            // next time.
+            // The service may have stopped: open it again next time.
             self.system = None;
             card::error_text(e)
         })
@@ -406,15 +414,17 @@ impl Local {
         let mut list = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let st = states.iter().find(|s| &s.name == name);
-            let present = st.is_some_and(|s| s.state.contains(State::PRESENT));
+            let present = st.and_then(|s| reader::card_present(s.state));
             let atr = st
-                .filter(|_| present)
+                .filter(|_| present == Some(true))
                 .map(|s| hex(&s.atr))
                 .filter(|a| !a.is_empty());
             let card = match (present, &atr) {
-                (true, Some(a)) => format!("card, ATR {a}"),
-                (true, None) => "card".into(),
-                (false, _) if st.is_some() => "no card".into(),
+                (Some(true), Some(a)) => format!("card, ATR {a}"),
+                (Some(true), None) => "card".into(),
+                (Some(false), _) => "no card".into(),
+                // Windows' while a Direct connection holds the reader.
+                (None, _) if st.is_some() => "state unavailable".into(),
                 _ => "state unknown".into(),
             };
             let here = connected.as_deref() == Some(name.as_str());
@@ -947,6 +957,7 @@ impl Local {
     fn exchanges_from(&self, args: &Map<String, Value>) -> Result<Reply, String> {
         let from = number(args, "from")?.unwrap_or(1.0).max(1.0) as usize;
         let list: Vec<&Value> = self.exchanges.iter().skip(from - 1).collect();
+        let next = self.exchanges.len() + 1;
         let text = if list.is_empty() {
             format!(
                 "No exchange from number {from}: the session has {}.",
@@ -959,8 +970,8 @@ impl Local {
                 .join("\n")
         };
         Ok(Reply {
-            text,
-            data: Some(json!({ "exchanges": list, "next": self.exchanges.len() + 1 })),
+            text: format!("{text}\n{}", protocol::next_line(next as u64)),
+            data: Some(json!({ "exchanges": list, "next": next })),
             error: false,
         })
     }

@@ -253,7 +253,12 @@ impl ApduStudio {
             match (&self.card_info, self.waiting) {
                 (Some(info), _) => {
                     dot(ui, p.ok);
-                    ui.label(format!("Connected · {:?} · {}", info.share, info.protocol));
+                    ui.label(if info.share == Share::Direct {
+                        // To the reader: no card protocol.
+                        "Connected · Direct".to_string()
+                    } else {
+                        format!("Connected · {:?} · {}", info.share, info.protocol)
+                    });
                     ui.label(RichText::new("ATR").color(p.weak));
                     ui.add(egui::Label::new(mono(hex(&info.atr))).selectable(true));
                 }
