@@ -319,6 +319,95 @@ with no answer, the time limit), **64** a mistake in the command line. The JSON 
 described in [docs/js-api.md](docs/js-api.md#json-lines). It is a console program of its own because the window's program can't give a terminal its
 output and exit code on Windows. `--version` prints the version and the build.
 
+## Agents (MCP)
+
+An agent (Claude Code, Claude Desktop, any MCP client) works with the card in a reader through
+`apdustudio-cli mcp`, an MCP server on its standard input and output. Its session stays open
+between the agent's calls: the selected application and the card's state are kept, so the agent
+can explore a card in a dialogue, or write a library against it.
+
+The client starts `apdustudio-cli mcp` itself; register it once, for every folder:
+
+| Client | Setup |
+|---|---|
+| Claude Code | `claude mcp add -s user apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| Gemini CLI | `gemini mcp add -s user apdustudio C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| Antigravity CLI | `agy mcp add apdustudio C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| Codex CLI | `codex mcp add apdustudio -- C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+| VS Code | **MCP: Add Server...** in the command palette, a command (stdio): `C:\Tools\ApduStudio\apdustudio-cli.exe mcp` |
+
+Claude Desktop and most other clients take this entry in their MCP settings file (for Claude
+Desktop, `%APPDATA%\Claude\claude_desktop_config.json`, then restart it):
+
+```json
+{
+  "mcpServers": {
+    "apdustudio": {
+      "command": "C:\\Tools\\ApduStudio\\apdustudio-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Clients give a tool's call a time limit: Codex CLI 0.177 waits 300 seconds, which
+`tool_timeout_sec` changes in its `[mcp_servers.apdustudio]` table. When the time runs out on a
+command waiting for the person's approval, Codex cancels the call and the window drops the
+approval: the command isn't sent. Codex CLI asks before the tools that don't only read
+(`connect`, `disconnect`, `send`, `run`, `eval`); `codex exec` can't ask, and refuses them
+unless that table has `default_tools_approval_mode = "approve"`. ApduStudio still guards the
+card: in the window the person approves the commands that don't only read, and without it
+they aren't sent (unless `--allow-all-commands`). Antigravity CLI asks before the first use of a
+server's tools, except with `-p`, where it can't ask: allow them first with the rule
+`mcp(apdustudio/*)` in `permissions.allow` of its settings. The window names the agent as its
+client introduces itself (Claude Code, antigravity-client, Codex...).
+
+| Tool | Does |
+|---|---|
+| `readers` | The readers, the card in each with its ATR, and the reading commands the libraries declare |
+| `connect`, `disconnect` | A reader, with the share mode and protocol; the card left, reset or unpowered |
+| `send` | One command to the card, or a CCID escape command to its reader: the answer, its status word, and both decoded |
+| `describe` | A script's description and parameters, or a `.apdu` script's commands |
+| `run` | A `.apdu` or `.js` script with its parameters: the exchanges and the summary, as `--json` writes them |
+| `eval` | JavaScript in the session's engine, with the API and the libraries; its variables last from one call to the next |
+| `exchanges` | The session's exchanges, from a given number |
+
+**Task prompts.** Four prompts start a task with its method: `explore_card` (find what a card
+holds, with reading commands, and report it in a table), `write_library` (a JavaScript library
+and a decoder for a card, tried on it, with a test script), `test_script` (a session's
+exchanges as a `.apdu` or `.js` test script, run until it passes) and `explain_exchange` (a
+command and its answer, field by field). A client that lists a server's prompts offers them as
+commands, their arguments optional (in Claude Code, `/mcp__apdustudio__explore_card`); for
+the others, the help's Agents (MCP) topic shows each one with a Copy button, to paste into the
+agent.
+
+**With the window open**, `apdustudio-cli mcp` passes the agent's calls to it through a local
+channel (a named pipe on Windows, a Unix socket elsewhere; never the network). The agent then
+uses the window's connection, library folders and decoders; its calls and their exchanges show
+in the exchanges, the status bar names it, and Esc (or **Stop**) stops its call. A call waits
+while a run, a dialog or a command of the person's is going on.
+
+**Reading only, by default.** Commands that read go at once: SELECT, READ BINARY, READ RECORD,
+GET DATA, GET CHALLENGE and GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET
+DATA and READ BINARY (class `FF`), and the commands the libraries declare as reading (see
+[docs/js-api.md](docs/js-api.md#reading-commands)). Any other command (one that writes, verifies
+a PIN or authenticates, of a proprietary class, a CCID escape command) waits for the person's
+answer in the window: **Send**, **Allow ... for the session** (that CLA and INS, until
+ApduStudio closes), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
+commands that don't only read. Without the window, `apdustudio-cli mcp` serves the agent itself
+and sends reading commands only.
+
+| Option of `mcp` | Does |
+|---|---|
+| `--allow-all-commands` | Without the window, let every command go |
+| `--no-window` | Serve the agent here even when the window is open (`--demo` does too) |
+| `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
+
+Test cards only: the commands, the answers and what a script prints (keys included) reach the
+agent's model. `run` stops after 300 seconds and `eval` after 60, unless their `timeout` says
+otherwise. The agent's scripts ask no question: `params` gives the values, the defaults the
+rest.
+
 ## Settings
 
 The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box, the

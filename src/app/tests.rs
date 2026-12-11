@@ -1159,6 +1159,31 @@ struct Driven {
     last: Option<egui::FullOutput>,
 }
 
+/// Where widgets show exactly `text` in a frame's output (a label's text or a button's): each
+/// place once (a label's text may have a node of its own, at the same place).
+fn places(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
+    let Some(update) = out.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.value().or(n.label()) == Some(text))
+        .filter_map(|(_, n)| n.bounds())
+        .map(|b| {
+            egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            )
+        })
+        .fold(Vec::new(), |mut places, p| {
+            if !places.contains(&p) {
+                places.push(p);
+            }
+            places
+        })
+}
+
 impl Driven {
     /// Taller than the default, so the whole detail shows without scrolling.
     const SIZE: [f32; 2] = [1400.0, 1000.0];
@@ -1200,30 +1225,10 @@ impl Driven {
     /// Where widgets show exactly `text` on the last frame (a label's text or a button's): each
     /// place once (a label's text may have a node of its own, at the same place).
     fn find(&self, text: &str) -> Vec<egui::Rect> {
-        let Some(update) = self
-            .last
+        self.last
             .as_ref()
-            .and_then(|o| o.platform_output.accesskit_update.as_ref())
-        else {
-            return Vec::new();
-        };
-        update
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.value().or(n.label()) == Some(text))
-            .filter_map(|(_, n)| n.bounds())
-            .map(|b| {
-                egui::Rect::from_min_max(
-                    egui::pos2(b.x0 as f32, b.y0 as f32),
-                    egui::pos2(b.x1 as f32, b.y1 as f32),
-                )
-            })
-            .fold(Vec::new(), |mut places, p| {
-                if !places.contains(&p) {
-                    places.push(p);
-                }
-                places
-            })
+            .map(|o| places(o, text))
+            .unwrap_or_default()
     }
 
     fn move_to(&mut self, a: &mut ApduStudio, pos: egui::Pos2) {
@@ -1634,6 +1639,68 @@ fn the_help_search_picks_a_matching_topic() {
     assert!(a.help.open);
 }
 
+/// The help's task prompts show filled with their defaults, each with a Copy button that
+/// copies it whole.
+#[test]
+fn the_help_s_prompts_show_filled_and_copy_whole() {
+    let ctx = egui::Context::default();
+    widgets::apply_style(&ctx);
+    ctx.enable_accesskit();
+    let mut time = 0.0;
+    let mut copied = Vec::new();
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 1200.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default_margins().show(ui, |ui| {
+                let p = widgets::Palette::of_ui(ui);
+                help::block_ui(ui, &help::Block::Prompts, &p);
+            });
+        });
+        out.textures_delta.clear();
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                copied.push(t.clone());
+            }
+        }
+        out
+    };
+    let out = frame(Vec::new());
+    let prompts = crate::mcp::prompts::PROMPTS;
+    let mut copy = places(&out, "Copy");
+    copy.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    assert_eq!(copy.len(), prompts.len(), "a Copy button for each prompt");
+    for p in prompts {
+        assert_eq!(places(&out, &p.shown()).len(), 1, "{} shown filled", p.name);
+    }
+    let at = copy[2].center();
+    frame(vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        frame(vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    let out = frame(Vec::new());
+    assert_eq!(
+        places(&out, "Copied"),
+        vec![copy[2]],
+        "the third says Copied"
+    );
+    drop(frame);
+    assert_eq!(copied, [prompts[2].shown()]);
+}
+
 // ----------------------------------------------------------------- version
 
 #[test]
@@ -1708,6 +1775,108 @@ fn reader_info_without_a_connection_opens_a_direct_one_for_it() {
         "closed, leaving the card as it is"
     );
     assert!(!a.card_open, "the window's connection state is unchanged");
+}
+
+/// In Direct mode the connection is the reader's: Transmit says so instead of failing the
+/// reader thread (pcsc panics on a direct transmit), and the connection stays open.
+/// The reader watch's look, now.
+fn look_at_reader(a: &mut ApduStudio) {
+    a.last_presence_check = None;
+    a.watch_reader();
+    a.settle();
+}
+
+#[test]
+fn a_direct_connection_takes_no_card_out_and_has_no_protocol() {
+    // Windows can't read the state of a reader a Direct connection holds
+    // (SCARD_STATE_UNAVAILABLE): that isn't a card taken out.
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    look_at_reader(&mut a);
+    a.do_connect(Share::Direct, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "connected: {}", a.status);
+    let note = last_note(&a);
+    assert!(
+        note.starts_with(&format!(
+            "Connected to {READER} (Direct, protocol undefined)"
+        )),
+        "{note}"
+    );
+    let n = a.transcript.len();
+    look_at_reader(&mut a);
+    look_at_reader(&mut a);
+    assert_eq!(
+        a.transcript.len(),
+        n,
+        "nothing noted: {:?}",
+        a.transcript.notes(Level::Info)
+    );
+    assert!(!a.card_removed, "{}", a.status);
+    a.do_disconnect(Disp::Leave);
+    a.settle();
+    let n = a.transcript.len();
+    look_at_reader(&mut a);
+    assert_eq!(a.transcript.len(), n, "the card never went: no card put in");
+}
+
+#[test]
+fn refresh_and_connect_open_the_service_again_once_it_stopped() {
+    // Windows stops its service when the last reader goes, and starts it again with the next:
+    // the window's old context fails (SCARD_E_SERVICE_STOPPED).
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    f.stop_service();
+    a.refresh_readers();
+    a.settle();
+    assert_eq!(a.readers, [READER], "{}", a.status);
+    assert!(messages(&a).is_empty(), "{:?}", messages(&a));
+    f.stop_service();
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "{}", a.status);
+}
+
+#[test]
+fn readers_that_cant_be_listed_say_why_not_that_there_is_none() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    f.stop_service();
+    f.state.lock().unwrap().open_error = Some(Error::NoService);
+    a.refresh_readers();
+    a.settle();
+    assert!(a.readers.is_empty());
+    let m = messages(&a);
+    assert!(
+        m.iter()
+            .any(|m| m.starts_with("Can't list the readers: The smart card service stopped")),
+        "{m:?}"
+    );
+    assert!(
+        !m.iter().any(|m| m.contains("No smart card reader")),
+        "{m:?}"
+    );
+}
+
+#[test]
+fn transmit_on_a_direct_connection_says_why_and_keeps_the_connection() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    a.do_connect(Share::Direct, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "connected: {}", a.status);
+    a.command_text = "00 84 00 00 08".into();
+    a.do_transmit();
+    a.settle();
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+    let (reply, _) = last_reply(&a).expect("the command shows, with why it didn't go");
+    assert_eq!(reply, Err(card::DIRECT.to_string()));
+    assert!(a.card_open, "still connected");
+    assert!(
+        !messages(&a).iter().any(|m| m.contains("reader thread")),
+        "{:?}",
+        messages(&a)
+    );
 }
 
 #[test]
@@ -2302,4 +2471,376 @@ fn the_command_line_switches_to_javascript_and_evaluates() {
     d.frame(&mut a, 0.05, Vec::new());
     d.frame(&mut a, 0.05, Vec::new());
     assert!(focused(&d), "the line takes the focus back after Esc");
+}
+
+// ----------------------------------------------------------------- agents
+
+/// Serves the agent's call until its reply comes.
+fn agent_reply(
+    a: &mut ApduStudio,
+    rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+) -> crate::mcp::Reply {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        a.pump();
+        a.serve_agents();
+        if let Ok(v) = rx.try_recv() {
+            return crate::mcp::Reply::from_json(&v);
+        }
+        assert!(
+            Instant::now() < end,
+            "the agent's call never ended: {}",
+            a.status
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn agent(a: &mut ApduStudio, tool: &str, args: serde_json::Value) -> crate::mcp::Reply {
+    let rx = a.agent_test_call(tool, args);
+    agent_reply(a, &rx)
+}
+
+/// Waits for the approval the agent's call asks, and answers it; returns its commands.
+fn approve(a: &mut ApduStudio, ok: bool, session: bool) -> Vec<Vec<u8>> {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !a.dialogs.front().is_some_and(|d| d.is_agent()) {
+        assert!(Instant::now() < end, "no approval asked: {}", a.status);
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    let commands = ap.commands.iter().map(|c| c.apdu.clone()).collect();
+    a.agent_answered(ap, ok, session);
+    commands
+}
+
+/// A bug in an agent's call loses the connection the window lent it: the window says so, and
+/// goes on serving.
+#[test]
+fn an_agent_call_that_panics_ends_the_connection_and_the_window_goes_on() {
+    const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x04];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.panic_on(&READ);
+    let mut a = connected(&f);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 B0 00 00 04" }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with(
+            "send failed on an internal error of ApduStudio: a fake driver's bug on 00 B0 00 00 \
+             04. The window goes on serving. The connection was closed"
+        ),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains(crate::mcp::ISSUES), "{}", r.text);
+    assert!(!a.card_open, "the window knows its connection ended");
+    // The window goes on: the agent's next command connects again.
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(a.card_open, "connected again: {}", a.status);
+}
+
+const VERIFY: [u8; 13] = [
+    0x00, 0x20, 0x00, 0x80, 0x08, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+];
+
+#[test]
+fn an_agent_reads_through_the_window_s_connection_and_its_exchanges_show() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    a.command_text = "00 A4 00 00 02 7F 10".into();
+    a.do_transmit();
+    a.settle();
+
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        !r.text.contains("Connected"),
+        "the window's connection: {}",
+        r.text
+    );
+    assert!(
+        r.text.contains("< 01 02 03 04 05 06 07 08 90 00"),
+        "{}",
+        r.text
+    );
+    let connects = f
+        .sent()
+        .iter()
+        .filter(|s| matches!(s, Sent::Connect { .. }))
+        .count();
+    assert_eq!(connects, 1, "the window's one connection");
+    assert!(
+        a.transcript
+            .notes(Level::Info)
+            .contains(&"Test Agent: send 00 84 00 00 08".to_string()),
+        "{:?}",
+        a.transcript.notes(Level::Info)
+    );
+    let (reply, _) = last_reply(&a).expect("the agent's exchange");
+    assert_eq!(reply, Ok(vec![1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]));
+    assert_eq!(a.agent_entries().len(), 1);
+    assert!(a.card_open);
+
+    // The person's exchanges too, with who sent each.
+    let r = agent(&mut a, "exchanges", serde_json::json!({}));
+    let list = r.data.as_ref().unwrap()["exchanges"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(list.len(), 2, "{}", r.text);
+    assert_eq!(list[0]["source"], "window");
+    assert_eq!(list[0]["command"], "00 A4 00 00 02 7F 10");
+    assert_eq!(list[1]["source"], "agent");
+    assert_eq!(list[1]["sw"], "9000");
+    let next = r.data.as_ref().unwrap()["next"].clone();
+    assert!(
+        r.text
+            .ends_with(&crate::mcp::next_line(next.as_u64().unwrap())),
+        "the text says it too, for clients that show nothing else: {}",
+        r.text
+    );
+    let r = agent(&mut a, "exchanges", serde_json::json!({ "from": next }));
+    assert!(r.text.starts_with("No exchange from number"), "{}", r.text);
+}
+
+#[test]
+fn a_command_that_doesnt_only_read_waits_for_the_person() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&VERIFY, &[0x63, 0xC3]);
+    let mut a = connected(&f);
+    let before = transmits(&f);
+
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": scenario::hex_spaced(&VERIFY) }),
+    );
+    assert_eq!(approve(&mut a, false, false), vec![VERIFY.to_vec()]);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error);
+    assert!(
+        r.text.contains("The person refused 00 20 00 80 08"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("VERIFY (00 20)"), "{}", r.text);
+    assert_eq!(transmits(&f), before, "nothing sent");
+    let refusals = messages(&a);
+    assert_eq!(refusals.len(), 1, "said once: {refusals:?}");
+    assert!(
+        refusals[0].starts_with("Refused to Test Agent"),
+        "{refusals:?}"
+    );
+
+    // Allowed for the session: this one goes, and the next VERIFY without asking.
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": scenario::hex_spaced(&VERIFY) }),
+    );
+    approve(&mut a, true, true);
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("Status word 63C3"), "{}", r.text);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 00" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(a.dialogs.is_empty());
+    assert_eq!(transmits(&f), before + 2);
+    // Another command still asks.
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 D6 00 00 01 FF" }),
+    );
+    approve(&mut a, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+#[test]
+fn the_agent_s_connection_is_the_window_s() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader("Other Reader 1", &[0x3B, 0x00]);
+    let mut a = app_with(&f);
+    assert!(!a.card_open);
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": "Other" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(a.card_open);
+    assert_eq!(a.reader_name(), "Other Reader 1");
+    assert_eq!(a.card_info.as_ref().unwrap().atr, vec![0x3B, 0x00]);
+    assert!(
+        last_note(&a).starts_with("Test Agent connected to Other Reader 1"),
+        "{}",
+        last_note(&a)
+    );
+
+    let r = agent(
+        &mut a,
+        "disconnect",
+        serde_json::json!({ "disposition": "reset" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(!a.card_open);
+    assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::Reset)));
+}
+
+/// Waits until the agent's call asks the person's approval.
+fn approval_asked(a: &mut ApduStudio) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !a.dialogs.front().is_some_and(|d| d.is_agent()) {
+        assert!(Instant::now() < end, "no approval asked: {}", a.status);
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn an_approval_the_agent_cancels_says_who_and_sends_nothing() {
+    // Codex gives up a call after its time limit, and says so (notifications/cancelled).
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    approval_asked(&mut a);
+    a.agent_test_cancel();
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("the agent cancelled the call before the person answered"),
+        "{}",
+        r.text
+    );
+    assert!(!a.dialogs.iter().any(|d| d.is_agent()), "the approval went");
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+    assert_eq!(a.status, "Test Agent cancelled its send.");
+    let m = messages(&a);
+    assert!(
+        !m.iter().any(|m| m.contains("ApduStudio's window")),
+        "the person didn't stop it: {m:?}"
+    );
+}
+
+#[test]
+fn an_approval_the_person_stops_says_who() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    approval_asked(&mut a);
+    a.stop_agent();
+    let r = agent_reply(&mut a, &rx);
+    assert!(
+        r.error
+            && r.text
+                .contains("the person stopped the call in ApduStudio's window before answering"),
+        "{}",
+        r.text
+    );
+    assert_eq!(transmits(&f), 0);
+    assert_eq!(a.status, "Test Agent's send stopped.");
+}
+
+#[test]
+fn esc_stops_the_agent_s_call() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call("eval", serde_json::json!({ "code": "for (;;) {}" }));
+    let end = Instant::now() + Duration::from_secs(10);
+    while a.agent_busy().is_none() {
+        assert!(Instant::now() < end);
+        a.serve_agents();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    a.stop_agent();
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(a.status.contains("stopped"), "{}", a.status);
+    // The console goes on.
+    let r = agent(&mut a, "eval", serde_json::json!({ "code": "1 + 1" }));
+    assert_eq!(r.data.as_ref().unwrap()["value"], "2", "{}", r.text);
+}
+
+#[test]
+fn apdustudio_cli_mcp_attaches_to_the_window_through_the_channel() {
+    use crate::mcp::{Cancel, Tools};
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut a = connected(&f);
+    let name = format!("ApduStudio-mcp-test-{}", std::process::id());
+    a.listen_for_agents(&name, None);
+    assert_eq!(a.agent.channel, Some(Ok(name.clone())));
+
+    let serve = |a: &mut ApduStudio, t: &std::thread::JoinHandle<_>| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !t.is_finished() {
+            assert!(Instant::now() < end, "the call never ended: {}", a.status);
+            a.pump();
+            a.serve_agents();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let n = name.clone();
+    let t = std::thread::spawn(move || {
+        let mut cli = crate::cli::mcp::Attaching::for_test(&n);
+        cli.client("Claude Code");
+        let args = serde_json::json!({ "command": "00 84 00 00 08" });
+        let r = cli.call("send", args.as_object().unwrap(), &Cancel::default());
+        // A call that the agent cancels, through a channel's connection of its own.
+        let cancel = Cancel::default();
+        let c = cancel.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            c.cancel();
+        });
+        let args = serde_json::json!({ "code": "for (;;) {}" });
+        let stopped = cli.call("eval", args.as_object().unwrap(), &cancel);
+        stopper.join().unwrap();
+        (r, stopped)
+    });
+    serve(&mut a, &t);
+    let (r, stopped) = t.join().unwrap();
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with("(ApduStudio's window is open"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains("< 01 02 03 04 05 06 07 08 90 00"),
+        "{}",
+        r.text
+    );
+    assert_eq!(a.agent.client.as_deref(), Some("Claude Code"));
+    assert!(a
+        .transcript
+        .notes(Level::Info)
+        .contains(&"Claude Code: send 00 84 00 00 08".to_string()));
+    assert!(stopped.error, "{}", stopped.text);
+    assert!(a.agent_busy().is_none());
 }

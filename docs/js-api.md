@@ -1,6 +1,6 @@
 # JavaScript scripts: reference
 
-The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.5.0). `apdustudio.d.ts`
+The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.6.0). `apdustudio.d.ts`
 declares the same API with types: `apdustudio-cli init` writes it beside your scripts (see
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
@@ -12,7 +12,7 @@ declares the same API with types: `apdustudio-cli init` writes it beside your sc
 - [`apdustudio/fs`](#apdustudiofs): files
 - [`console`](#console)
 - [Running](#running): the window, the console, the terminal, `--watch`, JSON lines, exit codes
-- [Errors](#errors), [Limits](#limits), [Editors](#editors), [Libraries](#libraries)
+- [Errors](#errors), [Limits](#limits), [Editors](#editors), [Libraries](#libraries) and their [reading commands](#reading-commands)
 
 ## A script
 
@@ -819,3 +819,26 @@ import { environment } from "calypso/intercode.js"; // in a library folder
   folders set in the window's Script panel (kept in `ApduStudio.toml` as
   `libraries = [...]`).
 - A library imports `apdustudio` and its modules as a script does.
+
+### Reading commands
+
+An agent working over MCP sends reading commands at once and waits for the person's approval
+for the others (see the README's [Agents (MCP)](../README.md#agents-mcp)). The interindustry
+class's reading commands are known; a library declares its cards' own in an `apdustudio.json`,
+at the top of a library folder or in one of its direct subfolders:
+
+```json
+{
+  "reading": [
+    { "command": "94 B2", "name": "READ RECORD (94 B2)" },
+    { "command": "80 CA 9F ??", "name": "GET DATA of the 9Fxx tags" }
+  ]
+}
+```
+
+- `command` gives two to four header bytes: CLA, INS, P1, P2. `?` stands for any hex digit,
+  except in INS.
+- `name` names the command for the person and the agent; by default, its bytes and the
+  library's folder.
+- Declare only commands that read: an agent sends those without asking.
+- A file with a mistake declares nothing; the `readers` tool says what is wrong.

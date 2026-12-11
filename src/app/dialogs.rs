@@ -8,9 +8,12 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
+use super::agent::Approval;
 use super::widgets::{app_icon, centred_beside, ialto_credit, Palette};
 use super::{build_label, version_line, ApduStudio, APP_NAME, APP_VERSION};
 use crate::js::host::{Field, Kind, Value};
+use crate::mcp::guard;
+use crate::scenario::hex_spaced;
 use egui::{Align, Layout, RichText, Sense, Ui, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +57,8 @@ pub(super) enum Dialog {
         path: PathBuf,
         reply: Sender<bool>,
     },
+    /// An agent's command that doesn't only read, or a `.apdu` script's.
+    Agent(Approval),
 }
 
 impl Dialog {
@@ -77,6 +82,11 @@ impl Dialog {
     /// The dialog waits for a script's answer.
     pub(super) fn is_script_question(&self) -> bool {
         matches!(self, Dialog::Form { .. } | Dialog::Allow { .. })
+    }
+
+    /// The dialog waits for the person's approval of an agent's command.
+    pub(super) fn is_agent(&self) -> bool {
+        matches!(self, Dialog::Agent(_))
     }
 }
 
@@ -222,6 +232,73 @@ fn form_ui(
     });
 }
 
+/// An agent's command, or a `.apdu` script's commands, that don't only read: Send (Run), allow
+/// the command for the session (`third`), or Refuse.
+fn agent_ui(ctx: &egui::Context, ap: &Approval, a: &mut Answer) {
+    const SHOWN: usize = 12;
+    let p = Palette::of(ctx);
+    dialog_frame(ctx, "agent", &format!("{} asks", ap.client), |ui| {
+        ui.set_min_width(480.0);
+        match &ap.script {
+            Some(path) => ui.label(format!(
+                "It wants to run {}, which sends these commands. They don't only read:",
+                path.display()
+            )),
+            None => ui.label("It wants to send this command, which doesn't only read:"),
+        };
+        ui.add_space(6.0);
+        for c in ap.commands.iter().take(SHOWN) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "{}    {}",
+                        hex_spaced(&c.apdu),
+                        guard::name(c.target, &c.apdu)
+                    ))
+                    .monospace(),
+                )
+                .wrap(),
+            );
+        }
+        if ap.commands.len() > SHOWN {
+            ui.label(format!("... and {} more", ap.commands.len() - SHOWN));
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "A command that writes, verifies a PIN or authenticates can change the card or \
+                 count a try: test cards only.",
+            )
+            .color(p.weak),
+        );
+        ui.add_space(10.0);
+        let session = ap.for_session();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, "Refuse") || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                a.result = Some(false);
+                return;
+            }
+            if let Some((_, name)) = &session {
+                if ui
+                    .add(
+                        egui::Button::new(format!("Allow {name} for the session"))
+                            .min_size(Vec2::new(80.0, 24.0)),
+                    )
+                    .on_hover_text("This command, and the others with its CLA and INS, go without asking until ApduStudio closes")
+                    .clicked()
+                {
+                    a.result = Some(true);
+                    a.third = true;
+                }
+            }
+            let go = if ap.script.is_some() { "Run" } else { "Send" };
+            if button(ui, go) {
+                a.result = Some(true);
+            }
+        });
+    });
+}
+
 /// The About box's facts, as rows: what a bug report needs.
 pub(super) fn about_rows(app: &ApduStudio) -> Vec<(&'static str, String)> {
     // With its version when the system says it (`stack`); its name alone otherwise. The tests
@@ -338,6 +415,7 @@ impl ApduStudio {
                 );
                 confirm_ui(ctx, &text, false, &mut a);
             }
+            Dialog::Agent(ap) => agent_ui(ctx, ap, &mut a),
             Dialog::About => {
                 about_ui(ctx, &about_rows(self), &mut a);
                 // The service's version is looked up on a thread: look again until it's known.
@@ -365,6 +443,7 @@ impl ApduStudio {
             Dialog::Allow { write, path, reply } => {
                 return self.allow_answered(write, path, reply, ok)
             }
+            Dialog::Agent(ap) => return self.agent_answered(ap, ok, third),
             Dialog::About => return,
         };
         match what {

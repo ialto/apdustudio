@@ -83,6 +83,8 @@ pub trait CardSystem: Send {
 /// An open connection to a card (or to a reader, in direct mode).
 pub trait CardLink: Send {
     fn status(&self) -> Result<CardStatus, Error>;
+    /// A Direct connection: to the reader, which takes control codes, not the card's commands.
+    fn direct(&self) -> bool;
     /// Sends an APDU (SCardTransmit); the answer is at most `max_response` bytes.
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error>;
     /// Sends a control code to the reader (SCardControl).
@@ -94,6 +96,28 @@ pub trait CardLink: Send {
     /// Connects again (SCardReconnect), the card left, reset or unpowered first, with this
     /// share mode and protocol.
     fn reconnect(&mut self, share: Share, proto: Proto, disp: Disp) -> Result<(), Error>;
+}
+
+/// True for the errors of a service context that no longer works: the service stopped
+/// (Windows stops it when its last reader goes, and starts it again with the next) or
+/// restarted. A new context may work.
+pub fn stale_context(e: Error) -> bool {
+    matches!(
+        e,
+        Error::ServiceStopped | Error::NoService | Error::InvalidHandle
+    )
+}
+
+/// Whether a card is in the reader, as far as its state tells: None while the state can't be
+/// read (SCARD_STATE_UNAVAILABLE: Windows says so while a Direct connection holds the reader).
+pub fn card_present(state: State) -> Option<bool> {
+    if state.contains(State::PRESENT) {
+        Some(true)
+    } else if state.contains(State::EMPTY) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Opens the smart card service; called at start and again when the service was not running.
@@ -157,7 +181,10 @@ impl CardSystem for PcscSystem {
     ) -> Result<Box<dyn CardLink>, Error> {
         let (mode, protos) = pcsc_modes(share, proto);
         let card = self.ctx.connect(&c_name(reader)?, mode, protos)?;
-        Ok(Box::new(PcscLink { card }))
+        Ok(Box::new(PcscLink {
+            card,
+            direct: share == Share::Direct,
+        }))
     }
 }
 
@@ -186,6 +213,8 @@ fn pcsc_disposition(disp: Disp) -> pcsc::Disposition {
 
 struct PcscLink {
     card: pcsc::Card,
+    /// Connected in Direct mode, with no protocol: pcsc's transmit would panic.
+    direct: bool,
 }
 
 impl CardLink for PcscLink {
@@ -193,12 +222,22 @@ impl CardLink for PcscLink {
         let s = self.card.status2_owned()?;
         Ok(CardStatus {
             status: s.status(),
-            protocol: s.protocol2(),
+            // Windows gives the protocol the card was last used with: a Direct connection
+            // uses none (SCARD_PROTOCOL_UNDEFINED).
+            protocol: s.protocol2().filter(|_| !self.direct),
             atr: s.atr().to_vec(),
         })
     }
 
+    fn direct(&self) -> bool {
+        self.direct
+    }
+
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
+        if self.direct {
+            // card::transmit says why first; this only keeps pcsc from panicking.
+            return Err(Error::ProtoMismatch);
+        }
         let mut buf = vec![0u8; max_response];
         Ok(self.card.transmit(apdu, &mut buf)?.to_vec())
     }
@@ -218,12 +257,17 @@ impl CardLink for PcscLink {
     fn disconnect(self: Box<Self>, disp: Disp) -> Result<(), (Box<dyn CardLink>, Error)> {
         self.card
             .disconnect(pcsc_disposition(disp))
-            .map_err(|(card, e)| (Box::new(PcscLink { card }) as Box<dyn CardLink>, e))
+            .map_err(|(card, e)| {
+                let direct = self.direct;
+                (Box::new(PcscLink { card, direct }) as Box<dyn CardLink>, e)
+            })
     }
 
     fn reconnect(&mut self, share: Share, proto: Proto, disp: Disp) -> Result<(), Error> {
         let (mode, protos) = pcsc_modes(share, proto);
-        self.card.reconnect(mode, protos, pcsc_disposition(disp))
+        self.card.reconnect(mode, protos, pcsc_disposition(disp))?;
+        self.direct = share == Share::Direct;
+        Ok(())
     }
 }
 
@@ -337,12 +381,20 @@ pub mod fake {
         pub default_answer: Vec<u8>,
         /// How long each APDU takes to answer (a slow card).
         pub delay: Duration,
+        /// APDUs the fake panics on, as a driver's bug would.
+        pub panics: Vec<Vec<u8>>,
+        /// Readers a Direct connection holds: their state can't be read meanwhile, as on Windows.
+        pub held_direct: Vec<String>,
+        /// How many times the service stopped: a context opened before fails.
+        pub stops: u32,
         pub sent: Vec<Sent>,
     }
 
     #[derive(Clone, Default)]
     pub struct FakeSystem {
         pub state: Arc<Mutex<FakeState>>,
+        /// The service's `stops` when this context was opened.
+        opened_at: u32,
     }
 
     impl FakeSystem {
@@ -401,6 +453,16 @@ pub mod fake {
                 .collect()
         }
 
+        /// Panics whenever `apdu` is sent, as a bug would (what survives it).
+        pub fn panic_on(&self, apdu: &[u8]) -> &Self {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .panics
+                .push(apdu.to_vec());
+            self
+        }
+
         /// Answers `response` whenever `apdu` is sent.
         pub fn answer(&self, apdu: &[u8], response: &[u8]) -> &Self {
             self.state
@@ -455,16 +517,49 @@ pub mod fake {
         pub fn opener(&self) -> SystemOpener {
             let me = self.clone();
             Box::new(move || {
-                if let Some(e) = me
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .open_error
-                {
+                let s = me.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(e) = s.open_error {
                     return Err(e);
                 }
-                Ok(Box::new(me.clone()) as Box<dyn CardSystem>)
+                let opened = FakeSystem {
+                    state: me.state.clone(),
+                    opened_at: s.stops,
+                };
+                Ok(Box::new(opened) as Box<dyn CardSystem>)
             })
+        }
+
+        /// The service stops and starts again, as Windows' does when its readers go and come:
+        /// the contexts opened before fail (SCARD_E_SERVICE_STOPPED).
+        pub fn stop_service(&self) {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stops += 1;
+        }
+
+        /// Err once the service stopped since this context was opened.
+        fn alive(&self) -> Result<(), Error> {
+            let stops = self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stops;
+            if stops == self.opened_at {
+                Ok(())
+            } else {
+                Err(Error::ServiceStopped)
+            }
+        }
+
+        /// A Direct connection holds `reader` (true) or lets it go.
+        fn hold(&self, reader: &str, held: bool) {
+            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if held {
+                s.held_direct.push(reader.to_string());
+            } else if let Some(i) = s.held_direct.iter().position(|r| r == reader) {
+                s.held_direct.remove(i);
+            }
         }
 
         fn card_in(&self, reader: &str) -> Result<Option<FakeCard>, Error> {
@@ -481,6 +576,7 @@ pub mod fake {
 
     impl CardSystem for FakeSystem {
         fn readers(&mut self) -> Result<Vec<String>, Error> {
+            self.alive()?;
             let names: Vec<String> = self
                 .state
                 .lock()
@@ -501,13 +597,22 @@ pub mod fake {
             if names.len() > STATUS_BATCH {
                 return Err(Error::InvalidValue);
             }
+            self.alive()?;
             names
                 .iter()
                 .map(|n| {
                     let card = self.card_in(n)?;
+                    let held = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .held_direct
+                        .contains(n);
                     Ok(ReaderStatus {
                         name: n.clone(),
-                        state: if card.is_some() {
+                        state: if held {
+                            State::UNAVAILABLE
+                        } else if card.is_some() {
                             State::PRESENT
                         } else {
                             State::EMPTY
@@ -524,6 +629,7 @@ pub mod fake {
             share: Share,
             proto: Proto,
         ) -> Result<Box<dyn CardLink>, Error> {
+            self.alive()?;
             let card = self.card_in(reader)?;
             self.state
                 .lock()
@@ -534,16 +640,22 @@ pub mod fake {
                     share,
                     proto,
                 });
+            let direct = share == Share::Direct;
+            if direct {
+                self.hold(reader, true);
+            }
             match (card, share) {
                 (Some(card), _) => Ok(Box::new(FakeLink {
                     system: self.clone(),
                     reader: reader.to_string(),
                     card: Some(card),
+                    direct,
                 })),
                 (None, Share::Direct) => Ok(Box::new(FakeLink {
                     system: self.clone(),
                     reader: reader.to_string(),
                     card: None,
+                    direct,
                 })),
                 (None, _) => Err(Error::NoSmartcard),
             }
@@ -554,6 +666,15 @@ pub mod fake {
         system: FakeSystem,
         reader: String,
         card: Option<FakeCard>,
+        direct: bool,
+    }
+
+    impl Drop for FakeLink {
+        fn drop(&mut self) {
+            if self.direct {
+                self.system.hold(&self.reader, false);
+            }
+        }
     }
 
     impl FakeLink {
@@ -571,7 +692,7 @@ pub mod fake {
             match &self.card {
                 Some(c) => Ok(CardStatus {
                     status: Status::PRESENT | Status::POWERED | Status::SPECIFIC,
-                    protocol: Some(c.protocol),
+                    protocol: (!self.direct).then_some(c.protocol),
                     atr: c.atr.clone(),
                 }),
                 None => Ok(CardStatus {
@@ -582,16 +703,32 @@ pub mod fake {
             }
         }
 
+        fn direct(&self) -> bool {
+            self.direct
+        }
+
         fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
+            if self.direct {
+                // As PcscLink: card::transmit refuses first.
+                return Err(Error::ProtoMismatch);
+            }
             if self.card.is_none() {
                 return Err(Error::NoSmartcard);
             }
-            let delay = self
-                .system
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .delay;
+            let (delay, panics) = {
+                let s = self
+                    .system
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (s.delay, s.panics.iter().any(|a| a == apdu))
+            };
+            if panics {
+                panic!(
+                    "a fake driver's bug on {}",
+                    crate::scenario::hex_spaced(apdu)
+                );
+            }
             if !delay.is_zero() {
                 std::thread::sleep(delay);
             }
@@ -673,7 +810,14 @@ pub mod fake {
             // The card as it is now: taken out, put back or changed since the connection.
             self.card = self.system.card_in(&self.reader)?;
             match (&self.card, share) {
-                (None, Share::Direct) | (Some(_), _) => Ok(()),
+                (None, Share::Direct) | (Some(_), _) => {
+                    let direct = share == Share::Direct;
+                    if direct != self.direct {
+                        self.system.hold(&self.reader, direct);
+                    }
+                    self.direct = direct;
+                    Ok(())
+                }
                 (None, _) => Err(Error::NoSmartcard),
             }
         }

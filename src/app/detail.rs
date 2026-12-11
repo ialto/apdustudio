@@ -7,10 +7,10 @@
 //! historical bytes per ISO/IEC 7816-4, contactless cards per PC/SC part 3). See `decode`.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Color32, Id, Layout, RichText, TextStyle, TextWrapMode, Ui};
+use egui::{Align, Color32, Id, Layout, RichText, TextStyle, Ui};
 
 use super::transcript::{clock, exchange_label, hex, Body, Channel, Decoded, Entry, Verdict};
-use super::widgets::Palette;
+use super::widgets::{copy_button, Palette};
 use super::ApduStudio;
 use crate::decode::{self, Field, Span};
 use crate::iso;
@@ -18,8 +18,6 @@ use crate::js::host::View;
 
 /// Most characters of bytes shown in the first column (8 bytes); the rest is in its tooltip.
 const BYTES_SHOWN: usize = 3 * 8 - 1;
-/// How long a tooltip's Copy button says "Copied" after a click, in seconds.
-const COPIED_FOR: f64 = 1.5;
 
 impl ApduStudio {
     /// The detail panel's content for entry `e`.
@@ -496,40 +494,7 @@ fn copy_tooltip(shown: egui::Response, bytes: &str, extra: Option<&str>) {
         if let Some(x) = extra {
             ui.label(RichText::new(x).monospace());
         }
-        let now = ui.input(|i| i.time);
-        let since = ui
-            .data(|d| d.get_temp::<f64>(copied_at))
-            .map(|t| now - t)
-            .filter(|s| (0.0..COPIED_FOR).contains(s));
-        // As wide as its longer word from the start: the tooltip takes its width from its first
-        // frame, so a button that grew would wrap its word.
-        let width = ["Copy", "Copied"]
-            .map(|w| {
-                egui::WidgetText::from(w)
-                    .into_galley(
-                        ui,
-                        Some(TextWrapMode::Extend),
-                        f32::INFINITY,
-                        TextStyle::Button,
-                    )
-                    .size()
-                    .x
-            })
-            .into_iter()
-            .fold(0.0, f32::max)
-            + 2.0 * ui.spacing().button_padding.x;
-        let label = if since.is_some() { "Copied" } else { "Copy" };
-        let button = egui::Button::new(label)
-            .wrap_mode(TextWrapMode::Extend)
-            .min_size(egui::vec2(width, 0.0));
-        if ui.add(button).clicked() {
-            ui.ctx().copy_text(bytes.to_string());
-            ui.data_mut(|d| d.insert_temp(copied_at, now));
-            ui.ctx().request_repaint_after_secs(COPIED_FOR as f32);
-        } else if let Some(s) = since {
-            // Back to "Copy" when the time is up, even if nothing else moves.
-            ui.ctx().request_repaint_after_secs((COPIED_FOR - s) as f32);
-        }
+        copy_button(ui, bytes, copied_at);
     });
 }
 

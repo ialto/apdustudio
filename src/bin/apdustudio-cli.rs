@@ -11,16 +11,22 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let demo = args.iter().any(|a| a == "--demo");
     args.retain(|a| a != "--demo");
+    // An agent on the simulated reader stays off the window's readers.
+    if demo && args.first().map(String::as_str) == Some("mcp") {
+        args.push("--no-window".into());
+    }
     let opener = if demo {
         apdu_studio::demo::system().opener()
     } else {
         apdu_studio::reader::PcscSystem::opener()
     };
-    // Questions are asked only in a terminal; elsewhere --param answers them.
+    // Questions are asked only in a terminal; elsewhere --param answers them. The MCP server
+    // reads its messages on a thread of its own: standard input stays unlocked.
     let stdin = std::io::stdin();
-    let terminal = std::io::IsTerminal::is_terminal(&stdin);
-    let mut lock = stdin.lock();
-    let input: Option<&mut dyn std::io::BufRead> = if terminal { Some(&mut lock) } else { None };
+    let terminal =
+        std::io::IsTerminal::is_terminal(&stdin) && args.first().map(String::as_str) != Some("mcp");
+    let mut lock = terminal.then(|| stdin.lock());
+    let input = lock.as_mut().map(|l| l as &mut dyn std::io::BufRead);
     let code = apdu_studio::cli::main(
         &args,
         opener,

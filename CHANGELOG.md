@@ -7,6 +7,54 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [1.6.0] - 2026-12-10
+
+### Added
+
+- An MCP server for agents (Claude Code, Claude Desktop, any MCP client): `apdustudio-cli mcp`
+  serves the tools `readers`, `connect`, `disconnect`, `send`, `describe`, `run`, `eval` and
+  `exchanges` on its standard input and output, in a session that keeps the connection and the
+  JavaScript engine's variables between calls (see the README's "Agents (MCP)").
+  - With the window open, the calls go to it through a local channel (a named pipe, a Unix
+    socket): the agent uses the window's connection, its calls and exchanges show in the
+    exchanges, the status bar names it, and Esc or **Stop** stops its call.
+  - Reading commands only, by default: SELECT, READ BINARY, READ RECORD, GET DATA, GET
+    CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ BINARY,
+    and those the libraries declare in `apdustudio.json`. The window asks the person for the
+    others: this command, its CLA and INS for the session, or none. Without the window,
+    `--allow-all-commands` lets every command go.
+  - `--no-window` serves the agent without the window, as `--demo` does.
+  - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
+    card, write a library, write a test script, explain an exchange. They give the agent the
+    task's method; the rules stay the server's.
+  - The README shows the setup of Claude Code, Gemini CLI, Antigravity CLI, Codex CLI, VS Code
+    and Claude Desktop.
+- The help's examples have a Copy button.
+
+### Fixed
+
+- A command for the card on a Direct connection stopped the reader thread ("The reader thread
+  failed": pcsc panics) and lost the connection. It is now refused, the connection kept, with
+  what to do: connect Shared or Exclusive, or send the reader a CCID escape command. The
+  window, scripts and agents alike.
+- An internal error (a bug) in an agent's call no longer ends `apdustudio-cli mcp`, which the
+  agent only saw as its connection closing: the call answers what failed, and where to report
+  it, and the server goes on, its connection closed to be safe. In the window, such a call no
+  longer leaves the window believing it is still connected.
+- While a Direct connection held the reader, the window noted "Card removed" (Windows can't
+  read the reader's state then), and `readers` said "no card": the state is now unavailable,
+  and nothing is noted. A Direct connection no longer gives the protocol the card was last used
+  with: it has none (`undefined`).
+- After Windows stopped its smart card service (it does when the last reader goes), Refresh
+  said "No smart card reader found" until ApduStudio was started again, and an agent's first
+  call failed: Refresh, Connect and agents' calls now open the service again, once.
+- `exchanges` gives `next` in its text too, for the clients that show the agent the text only.
+- When an agent cancelled its call (Codex does when its time limit runs out) while a command
+  waited for the person's approval, the window said the call "was stopped in ApduStudio's
+  window": it now says the agent cancelled it, and the person stopping it says so too.
+- An exchange's time (`ms`) given to agents is rounded to the microsecond: 20.085, not
+  20.084999999999997.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added

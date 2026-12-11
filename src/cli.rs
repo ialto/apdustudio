@@ -24,7 +24,8 @@ use crate::js::host::{
 };
 use crate::js::readers::{self, Conn, Readers};
 use crate::js::session::{tree_text, Session};
-use crate::reader::{CardLink, CardSystem, Disp, Proto, Share, State, SystemOpener};
+use crate::mcp::Cancel;
+use crate::reader::{self, CardLink, CardSystem, Disp, Proto, Share, SystemOpener};
 use crate::runner::{self, AtrCheck, Done, Mark, Outcome, Run, Step, Summary};
 use crate::scenario::{self, Target};
 
@@ -49,6 +50,9 @@ Runs ApduStudio scripts (.apdu and .js files) from a terminal or another program
 Usage:
   apdustudio-cli run FILE [options]   Run a script on the card in a reader
   apdustudio-cli readers              List the readers, and the card in each
+  apdustudio-cli mcp [options]        Serve an agent (Claude Code, any MCP client) on
+                                      standard input and output: its tools send
+                                      commands, run scripts and evaluate JavaScript
   apdustudio-cli init [DIR]           Write apdustudio.d.ts and jsconfig.json in DIR
                                       (default: here), for an editor to check .js scripts
   apdustudio-cli --help | --version
@@ -87,6 +91,17 @@ Options of run for JavaScript scripts (.js):
   --no-input           Never ask: a value that isn't given takes its default, else
                        stops the run
 
+Options of mcp:
+  --allow-all-commands Let every command go (default: only those that read: SELECT,
+                       READ BINARY, READ RECORD, GET DATA, GET CHALLENGE, GET RESPONSE,
+                       and those the libraries declare in apdustudio.json)
+  --no-window          Serve here even when ApduStudio's window is open (--demo too)
+  --lib, --decoder, --no-decoders, --allow-read, --allow-write
+                       As for run
+When ApduStudio's window is open, the agent works there, with its connection,
+library folders and decoders: the person sees its exchanges and approves the
+commands that don't only read; the options above don't apply.
+
 With no expected answer, a command fails on an error status word (64xx to 6Fxx)
 and has a warning on 62xx, 63xx or a status word outside ISO/IEC 7816-4.
 
@@ -124,13 +139,53 @@ struct RunArgs {
     watch: bool,
 }
 
+impl RunArgs {
+    /// A run of `file` with the defaults.
+    fn new(file: PathBuf) -> RunArgs {
+        RunArgs {
+            file,
+            reader: None,
+            aliased: Vec::new(),
+            iterations: 1,
+            share: Share::Shared,
+            proto: Proto::Any,
+            follow_up: false,
+            check_atr: true,
+            log: None,
+            disconnect: Disp::Leave,
+            json: false,
+            timeout: None,
+            params: Vec::new(),
+            libs: Vec::new(),
+            out: None,
+            allow_read: Vec::new(),
+            allow_write: Vec::new(),
+            no_input: false,
+            decoders: Vec::new(),
+            no_decoders: false,
+            watch: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
     Run(Box<RunArgs>),
+    /// `mcp`: the MCP server, its options as a run's (libraries, decoders, permissions).
+    Mcp(Box<RunArgs>, Serving),
     Readers,
     Init(PathBuf),
     Help,
     Version,
+}
+
+/// How `mcp` serves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Serving {
+    /// Every command goes without the window (`--allow-all-commands`).
+    all: bool,
+    /// Never through the window (`--no-window`, and `--demo`).
+    no_window: bool,
 }
 
 /// Whether `p` is a JavaScript script.
@@ -162,32 +217,11 @@ fn parse(args: &[String]) -> Result<Command, String> {
             };
         }
         Some("run") => {}
+        Some("mcp") => return parse_mcp(it),
         Some(other) => return Err(format!("unknown command: {other}")),
     }
     let mut file = None;
-    let mut a = RunArgs {
-        file: PathBuf::new(),
-        reader: None,
-        aliased: Vec::new(),
-        iterations: 1,
-        share: Share::Shared,
-        proto: Proto::Any,
-        follow_up: false,
-        check_atr: true,
-        log: None,
-        disconnect: Disp::Leave,
-        json: false,
-        timeout: None,
-        params: Vec::new(),
-        libs: Vec::new(),
-        out: None,
-        allow_read: Vec::new(),
-        allow_write: Vec::new(),
-        no_input: false,
-        decoders: Vec::new(),
-        no_decoders: false,
-        watch: false,
-    };
+    let mut a = RunArgs::new(PathBuf::new());
     while let Some(arg) = it.next() {
         let mut value = |name: &str| {
             it.next()
@@ -287,6 +321,31 @@ fn parse(args: &[String]) -> Result<Command, String> {
     Ok(Command::Run(Box::new(a)))
 }
 
+/// `mcp`'s options.
+fn parse_mcp(mut it: std::slice::Iter<String>) -> Result<Command, String> {
+    let mut a = RunArgs::new(PathBuf::new());
+    let mut s = Serving::default();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "--lib" => a.libs.push(PathBuf::from(value("--lib")?)),
+            "--decoder" => a.decoders.push(value("--decoder")?.to_string()),
+            "--no-decoders" => a.no_decoders = true,
+            "--allow-read" => a.allow_read.push(PathBuf::from(value("--allow-read")?)),
+            "--allow-write" => a.allow_write.push(PathBuf::from(value("--allow-write")?)),
+            "--allow-all-commands" => s.all = true,
+            "--no-window" => s.no_window = true,
+            o if o.starts_with('-') => return Err(format!("unknown option of mcp: {o}")),
+            o => return Err(format!("mcp takes options only: {o}")),
+        }
+    }
+    Ok(Command::Mcp(Box::new(a), s))
+}
+
 /// The reader `wanted` names among `readers`: its exact name, its number, or the only one
 /// whose name holds it (case ignored).
 fn pick_reader(readers: &[String], wanted: Option<&str>) -> Result<String, String> {
@@ -360,6 +419,7 @@ pub fn main(
                 NOT_RUN
             }
         },
+        Command::Mcp(a, s) => mcp::serve_stdio(*a, s, open, err),
         Command::Run(a) if a.watch => watch(&a, &open, input, out, err, &mut wait_for_change),
         Command::Run(a) => run_once(&a, &open, input, out, err, &mut Vec::new()),
     }
@@ -524,12 +584,12 @@ fn list_readers(open: &SystemOpener, out: &mut dyn Write, err: &mut dyn Write) -
     let states = system.reader_states(&names).unwrap_or_default();
     for (i, name) in names.iter().enumerate() {
         let st = states.iter().find(|s| &s.name == name);
-        let card = match st {
-            Some(s) if s.state.contains(State::PRESENT) && !s.atr.is_empty() => {
-                format!("card, ATR {}", hex(&s.atr))
-            }
-            Some(s) if s.state.contains(State::PRESENT) => "card".to_string(),
-            Some(_) => "no card".to_string(),
+        let card = match st.map(|s| (reader::card_present(s.state), s)) {
+            Some((Some(true), s)) if !s.atr.is_empty() => format!("card, ATR {}", hex(&s.atr)),
+            Some((Some(true), _)) => "card".to_string(),
+            Some((Some(false), _)) => "no card".to_string(),
+            // Windows' while a Direct connection holds the reader.
+            Some((None, _)) => "state unavailable".to_string(),
             None => "state unknown".to_string(),
         };
         let _ = writeln!(out, "{i}  {name}  ({card})");
@@ -960,31 +1020,48 @@ fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Result<u8, Stri
             "--reader {alias}=...: aliases are for JavaScript scripts (meta.readers)"
         ));
     }
-    let mut journal = match &a.log {
+    let journal = match &a.log {
         Some(p) => Some(open_log(p)?),
         None => None,
     };
     let c = connect(a, a.reader.as_deref(), open)?;
+    let (ran, _, link) = run_apdu_on(a, &sc, c, journal, out, None);
+    finish(link, a.disconnect, out);
+    ran
+}
+
+/// Why an agent's run stopped early (`mcp`).
+const CANCELLED: &str = "Stopped: the agent's call was cancelled, or passed its time limit.";
+
+/// Runs the `.apdu` script `sc` on the card `c`; gives back the exit code (Err: it couldn't
+/// start), the service and the link. `cancel` stops it between two commands.
+fn run_apdu_on(
+    a: &RunArgs,
+    sc: &scenario::Scenario,
+    c: Connected,
+    mut journal: Option<Journal>,
+    out: &mut dyn Write,
+    cancel: Option<&Cancel>,
+) -> (Result<u8, String>, Box<dyn CardSystem>, Box<dyn CardLink>) {
     announce(a, &c, out);
     let Connected {
         name,
         mut link,
         atr,
-        ..
+        system,
     } = c;
     if a.check_atr {
         if let Some(exp) = &sc.atr_expected {
             match runner::check_atr(exp, atr.clone()) {
                 AtrCheck::Matches => {}
                 AtrCheck::Unreadable => {
-                    finish(link, a.disconnect, out);
-                    return Err("the card's ATR can't be read".into());
+                    return (Err("the card's ATR can't be read".into()), system, link);
                 }
                 AtrCheck::Differs => {
-                    finish(link, a.disconnect, out);
-                    return Err(format!(
+                    let why = format!(
                         "the card's ATR isn't the script's ({exp}); --no-atr-check runs anyway"
-                    ));
+                    );
+                    return (Err(why), system, link);
                 }
             }
         }
@@ -1003,7 +1080,7 @@ fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Result<u8, Stri
     let started = Instant::now();
     let mut printed = 0usize;
     let mut iteration = 1u32;
-    let mut timed_out = false;
+    let mut timed_out = None;
     let exchange = |iteration: u32, done: &Done| {
         let cmd = sc.commands.get(done.index);
         exchange_json(
@@ -1016,8 +1093,12 @@ fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Result<u8, Stri
     };
     let summary = loop {
         if a.timeout.is_some_and(|t| started.elapsed() >= t) {
-            timed_out = true;
+            timed_out = Some(TIMED_OUT);
             break run.stop(TIMED_OUT, settings, &mut log);
+        }
+        if cancel.is_some_and(|c| c.cancelled()) {
+            timed_out = Some(CANCELLED);
+            break run.stop(CANCELLED, settings, &mut log);
         }
         let step = run.step(&sc.commands, Some(link.as_mut()), settings, &mut log);
         // The registered decoders' trees: in the report under the exchange (the run's last
@@ -1077,7 +1158,7 @@ fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Result<u8, Stri
             break summary;
         }
     };
-    let code = if timed_out {
+    let code = if timed_out.is_some() {
         SCRIPT_ERROR
     } else if summary.failed == 0 {
         PASSED
@@ -1085,14 +1166,13 @@ fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Result<u8, Stri
         FAILED
     };
     if a.json {
-        let line = summary_json(&summary, timed_out.then_some(TIMED_OUT), code);
+        let line = summary_json(&summary, timed_out, code);
         let _ = writeln!(out, "{line}");
     } else {
         let _ = write!(out, "{}", summary.report.get(printed..).unwrap_or_default());
         let _ = writeln!(out);
     }
-    finish(link, a.disconnect, out);
-    Ok(code)
+    (Ok(code), system, link)
 }
 
 /// Serves a JavaScript script's requests in the terminal.
@@ -1115,7 +1195,12 @@ struct Terminal<'a, 'i> {
     /// The current step, for the JSON lines.
     step: String,
     decoding: Option<Decoding>,
+    /// Refuses the commands an agent may not send (`mcp`), saying why.
+    guard: Option<&'a Guard<'a>>,
 }
+
+/// Says why a command may not go (`mcp`'s reading commands).
+type Guard<'a> = dyn Fn(&Outgoing) -> Result<(), String> + 'a;
 
 /// Writes to the log, if there is one.
 fn logger(journal: &mut Option<Journal>) -> impl FnMut(&str) + '_ {
@@ -1289,6 +1374,12 @@ impl Host for Terminal<'_, '_> {
     }
 
     fn send(&mut self, cmd: &Outgoing) -> Result<Exchange, String> {
+        if let Some(g) = self.guard {
+            if let Err(why) = g(cmd) {
+                self.note(Note::Error, &why);
+                return Err(why);
+            }
+        }
         let alias = cmd.reader.as_deref();
         let name = self.readers.name(alias)?;
         let link = self.readers.link(&mut self.link, alias)?;
@@ -1510,18 +1601,11 @@ fn run_js<'a, 'i>(
     if !a.file.is_file() {
         return Err(format!("can't read {}: no such file", a.file.display()));
     }
-    let mut journal = match &a.log {
+    let journal = match &a.log {
         Some(p) => Some(open_log(p)?),
         None => None,
     };
-    let opts = Options {
-        libs: a.libs.iter().cloned().chain(saved_libraries()).collect(),
-        out: a.out.clone(),
-        allow_read: a.allow_read.clone(),
-        allow_write: a.allow_write.clone(),
-        timeout: a.timeout,
-        ..Options::default()
-    };
+    let opts = js_options(a);
     let wanted = first_reader(a, &opts)?;
     let loaded = Arc::new(Mutex::new(Vec::new()));
     let opts = Options {
@@ -1529,6 +1613,61 @@ fn run_js<'a, 'i>(
         ..opts
     };
     let c = connect(a, wanted.as_deref(), open)?;
+    let lent = Lent {
+        journal,
+        input,
+        guard: None,
+        cancel: None,
+    };
+    let (code, _, link) = run_js_on(a, opts, c, lent, out, err);
+    if let Ok(f) = loaded.lock() {
+        files.extend(f.iter().cloned());
+    }
+    if let Some(link) = link {
+        finish(link, a.disconnect, out);
+    }
+    Ok(code)
+}
+
+/// The engine's options for the run `a`: its libraries (then those set in the window), its
+/// output folder, permissions and time limit.
+fn js_options(a: &RunArgs) -> Options {
+    Options {
+        libs: a.libs.iter().cloned().chain(saved_libraries()).collect(),
+        out: a.out.clone(),
+        allow_read: a.allow_read.clone(),
+        allow_write: a.allow_write.clone(),
+        timeout: a.timeout,
+        ..Options::default()
+    }
+}
+
+/// What a JavaScript run uses beside its arguments: the log, the terminal to ask in, and for
+/// an agent's run (`mcp`) the guard on its commands and its cancel.
+struct Lent<'a, 'i> {
+    journal: Option<Journal>,
+    input: Option<&'a mut (dyn BufRead + 'i)>,
+    guard: Option<&'a Guard<'a>>,
+    cancel: Option<&'a Cancel>,
+}
+
+/// Runs the JavaScript script `a.file` on the card `c`; gives back the exit code, the service
+/// and the link (None once the script disconnected it). The other readers of the script are
+/// disconnected.
+fn run_js_on<'a, 'i>(
+    a: &'a RunArgs,
+    opts: Options,
+    c: Connected,
+    lent: Lent<'a, 'i>,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+) -> (u8, Box<dyn CardSystem>, Option<Box<dyn CardLink>>) {
+    let Lent {
+        mut journal,
+        input,
+        guard,
+        cancel,
+    } = lent;
     announce(a, &c, out);
     let file = a.file.display().to_string();
     let decoding = Decoding::start(a, &c.name, c.atr.as_deref());
@@ -1557,14 +1696,18 @@ fn run_js<'a, 'i>(
         iteration: 1,
         step: String::new(),
         decoding,
+        guard,
     };
     t.flush();
     let handle = engine::start(&a.file, opts);
-    let end = host::serve(&handle.requests, &mut t);
-    drop(handle);
-    if let Ok(f) = loaded.lock() {
-        files.extend(f.iter().cloned());
+    if let Some(c) = cancel {
+        c.on_cancel(handle.stopper());
     }
+    let end = host::serve(&handle.requests, &mut t);
+    if let Some(c) = cancel {
+        c.clear_hook();
+    }
+    drop(handle);
     let summary = t.session.finish(&end, &mut logger(&mut t.journal));
     let code = match &end {
         End::Done if summary.failed == 0 && summary.checks_failed == 0 => PASSED,
@@ -1600,6 +1743,7 @@ fn run_js<'a, 'i>(
     let stopped = match &end {
         End::Done => None,
         End::NotStarted(why) => Some(why.clone()),
+        End::Stopped if cancel.is_some() => Some(CANCELLED.to_string()),
         End::Stopped => Some(runner::STOPPED_BY_USER.to_string()),
         End::Failed { message, .. } => Some(message.clone()),
     };
@@ -1625,10 +1769,7 @@ fn run_js<'a, 'i>(
     for e in t.readers.close(a.disconnect) {
         let _ = writeln!(t.out, "Disconnect: {e}");
     }
-    if let Some(link) = t.link {
-        finish(link, a.disconnect, t.out);
-    }
-    Ok(code)
+    (code, t.system, t.link)
 }
 
 fn open_log(p: &Path) -> Result<Journal, String> {
@@ -1641,6 +1782,8 @@ fn finish(link: Box<dyn CardLink>, disp: Disp, out: &mut dyn Write) {
         let _ = writeln!(out, "Disconnect: {}", card::error_text(e));
     }
 }
+
+pub(crate) mod mcp;
 
 #[cfg(test)]
 mod tests {
@@ -1693,6 +1836,28 @@ mod tests {
             (3, Share::Exclusive, Proto::T1, Disp::PowerDown)
         );
         assert!(a.follow_up && !a.check_atr);
+        let Ok(Command::Mcp(a, s)) = parse(&args(
+            "mcp --lib libs --decoder d.js --allow-read data --allow-all-commands --no-window",
+        )) else {
+            panic!("mcp not read");
+        };
+        assert_eq!(a.libs, [PathBuf::from("libs")]);
+        assert_eq!(a.decoders, ["d.js"]);
+        assert_eq!(a.allow_read, [PathBuf::from("data")]);
+        assert_eq!(
+            s,
+            Serving {
+                all: true,
+                no_window: true
+            }
+        );
+        assert_eq!(
+            parse(&args("mcp")),
+            Ok(Command::Mcp(
+                Box::new(RunArgs::new(PathBuf::new())),
+                Serving::default()
+            ))
+        );
         for bad in [
             "run",
             "run a.apdu b.apdu",
@@ -1702,6 +1867,9 @@ mod tests {
             "run a.apdu --frobnicate",
             "explode",
             "readers now",
+            "mcp --frobnicate",
+            "mcp now",
+            "mcp --lib",
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad}");
         }

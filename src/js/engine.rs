@@ -92,7 +92,6 @@ impl Handle {
     }
 
     /// Stops it from another thread.
-    #[cfg(test)]
     pub fn stopper(&self) -> impl Fn() + Send + 'static {
         let stop = self.stop.clone();
         move || stop.store(true, Ordering::Relaxed)

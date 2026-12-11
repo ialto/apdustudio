@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ialto
+
+use super::*;
+use crate::reader::fake::{FakeSystem, Sent};
+
+const READER: &str = "Test Reader 0";
+const ATR: [u8; 4] = [0x3B, 0x02, 0x14, 0x50];
+const CHALLENGE: [u8; 5] = [0x00, 0x84, 0x00, 0x00, 0x08];
+
+fn session(f: &FakeSystem, all: bool) -> Local {
+    let permit = if all { Permit::All } else { Permit::Reading };
+    Local::new(RunArgs::new(PathBuf::new()), permit, f.opener())
+}
+
+fn call(s: &mut Local, tool: &str, args: Value) -> Reply {
+    let Value::Object(m) = args else {
+        panic!("arguments are an object")
+    };
+    s.call(tool, &m, &Cancel::default())
+}
+
+/// A folder of its own for a test's files.
+fn folder(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("apdustudio-mcp-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("a test folder");
+    d
+}
+
+fn transmits(f: &FakeSystem) -> Vec<Vec<u8>> {
+    f.sent()
+        .into_iter()
+        .filter_map(|s| match s {
+            Sent::Transmit(a) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+fn connects(f: &FakeSystem) -> usize {
+    f.sent()
+        .iter()
+        .filter(|s| matches!(s, Sent::Connect { .. }))
+        .count()
+}
+
+#[test]
+fn the_session_keeps_its_connection_and_sends_reading_commands_only() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut s = session(&f, false);
+
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(r.text, "0  Test Reader 0  (card, ATR 3B 02 14 50)");
+    assert_eq!(r.data.as_ref().unwrap()["readers"][0]["card"], true);
+
+    // No connection yet: the first reader is connected, and the agent is told.
+    let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with("Connected to Test Reader 0 (shared"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("> 00 84 00 00 08\n< 01 02 03 04 05 06 07 08 90 00"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("Status word 9000"), "{}", r.text);
+    assert!(
+        r.text.contains("GET CHALLENGE"),
+        "the command decoded: {}",
+        r.text
+    );
+    let d = r.data.unwrap();
+    assert_eq!(d["sw"], "9000");
+    assert_eq!(d["data"], "01 02 03 04 05 06 07 08");
+    assert_eq!(d["number"], 1);
+
+    let r = call(&mut s, "send", json!({ "command": "0084000008" }));
+    assert!(!r.text.contains("Connected"), "{}", r.text);
+    assert_eq!(connects(&f), 1, "the connection is kept between calls");
+    let r = call(&mut s, "readers", json!({}));
+    assert!(r.text.ends_with("<- connected"), "{}", r.text);
+
+    // Not a reading command: refused, never sent.
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "00 20 00 80 08 3132333435363738" }),
+    );
+    assert!(r.error);
+    assert!(
+        r.text
+            .contains("didn't send 00 20 00 80 08 31 32 33 34 35 36 37 38, VERIFY (00 20):"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("ApduStudio's window"), "{}", r.text);
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "01 02", "to": "reader" }),
+    );
+    assert!(r.text.contains("a CCID escape command"), "{}", r.text);
+    assert_eq!(transmits(&f).len(), 2);
+
+    // Mistakes say what is wrong.
+    let r = call(&mut s, "send", json!({ "command": "00 8" }));
+    assert_eq!(r.text, "the command has an odd number of hex digits");
+    let r = call(&mut s, "send", json!({ "apdu": "00 84 00 00 08" }));
+    assert_eq!(
+        r.text,
+        "unknown argument of send: apdu (its arguments: code, command, follow_up, to)"
+    );
+    let r = call(&mut s, "readers", json!({ "all": true }));
+    assert_eq!(r.text, "readers takes no argument: all");
+    let r = call(&mut s, "connect", json!({ "reader": "Nowhere" }));
+    assert!(
+        r.error && r.text.contains("No reader matches \"Nowhere\""),
+        "{}",
+        r.text
+    );
+
+    let r = call(&mut s, "exchanges", json!({ "from": 2 }));
+    let list = &r.data.as_ref().unwrap()["exchanges"];
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["number"], 2);
+    assert_eq!(list[0]["source"], "send");
+    assert_eq!(list[0]["response"], "01 02 03 04 05 06 07 08 90 00");
+
+    let r = call(&mut s, "disconnect", json!({ "disposition": "reset" }));
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::Reset)));
+    let r = call(&mut s, "disconnect", json!({}));
+    assert_eq!(r.text, "The session has no connection.");
+}
+
+#[test]
+fn a_card_command_on_a_direct_connection_says_why_and_keeps_the_connection() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, true);
+    let r = call(&mut s, "connect", json!({ "share": "direct" }));
+    assert!(!r.error, "{}", r.text);
+    for _ in 0..2 {
+        let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+        assert!(r.error, "{}", r.text);
+        assert!(r.text.contains(card::DIRECT), "{}", r.text);
+        assert!(!r.text.contains("reader thread"), "{}", r.text);
+    }
+    assert!(transmits(&f).is_empty());
+    assert_eq!(connects(&f), 1, "the same connection, not a new one");
+}
+
+#[test]
+fn a_direct_connection_has_no_protocol_and_its_reader_s_state_is_unavailable() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, false);
+    let r = call(&mut s, "connect", json!({ "share": "direct" }));
+    assert!(
+        r.text
+            .starts_with("Connected to Test Reader 0 (direct, protocol undefined)."),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "readers", json!({}));
+    assert_eq!(
+        r.text,
+        "0  Test Reader 0  (state unavailable)  <- connected"
+    );
+    assert_eq!(r.data.as_ref().unwrap()["readers"][0]["card"], Value::Null);
+    call(&mut s, "disconnect", json!({}));
+    let r = call(&mut s, "readers", json!({}));
+    assert_eq!(r.text, "0  Test Reader 0  (card, ATR 3B 02 14 50)");
+}
+
+#[test]
+fn the_first_call_after_the_service_stopped_opens_it_again() {
+    // Windows stops its service when the last reader goes, and starts it again with the next.
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut s = session(&f, false);
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    f.stop_service();
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    f.stop_service();
+    let r = call(&mut s, "connect", json!({}));
+    assert!(!r.error, "{}", r.text);
+    let r = call(&mut s, "exchanges", json!({}));
+    assert_eq!(
+        r.text,
+        "No exchange from number 1: the session has 0.\nnext: 1 (the number to ask from next time)"
+    );
+    call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    let r = call(&mut s, "exchanges", json!({}));
+    assert!(
+        r.text
+            .ends_with("\nnext: 2 (the number to ask from next time)"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn a_panic_in_a_call_closes_the_connection_and_the_session_goes_on() {
+    const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x04];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.panic_on(&READ);
+    let mut s = session(&f, false);
+    let r = call(&mut s, "connect", json!({}));
+    assert!(!r.error, "{}", r.text);
+    let Value::Object(args) = json!({ "command": "00 B0 00 00 04" }) else {
+        unreachable!()
+    };
+    let r = crate::mcp::call_safely(&mut s, "send", &args, &Cancel::default());
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.starts_with(
+            "send failed on an internal error of ApduStudio: a fake driver's bug on 00 B0 00 00 \
+             04. It goes on serving."
+        ),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains(&format!(
+            "Its connection to {READER} was closed, to be safe"
+        )),
+        "{}",
+        r.text
+    );
+    assert!(f.sent().contains(&Sent::Disconnect(Disp::Leave)));
+    // The session goes on: its next command connects again.
+    let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("Status word 9000"), "{}", r.text);
+    assert_eq!(connects(&f), 2);
+}
+
+#[test]
+fn connect_decodes_the_atr_and_with_all_commands_every_command_goes() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader("Other Reader 1", &[0x3B, 0x00]);
+    f.answer(&[0x00, 0x20, 0x00, 0x80, 0x00], &[0x63, 0xC3]);
+    let mut s = session(&f, true);
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": "1", "share": "exclusive" }),
+    );
+    assert!(
+        r.text.starts_with("Connected to Other Reader 1 (exclusive"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("ATR 3B 00"), "{}", r.text);
+    let r = call(&mut s, "connect", json!({ "reader": "Test" }));
+    assert!(r.text.contains("ATR 3B 02 14 50"), "{}", r.text);
+    // The earlier connection ended, its card left.
+    assert!(f.sent().contains(&Sent::Disconnect(Disp::Leave)));
+    let r = call(&mut s, "send", json!({ "command": "00 20 00 80 00" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("Status word 63C3"), "{}", r.text);
+}
+
+#[test]
+fn run_and_eval_use_the_session_s_card() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let dir = folder("run");
+    let js = dir.join("t.js");
+    std::fs::write(
+        &js,
+        r#"import { reader, expect } from "apdustudio";
+export const meta = { description: "Reads a challenge" };
+export const params = { n: { type: "number", default: 8 } };
+export default function ({ n }) {
+  const r = reader().send("00 84 00 00 08");
+  expect(r.data).toHaveLength(n);
+  try { reader().send("00 D6 00 00 01 FF"); } catch (e) { console.log("refused"); }
+}
+"#,
+    )
+    .unwrap();
+    let mut s = session(&f, false);
+    let script = js.display().to_string();
+
+    let r = call(&mut s, "describe", json!({ "script": script }));
+    assert!(r.text.contains("Reads a challenge"), "{}", r.text);
+    assert!(
+        r.text.contains("  n: n (a number, default 8)"),
+        "{}",
+        r.text
+    );
+
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": script, "params": { "n": 8 } }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(r.data.as_ref().unwrap()["exit"], 0, "{}", r.text);
+    assert!(r.text.contains(r#""type":"exchange""#), "{}", r.text);
+    assert!(
+        r.text
+            .contains("didn't send 00 D6 00 00 01 FF, UPDATE BINARY (00 D6)"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains(r#""text":"refused""#), "{}", r.text);
+    assert_eq!(transmits(&f), vec![CHALLENGE.to_vec()]);
+
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": script, "params": { "n": 4 } }),
+    );
+    assert_eq!(
+        r.data.as_ref().unwrap()["exit"],
+        1,
+        "a check failed: {}",
+        r.text
+    );
+    assert!(!r.error);
+
+    // The console: the session's card, its variables kept.
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "let x = reader().send('0084000008').data; x.length" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(r.data.as_ref().unwrap()["value"], "8");
+    assert!(r.text.contains(r#""type":"exchange""#), "{}", r.text);
+    let r = call(&mut s, "eval", json!({ "code": "x.length * 2" }));
+    assert_eq!(r.data.as_ref().unwrap()["value"], "16", "{}", r.text);
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send('00 D6 00 00 01 FF')" }),
+    );
+    assert!(r.error);
+    assert!(r.text.contains("isn't a reading command"), "{}", r.text);
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "for (;;) {}", "timeout": 0.2 }),
+    );
+    assert!(r.error);
+    assert!(
+        r.text.contains("passed its time limit (0.2 s)"),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "eval", json!({ "code": "x" }));
+    assert_eq!(
+        r.data.as_ref().unwrap()["value"],
+        "01 02 03 04 05 06 07 08",
+        "{}",
+        r.text
+    );
+    assert_eq!(connects(&f), 1, "one connection for the whole session");
+
+    let r = call(&mut s, "exchanges", json!({}));
+    let sources: Vec<String> = r.data.as_ref().unwrap()["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["source"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sources, ["run t.js", "run t.js", "eval"]);
+
+    // A .apdu script with a command that doesn't only read: refused before it starts.
+    let apdu = dir.join("t.apdu");
+    std::fs::write(
+        &apdu,
+        format!(
+            "{} {}\ncard: 00 84 00 00 08\ncard: 00 E2 00 00 01 FF\n",
+            scenario::HEADER,
+            scenario::VERSION
+        ),
+    )
+    .unwrap();
+    let before = transmits(&f).len();
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": apdu.display().to_string() }),
+    );
+    assert!(r.error);
+    assert!(r.text.contains("card 00 E2 00 00 01 FF"), "{}", r.text);
+    assert_eq!(transmits(&f).len(), before);
+    let r = call(
+        &mut s,
+        "describe",
+        json!({ "script": apdu.display().to_string() }),
+    );
+    assert!(
+        r.text.contains("2. card 00 E2 00 00 01 FF  [not reading"),
+        "{}",
+        r.text
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn eval_computes_without_a_reader_service() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.state.lock().unwrap().open_error = Some(Error::NoService);
+    let mut s = session(&f, false);
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "hex(sha256(bytes('616263'))).slice(0, 11)" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(r.data.as_ref().unwrap()["value"], "\"BA 78 16 BF\"");
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send('0084000008')" }),
+    );
+    assert!(r.error, "{}", r.text);
+    let r = call(&mut s, "readers", json!({}));
+    assert!(
+        r.error && r.text.contains("SCARD_E_NO_SERVICE"),
+        "{}",
+        r.text
+    );
+}

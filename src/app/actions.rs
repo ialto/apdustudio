@@ -25,21 +25,40 @@ struct Listing {
     readers: Result<Vec<String>, Option<reader::Error>>,
 }
 
-/// On the reader thread: opens the service if needed, then lists the readers.
+/// On the reader thread: opens the service if needed, then lists the readers. A context opened
+/// before the service stopped is opened again, once.
 fn list_readers(d: &mut Devices) -> Listing {
-    let open_error = if d.system.is_none() {
-        d.open().err()
-    } else {
-        None
-    };
-    let readers = match d.system.as_mut() {
+    let fresh = d.system.is_none();
+    let open_error = if fresh { d.open().err() } else { None };
+    let mut readers = match d.system.as_mut() {
         Some(s) => s.readers().map_err(Some),
         None => Err(None),
     };
+    if let Err(Some(e)) = readers {
+        if !fresh && reopen_after(d, e) {
+            readers = d
+                .system
+                .as_mut()
+                .expect("opened again")
+                .readers()
+                .map_err(Some);
+        }
+    }
     Listing {
         open_error,
         readers,
     }
+}
+
+/// After error `e` from a context opened earlier: a new context, when the old one went stale
+/// (Windows stops its service when the last reader goes, and starts it again with the next).
+/// True when there is a new one to try again with.
+fn reopen_after(d: &mut Devices, e: reader::Error) -> bool {
+    if !reader::stale_context(e) {
+        return false;
+    }
+    d.system = None;
+    d.open().is_ok()
 }
 
 /// How a Card Connect went.
@@ -75,7 +94,17 @@ fn connect(d: &mut Devices, name: &str, share: Share, proto: Proto) -> Connect {
         return Connect::NoService;
     };
     let t = Instant::now();
-    match system.connect(name, share, proto) {
+    let mut result = system.connect(name, share, proto);
+    if let Err(e) = &result {
+        if reopen_after(d, *e) {
+            result = d
+                .system
+                .as_mut()
+                .expect("opened again")
+                .connect(name, share, proto);
+        }
+    }
+    match result {
         Ok(c) => {
             let elapsed = t.elapsed();
             let status = c.status().ok();
@@ -112,7 +141,9 @@ impl ApduStudio {
                 app.transcript.note(Level::Error, app.status.clone());
                 return;
             }
-            app.apply_listing(l.readers);
+            if !app.apply_listing(l.readers) {
+                return;
+            }
             if app.readers.is_empty() {
                 app.status = NO_READER.to_string();
             } else {
@@ -140,10 +171,12 @@ impl ApduStudio {
                         app.transcript.note(Level::Error, app.status.clone());
                         return;
                     }
-                    app.apply_listing(l.readers);
+                    let listed = app.apply_listing(l.readers);
                     if app.readers.is_empty() {
                         app.reader = None;
-                        app.message(NO_READER);
+                        if listed {
+                            app.message(NO_READER);
+                        }
                     } else {
                         let i = app.readers.iter().position(|n| *n == before).unwrap_or(0);
                         app.reader = Some(i);
@@ -175,7 +208,11 @@ impl ApduStudio {
         self.log(&l);
     }
 
-    pub(super) fn apply_listing(&mut self, readers: Result<Vec<String>, Option<reader::Error>>) {
+    /// Takes a new reader list. False when the readers couldn't be listed (said, and noted).
+    pub(super) fn apply_listing(
+        &mut self,
+        readers: Result<Vec<String>, Option<reader::Error>>,
+    ) -> bool {
         self.readers.clear();
         self.service = !matches!(readers, Err(None));
         match readers {
@@ -192,9 +229,11 @@ impl ApduStudio {
             }
             Err(None) | Err(Some(reader::Error::NoReadersAvailable)) => {}
             Err(Some(e)) => {
-                self.status = format!("Can't list the readers: {}", card::error_text(e));
+                self.message(format!("Can't list the readers: {}", card::error_text(e)));
+                return false;
             }
         }
+        true
     }
 
     pub(super) fn check_hex(&mut self, text: &str) -> Option<Vec<u8>> {
@@ -925,7 +964,9 @@ impl ApduStudio {
 
     /// Watches the selected reader: asks the reader thread for its state every 250 ms while
     /// waiting for a card, else every 500 ms, and never while another job is out. A card put in
-    /// or taken out is noted (`observed`). Returns true, while waiting, once a card was found.
+    /// or taken out is noted (`observed`); a state that can't be read (Windows' while a Direct
+    /// connection holds the reader) tells nothing. Returns true, while waiting, once a card was
+    /// found.
     pub(super) fn watch_reader(&mut self) -> bool {
         if std::mem::take(&mut self.card_seen) {
             return true;
@@ -952,7 +993,7 @@ impl ApduStudio {
                         .as_mut()
                         .and_then(|s| s.reader_states(std::slice::from_ref(&reader)).ok())
                         .and_then(|st| st.into_iter().next())
-                        .map(|r| (r.state.contains(State::PRESENT), r.atr))
+                        .and_then(|r| reader::card_present(r.state).map(|p| (p, r.atr)))
                 },
                 move |app: &mut ApduStudio, r| {
                     if let Ok(Some((present, atr))) = r {
