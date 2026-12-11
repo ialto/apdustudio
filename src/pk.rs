@@ -40,39 +40,64 @@ impl Args {
         self
     }
 
-    fn opt_bytes(&self, name: &str) -> Option<&[u8]> {
+    /// The option `name` when given: Err when it is of another type than `kind` (a script's
+    /// `{ hashed: 1 }` is a mistake to say, not to ignore).
+    fn given(&self, name: &str, kind: &str) -> Result<Option<&Arg>, String> {
         match self.0.get(name) {
+            None => Ok(None),
+            Some(a) if a.kind() == kind => Ok(Some(a)),
+            Some(a) => Err(format!("{name} is {kind}, not {}", a.kind())),
+        }
+    }
+
+    fn opt_bytes(&self, name: &str) -> Result<Option<&[u8]>, String> {
+        Ok(match self.given(name, "bytes")? {
             Some(Arg::Bytes(b)) => Some(b),
             _ => None,
-        }
+        })
     }
 
     fn bytes(&self, name: &str) -> Result<&[u8], String> {
-        self.opt_bytes(name)
+        self.opt_bytes(name)?
             .ok_or_else(|| format!("{name} is missing (bytes)"))
     }
 
-    fn opt_text(&self, name: &str) -> Option<&str> {
-        match self.0.get(name) {
+    fn opt_text(&self, name: &str) -> Result<Option<&str>, String> {
+        Ok(match self.given(name, "text")? {
             Some(Arg::Text(t)) => Some(t),
             _ => None,
-        }
+        })
     }
 
     fn text(&self, name: &str) -> Result<&str, String> {
-        self.opt_text(name)
+        self.opt_text(name)?
             .ok_or_else(|| format!("{name} is missing (text)"))
     }
 
-    fn opt_number(&self, name: &str) -> Option<f64> {
-        match self.0.get(name) {
+    fn opt_number(&self, name: &str) -> Result<Option<f64>, String> {
+        Ok(match self.given(name, "a number")? {
             Some(Arg::Number(n)) => Some(*n),
             _ => None,
-        }
+        })
     }
 
-    fn flag(&self, name: &str) -> bool {
-        matches!(self.0.get(name), Some(Arg::Bool(true)))
+    fn flag(&self, name: &str) -> Result<bool, String> {
+        Ok(matches!(
+            self.given(name, "true or false")?,
+            Some(Arg::Bool(true))
+        ))
+    }
+}
+
+impl Arg {
+    /// What it is, as an error says it.
+    fn kind(&self) -> &'static str {
+        match self {
+            Arg::Bytes(_) => "bytes",
+            Arg::Text(_) => "text",
+            Arg::Number(_) => "a number",
+            Arg::Bool(_) => "true or false",
+        }
     }
 }
 
@@ -182,8 +207,17 @@ fn raw(n: &[u8], x: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     if n_s.is_empty() || n_s[n_s.len() - 1] & 1 == 0 {
         return Err("an RSA modulus is odd".into());
     }
+    if n_s.len() > 2048 {
+        return Err(format!(
+            "an RSA modulus is at most 16384 bits, not {}",
+            n_s.len() * 8
+        ));
+    }
     if strip(x).is_empty() {
         return Err("the exponent is zero".into());
+    }
+    if strip(x).len() > n_s.len() {
+        return Err("the exponent is longer than the modulus".into());
     }
     let d = strip(data);
     if d.len() > n_s.len() || (d.len() == n_s.len() && d >= n_s) {
@@ -213,7 +247,7 @@ fn public_key(a: &Args) -> Result<PublicKey, String> {
 fn private_key(a: &Args) -> Result<PrivateKey, String> {
     // The same sizes as the public keys'.
     public_key(a)?;
-    let primes = match (a.opt_bytes("p"), a.opt_bytes("q")) {
+    let primes = match (a.opt_bytes("p")?, a.opt_bytes("q")?) {
         (Some(p), Some(q)) => vec![uint(p), uint(q)],
         _ => Vec::new(),
     };
@@ -257,14 +291,15 @@ fn rsa_private_parts(k: &PrivateKey) -> Vec<(&'static str, Part)> {
 }
 
 fn rsa_generate(a: &Args) -> Result<Out, String> {
-    let bits = a.opt_number("bits").unwrap_or(2048.0);
+    let bits = a.opt_number("bits")?.unwrap_or(2048.0);
     if !(1024.0..=8192.0).contains(&bits) || bits % 8.0 != 0.0 {
         return Err(format!(
             "an RSA key is from 1024 to 8192 bits, a multiple of 8, not {bits}"
         ));
     }
-    let e = a.opt_number("e").unwrap_or(65537.0);
-    if e < 3.0 || e % 2.0 == 0.0 || e > u32::MAX as f64 {
+    let e = a.opt_number("e")?.unwrap_or(65537.0);
+    // NaN too: no key has an exponent that isn't a number, and the search would never end.
+    if !(3.0..=f64::from(u32::MAX)).contains(&e) || e.fract() != 0.0 || e % 2.0 == 0.0 {
         return Err(format!("e is an odd number from 3 to 2^32 - 1, not {e}"));
     }
     let k = PrivateKey::new_with_exp(&mut SysRng, bits as usize, BoxedUint::from(e as u64))
@@ -303,7 +338,7 @@ macro_rules! by_hash {
 /// The hash a signature covers: `data` hashed, or `data` itself with `hashed`.
 fn hashed(h: Hash, a: &Args) -> Result<Vec<u8>, String> {
     let data = a.bytes("data")?;
-    if a.flag("hashed") {
+    if a.flag("hashed")? {
         let n = crypto::digest(h, b"").len();
         if data.len() != n {
             return Err(format!(
@@ -320,7 +355,7 @@ fn hashed(h: Hash, a: &Args) -> Result<Vec<u8>, String> {
 
 /// The hash an RSA signature uses: SHA-256 unless given.
 fn hash_of(a: &Args) -> Result<Hash, String> {
-    match a.opt_text("hash") {
+    match a.opt_text("hash")? {
         Some(t) => Hash::parse(t),
         None => Ok(Hash::Sha256),
     }
@@ -328,14 +363,14 @@ fn hash_of(a: &Args) -> Result<Hash, String> {
 
 /// PKCS#1 v1.5 unless given.
 fn scheme(a: &Args) -> Result<&str, String> {
-    match a.opt_text("scheme").unwrap_or("pkcs1") {
+    match a.opt_text("scheme")?.unwrap_or("pkcs1") {
         s @ ("pkcs1" | "pss") => Ok(s),
         s => Err(format!("unknown signature scheme {s}: pkcs1 or pss")),
     }
 }
 
 fn salt(a: &Args) -> Result<Option<usize>, String> {
-    match a.opt_number("salt") {
+    match a.opt_number("salt")? {
         None => Ok(None),
         Some(n) if (0.0..=1024.0).contains(&n) && n.fract() == 0.0 => Ok(Some(n as usize)),
         Some(n) => Err(format!("salt is a length in bytes, not {n}")),
@@ -381,7 +416,7 @@ fn rsa_encrypt_oaep(a: &Args) -> Result<Out, String> {
     let h = hash_of(a)?;
     let key = public_key(a)?;
     let data = a.bytes("data")?;
-    let label = a.opt_bytes("label").map(<[u8]>::to_vec);
+    let label = a.opt_bytes("label")?.map(<[u8]>::to_vec);
     let out = by_hash!(h, D => match label {
         Some(l) => key.encrypt(&mut SysRng, Oaep::<D>::new_with_label(l), data),
         None => key.encrypt(&mut SysRng, Oaep::<D>::new(), data),
@@ -394,7 +429,7 @@ fn rsa_decrypt_oaep(a: &Args) -> Result<Out, String> {
     let h = hash_of(a)?;
     let key = private_key(a)?;
     let data = a.bytes("data")?;
-    let label = a.opt_bytes("label").map(<[u8]>::to_vec);
+    let label = a.opt_bytes("label")?.map(<[u8]>::to_vec);
     let out = by_hash!(h, D => match label {
         Some(l) => key.decrypt(Oaep::<D>::new_with_label(l), data),
         None => key.decrypt(Oaep::<D>::new(), data),
@@ -558,9 +593,9 @@ macro_rules! curve_ops {
             /// What ECDSA signs: `data` hashed, with the hash of the curve's size unless
             /// given; with `hashed`, `data` itself.
             fn prehash(a: &Args) -> Result<Vec<u8>, String> {
-                let h = match a.opt_text("hash") {
+                let h = match a.opt_text("hash")? {
                     Some(t) => Hash::parse(t)?,
-                    None if a.flag("hashed") => return Ok(a.bytes("data")?.to_vec()),
+                    None if a.flag("hashed")? => return Ok(a.bytes("data")?.to_vec()),
                     None => match field_len() {
                         0..=32 => Hash::Sha256,
                         33..=48 => Hash::Sha384,
@@ -571,7 +606,7 @@ macro_rules! curve_ops {
             }
 
             fn der_format(a: &Args) -> Result<bool, String> {
-                match a.opt_text("format") {
+                match a.opt_text("format")? {
                     None | Some("raw") => Ok(false),
                     Some("der") => Ok(true),
                     Some(f) => Err(format!("unknown signature format {f}: raw (r s) or der")),
@@ -579,7 +614,7 @@ macro_rules! curve_ops {
             }
 
             pub fn call(op: &str, a: &Args) -> Result<Out, String> {
-                let compress = a.flag("compressed");
+                let compress = a.flag("compressed")?;
                 match op {
                     "ec.generate" => {
                         let sk = SecretKey::generate_from_rng(&mut UnwrapErr(SysRng));
@@ -625,7 +660,7 @@ macro_rules! curve_ops {
                     }
                     "ec.mul" => {
                         let k = scalar(a.bytes("k")?)?;
-                        let p = match a.opt_bytes("P") {
+                        let p = match a.opt_bytes("P")? {
                             Some(b) => Projective::from(point(b, "P")?),
                             None => Projective::generator(),
                         };

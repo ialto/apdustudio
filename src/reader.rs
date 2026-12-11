@@ -2,7 +2,7 @@
 // Copyright 2026 Ialto
 
 //! Access to smart card readers behind two traits, so the window can work with the real PC/SC
-//! service or with a fake reader (tests, and later a simulation mode).
+//! service or with a fake reader (the tests, and `--demo`'s simulated readers).
 //!
 //! Errors stay `pcsc::Error`: the texts and return codes shown to the person come from it
 //! (see `card::error_text`), whichever implementation produced them.
@@ -35,6 +35,117 @@ pub enum Disp {
     Reset,
     Leave,
     Eject,
+}
+
+// One vocabulary for the three settings: the words the command line, JavaScript and agents
+// write and read (`FromStr`, any case; `Display`), and the labels the window shows (`label`).
+
+impl Share {
+    /// The window's label: "Shared", "Exclusive", "Direct".
+    pub fn label(self) -> &'static str {
+        match self {
+            Share::Shared => "Shared",
+            Share::Exclusive => "Exclusive",
+            Share::Direct => "Direct",
+        }
+    }
+}
+
+impl std::fmt::Display for Share {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Share::Shared => "shared",
+            Share::Exclusive => "exclusive",
+            Share::Direct => "direct",
+        })
+    }
+}
+
+impl std::str::FromStr for Share {
+    type Err = String;
+
+    /// "shared", "exclusive" or "direct", in any case.
+    fn from_str(s: &str) -> Result<Share, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "shared" => Ok(Share::Shared),
+            "exclusive" => Ok(Share::Exclusive),
+            "direct" => Ok(Share::Direct),
+            _ => Err(format!("share is shared, exclusive or direct: {s}")),
+        }
+    }
+}
+
+impl Proto {
+    /// The window's label: "T0", "T1", "T0 | T1".
+    pub fn label(self) -> &'static str {
+        match self {
+            Proto::T0 => "T0",
+            Proto::T1 => "T1",
+            Proto::Any => "T0 | T1",
+        }
+    }
+}
+
+impl std::fmt::Display for Proto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Proto::T0 => "t0",
+            Proto::T1 => "t1",
+            Proto::Any => "any",
+        })
+    }
+}
+
+impl std::str::FromStr for Proto {
+    type Err = String;
+
+    /// "any", "t0" or "t1", in any case ("T1", "t=1" too).
+    fn from_str(s: &str) -> Result<Proto, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "any" => Ok(Proto::Any),
+            "t0" | "t=0" => Ok(Proto::T0),
+            "t1" | "t=1" => Ok(Proto::T1),
+            _ => Err(format!("protocol is any, t0 or t1: {s}")),
+        }
+    }
+}
+
+impl Disp {
+    /// The window's label: "Power down", "Reset", "Leave", "Eject".
+    pub fn label(self) -> &'static str {
+        match self {
+            Disp::PowerDown => "Power down",
+            Disp::Reset => "Reset",
+            Disp::Leave => "Leave",
+            Disp::Eject => "Eject",
+        }
+    }
+}
+
+impl std::fmt::Display for Disp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Disp::PowerDown => "unpower",
+            Disp::Reset => "reset",
+            Disp::Leave => "leave",
+            Disp::Eject => "eject",
+        })
+    }
+}
+
+impl std::str::FromStr for Disp {
+    type Err = String;
+
+    /// "leave", "reset" or "unpower" ("power down", the window's word, too), in any case.
+    /// Eject, which few readers can, is the window's only.
+    fn from_str(s: &str) -> Result<Disp, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "leave" => Ok(Disp::Leave),
+            "reset" => Ok(Disp::Reset),
+            "unpower" | "power down" | "power-down" | "powerdown" => Ok(Disp::PowerDown),
+            _ => Err(format!("disposition is leave, reset or unpower: {s}")),
+        }
+    }
 }
 
 /// One reader as seen by Get Status.
@@ -128,13 +239,25 @@ pub type SystemOpener = Box<dyn Fn() -> Result<Box<dyn CardSystem>, Error> + Sen
 /// The Windows smart card service (WinSCard) or pcsc-lite, through the `pcsc` crate.
 pub struct PcscSystem {
     ctx: pcsc::Context,
+    /// The readers' names as PC/SC gives them, by the name shown: on Windows they are in the
+    /// system's code page, and a name with an accent is only found again by its bytes.
+    names: std::collections::HashMap<String, CString>,
 }
 
 impl PcscSystem {
     pub fn establish() -> Result<Self, Error> {
         Ok(PcscSystem {
             ctx: pcsc::Context::establish(pcsc::Scope::User)?,
+            names: std::collections::HashMap::new(),
         })
+    }
+
+    /// The name PC/SC knows for the reader shown as `name`.
+    fn c_name(&self, name: &str) -> Result<CString, Error> {
+        match self.names.get(name) {
+            Some(c) => Ok(c.clone()),
+            None => CString::new(name).map_err(|_| Error::UnknownReader),
+        }
     }
 
     /// The opener the app uses outside tests.
@@ -143,30 +266,49 @@ impl PcscSystem {
     }
 }
 
-fn c_name(name: &str) -> Result<CString, Error> {
-    CString::new(name).map_err(|_| Error::UnknownReader)
+/// A reader's name as shown: PC/SC's bytes read in the system's code page on Windows (its
+/// ANSI API), as UTF-8 elsewhere.
+fn shown(c: &std::ffi::CStr) -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+        let b = c.to_bytes();
+        if b.is_ascii() {
+            return String::from_utf8_lossy(b).into_owned();
+        }
+        let Ok(len) = i32::try_from(b.len()) else {
+            return c.to_string_lossy().into_owned();
+        };
+        let mut wide = vec![0u16; b.len()];
+        let n = unsafe { MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), len, wide.as_mut_ptr(), len) };
+        if n > 0 {
+            return String::from_utf16_lossy(&wide[..n as usize]);
+        }
+    }
+    c.to_string_lossy().into_owned()
 }
 
 impl CardSystem for PcscSystem {
     fn readers(&mut self) -> Result<Vec<String>, Error> {
-        Ok(self
-            .ctx
-            .list_readers_owned()?
-            .into_iter()
-            .map(|c| c.to_string_lossy().into_owned())
-            .collect())
+        let mut names = Vec::new();
+        for c in self.ctx.list_readers_owned()? {
+            let name = shown(&c);
+            self.names.insert(name.clone(), c);
+            names.push(name);
+        }
+        Ok(names)
     }
 
     fn status_batch(&mut self, names: &[String]) -> Result<Vec<ReaderStatus>, Error> {
         let mut states = names
             .iter()
-            .map(|n| Ok(pcsc::ReaderState::new(c_name(n)?, State::UNAWARE)))
+            .map(|n| Ok(pcsc::ReaderState::new(self.c_name(n)?, State::UNAWARE)))
             .collect::<Result<Vec<_>, Error>>()?;
         self.ctx.get_status_change(Duration::ZERO, &mut states)?;
         Ok(states
             .iter()
             .map(|s| ReaderStatus {
-                name: s.name().to_string_lossy().into_owned(),
+                name: shown(s.name()),
                 state: s.event_state(),
                 atr: s.atr().to_vec(),
             })
@@ -180,9 +322,9 @@ impl CardSystem for PcscSystem {
         proto: Proto,
     ) -> Result<Box<dyn CardLink>, Error> {
         let (mode, protos) = pcsc_modes(share, proto);
-        let card = self.ctx.connect(&c_name(reader)?, mode, protos)?;
+        let card = self.ctx.connect(&self.c_name(reader)?, mode, protos)?;
         Ok(Box::new(PcscLink {
-            card,
+            card: Some(card),
             direct: share == Share::Direct,
         }))
     }
@@ -212,14 +354,33 @@ fn pcsc_disposition(disp: Disp) -> pcsc::Disposition {
 }
 
 struct PcscLink {
-    card: pcsc::Card,
+    /// Some until it disconnects.
+    card: Option<pcsc::Card>,
     /// Connected in Direct mode, with no protocol: pcsc's transmit would panic.
     direct: bool,
 }
 
+impl PcscLink {
+    fn card(&self) -> &pcsc::Card {
+        self.card
+            .as_ref()
+            .expect("a link has its card until it disconnects")
+    }
+}
+
+/// A link dropped without a disconnect (a failed call's) leaves the card as it is: pcsc's own
+/// drop would reset it, and lose what was selected and the security state.
+impl Drop for PcscLink {
+    fn drop(&mut self) {
+        if let Some(card) = self.card.take() {
+            let _ = card.disconnect(pcsc::Disposition::LeaveCard);
+        }
+    }
+}
+
 impl CardLink for PcscLink {
     fn status(&self) -> Result<CardStatus, Error> {
-        let s = self.card.status2_owned()?;
+        let s = self.card().status2_owned()?;
         Ok(CardStatus {
             status: s.status(),
             // Windows gives the protocol the card was last used with: a Direct connection
@@ -239,7 +400,7 @@ impl CardLink for PcscLink {
             return Err(Error::ProtoMismatch);
         }
         let mut buf = vec![0u8; max_response];
-        Ok(self.card.transmit(apdu, &mut buf)?.to_vec())
+        Ok(self.card().transmit(apdu, &mut buf)?.to_vec())
     }
 
     fn control(&mut self, code: u32, data: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
@@ -247,27 +408,154 @@ impl CardLink for PcscLink {
         // DWORD is u32 on Windows and macOS, and unsigned long (u64) on 64-bit Linux.
         #[allow(clippy::useless_conversion)]
         let code = pcsc::ffi::DWORD::from(code);
-        Ok(self.card.control(code, data, &mut buf)?.to_vec())
+        Ok(self.card().control(code, data, &mut buf)?.to_vec())
     }
 
     fn attribute(&self, attr: Attribute) -> Result<Vec<u8>, Error> {
-        self.card.get_attribute_owned(attr)
+        self.card().get_attribute_owned(attr)
     }
 
-    fn disconnect(self: Box<Self>, disp: Disp) -> Result<(), (Box<dyn CardLink>, Error)> {
-        self.card
-            .disconnect(pcsc_disposition(disp))
+    fn disconnect(mut self: Box<Self>, disp: Disp) -> Result<(), (Box<dyn CardLink>, Error)> {
+        let direct = self.direct;
+        let Some(card) = self.card.take() else {
+            return Ok(());
+        };
+        card.disconnect(pcsc_disposition(disp))
             .map_err(|(card, e)| {
-                let direct = self.direct;
-                (Box::new(PcscLink { card, direct }) as Box<dyn CardLink>, e)
+                let link = PcscLink {
+                    card: Some(card),
+                    direct,
+                };
+                (Box::new(link) as Box<dyn CardLink>, e)
             })
     }
 
     fn reconnect(&mut self, share: Share, proto: Proto, disp: Disp) -> Result<(), Error> {
         let (mode, protos) = pcsc_modes(share, proto);
-        self.card.reconnect(mode, protos, pcsc_disposition(disp))?;
+        self.card
+            .as_mut()
+            .expect("a link has its card until it disconnects")
+            .reconnect(mode, protos, pcsc_disposition(disp))?;
         self.direct = share == Share::Direct;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fake_tests {
+    use super::*;
+    use fake::{FakeCard, FakeSystem, Op};
+
+    const CHALLENGE: [u8; 5] = [0x00, 0x84, 0x00, 0x00, 0x08];
+    const ANSWER: [u8; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00];
+
+    fn card() -> FakeCard {
+        FakeCard {
+            atr: vec![0x3B, 0x00],
+            protocol: Protocol::T1,
+        }
+    }
+
+    /// The words read back as written, in any case; the window has its own labels.
+    #[test]
+    fn the_settings_words_read_back_as_written() {
+        for s in [Share::Shared, Share::Exclusive, Share::Direct] {
+            assert_eq!(s.to_string().parse::<Share>(), Ok(s));
+            assert_eq!(s.to_string().to_uppercase().parse::<Share>(), Ok(s));
+        }
+        for p in [Proto::Any, Proto::T0, Proto::T1] {
+            assert_eq!(p.to_string().parse::<Proto>(), Ok(p));
+            assert_eq!(p.to_string().to_uppercase().parse::<Proto>(), Ok(p));
+        }
+        for d in [Disp::Leave, Disp::Reset, Disp::PowerDown] {
+            assert_eq!(d.to_string().parse::<Disp>(), Ok(d));
+            assert_eq!(d.label().parse::<Disp>(), Ok(d));
+        }
+        assert_eq!("T=1".parse::<Proto>(), Ok(Proto::T1));
+        assert_eq!(Proto::Any.label(), "T0 | T1");
+        assert_eq!(
+            "eject".parse::<Disp>(),
+            Err("disposition is leave, reset or unpower: eject".into())
+        );
+        assert_eq!(
+            "t2".parse::<Proto>(),
+            Err("protocol is any, t0 or t1: t2".into())
+        );
+    }
+
+    /// As PC/SC: a connection whose card went out answers RemovedCard, even once a card is
+    /// back, until it reconnects.
+    #[test]
+    fn a_fake_card_taken_out_answers_removed_until_reconnected() {
+        let f = FakeSystem::with_card("R", &[0x3B, 0x00]);
+        f.answer(&CHALLENGE, &ANSWER);
+        let mut s = (f.opener())().expect("the service");
+        let mut l = s.connect("R", Share::Shared, Proto::Any).expect("a card");
+        assert_eq!(l.transmit(&CHALLENGE, 256), Ok(ANSWER.to_vec()));
+        f.set_card(None);
+        assert_eq!(l.transmit(&CHALLENGE, 256), Err(Error::RemovedCard));
+        assert_eq!(l.status().err(), Some(Error::RemovedCard));
+        assert_eq!(
+            l.reconnect(Share::Shared, Proto::Any, Disp::Leave),
+            Err(Error::NoSmartcard)
+        );
+        f.set_card(Some(card()));
+        assert_eq!(l.transmit(&CHALLENGE, 256), Err(Error::RemovedCard));
+        l.reconnect(Share::Shared, Proto::Any, Disp::Leave)
+            .expect("the card that is in now");
+        assert_eq!(l.transmit(&CHALLENGE, 256), Ok(ANSWER.to_vec()));
+    }
+
+    /// A card that answers once, fails once or computes its answer: what a test of a counter,
+    /// a reset or an error needs.
+    #[test]
+    fn a_fake_answers_once_fails_once_and_computes() {
+        let verify = [0x00, 0x20, 0x00, 0x80, 0x02, 0x12, 0x34];
+        let f = FakeSystem::with_card("R", &[0x3B, 0x00]);
+        f.answer_once(&verify, &[0x63, 0xC2])
+            .answer_once(&verify, &[0x63, 0xC1])
+            .answer(&verify, &[0x69, 0x83])
+            .respond(|c| (c.first() == Some(&0x80)).then(|| vec![c[1], 0x90, 0x00]));
+        let mut s = (f.opener())().expect("the service");
+        let mut l = s.connect("R", Share::Shared, Proto::Any).expect("a card");
+        let answers: Vec<_> = (0..3).map(|_| l.transmit(&verify, 256)).collect();
+        assert_eq!(
+            answers,
+            [
+                Ok(vec![0x63, 0xC2]),
+                Ok(vec![0x63, 0xC1]),
+                Ok(vec![0x69, 0x83])
+            ]
+        );
+        assert_eq!(
+            l.transmit(&[0x80, 0x50, 0, 0], 256),
+            Ok(vec![0x50, 0x90, 0x00])
+        );
+        assert_eq!(l.transmit(&[0x00, 0x50, 0, 0], 256), Ok(vec![0x6D, 0x00]));
+
+        f.fail_next(Op::Transmit, Error::ResetCard);
+        assert_eq!(l.transmit(&verify, 256), Err(Error::ResetCard));
+        assert_eq!(l.transmit(&verify, 256), Ok(vec![0x69, 0x83]), "once only");
+        f.fail_next(Op::Status, Error::ReaderUnavailable)
+            .fail_next(Op::Control, Error::InvalidParameter)
+            .fail_next(Op::Reconnect, Error::SharingViolation);
+        assert_eq!(l.status().err(), Some(Error::ReaderUnavailable));
+        assert_eq!(l.control(1, &[], 16), Err(Error::InvalidParameter));
+        assert_eq!(
+            l.reconnect(Share::Exclusive, Proto::Any, Disp::Leave),
+            Err(Error::SharingViolation)
+        );
+        f.fail_next(Op::Disconnect, Error::InvalidHandle);
+        let Err((l, e)) = l.disconnect(Disp::Leave) else {
+            panic!("the disconnection should fail");
+        };
+        assert_eq!(e, Error::InvalidHandle);
+        assert!(l.disconnect(Disp::Leave).is_ok());
+        f.fail_next(Op::Connect, Error::SharingViolation);
+        assert_eq!(
+            s.connect("R", Share::Exclusive, Proto::Any).err(),
+            Some(Error::SharingViolation)
+        );
     }
 }
 
@@ -298,9 +586,10 @@ mod live {
 
     /// A direct connection, which needs no card, to the first reader reconnects (the card,
     /// if any, left as it is) and disconnects. Without a reader there is nothing to do.
+    /// "real" in its name: `cargo test real -- --ignored` runs it with the others.
     #[test]
     #[ignore]
-    fn a_direct_connection_reconnects() {
+    fn a_real_direct_connection_reconnects() {
         let Ok(mut s) = PcscSystem::establish() else {
             return;
         };
@@ -321,7 +610,7 @@ mod live {
 
 // -------------------------------------------------------------------------------- fake
 
-/// A scripted reader for tests (and, later, a simulation mode): no hardware needed.
+/// A scripted reader for the tests and `--demo` (see `demo.rs`): no hardware needed.
 ///
 /// `FakeSystem` is a cheap handle to shared state, so a test keeps one copy to script answers
 /// and read back what the app sent, while the app owns the others.
@@ -341,7 +630,24 @@ pub mod fake {
     pub struct FakeReader {
         pub name: String,
         pub card: Option<FakeCard>,
+        /// Counts the cards put in or taken out: a connection made before answers
+        /// `RemovedCard`, as PC/SC does, until it reconnects.
+        pub inserted: u64,
     }
+
+    /// An operation of a connection, for `fail_next`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Op {
+        Connect,
+        Transmit,
+        Control,
+        Status,
+        Reconnect,
+        Disconnect,
+    }
+
+    /// An answer computed from the command (`respond`): None leaves it to the next.
+    pub type Responder = Box<dyn Fn(&[u8]) -> Option<Vec<u8>> + Send>;
 
     /// Something the app sent, in order.
     #[derive(Clone, Debug, PartialEq)]
@@ -387,6 +693,12 @@ pub mod fake {
         pub held_direct: Vec<String>,
         /// How many times the service stopped: a context opened before fails.
         pub stops: u32,
+        /// Answers used once each, in order, before the others: (APDU, answer).
+        pub once: Vec<(Vec<u8>, Vec<u8>)>,
+        /// Answers computed from the command, after the fixed ones.
+        pub responders: Vec<Responder>,
+        /// The next operations to fail, each once: (operation, error).
+        pub failures: Vec<(Op, Error)>,
         pub sent: Vec<Sent>,
     }
 
@@ -410,6 +722,7 @@ pub mod fake {
                         atr: atr.to_vec(),
                         protocol: Protocol::T1,
                     }),
+                    inserted: 0,
                 });
             }
             f
@@ -427,6 +740,7 @@ pub mod fake {
                         atr: atr.to_vec(),
                         protocol: Protocol::T1,
                     }),
+                    inserted: 0,
                 });
             self
         }
@@ -463,6 +777,47 @@ pub mod fake {
             self
         }
 
+        /// Answers `response` the next time `apdu` is sent, before the other answers: several
+        /// for the same command go in order (63 C2, then 63 C1).
+        pub fn answer_once(&self, apdu: &[u8], response: &[u8]) -> &Self {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .once
+                .push((apdu.to_vec(), response.to_vec()));
+            self
+        }
+
+        /// Answers what `f` gives for a command no fixed answer matches (a VERIFY with any
+        /// PIN, say).
+        pub fn respond(&self, f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> &Self {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .responders
+                .push(Box::new(f));
+            self
+        }
+
+        /// The next `op` of a connection fails with `e`, once.
+        pub fn fail_next(&self, op: Op, e: Error) -> &Self {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .failures
+                .push((op, e));
+            self
+        }
+
+        /// Err(the error) when `op` is to fail now.
+        fn failing(&self, op: Op) -> Result<(), Error> {
+            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match s.failures.iter().position(|(o, _)| *o == op) {
+                Some(i) => Err(s.failures.remove(i).1),
+                None => Ok(()),
+            }
+        }
+
         /// Answers `response` whenever `apdu` is sent.
         pub fn answer(&self, apdu: &[u8], response: &[u8]) -> &Self {
             self.state
@@ -492,7 +847,8 @@ pub mod fake {
             self
         }
 
-        /// Takes the card out of (None) or puts one into the first reader.
+        /// Takes the card out of (None) or puts one into the first reader. A connection to it
+        /// then answers `RemovedCard` until it reconnects.
         pub fn set_card(&self, card: Option<FakeCard>) {
             if let Some(r) = self
                 .state
@@ -502,6 +858,7 @@ pub mod fake {
                 .first_mut()
             {
                 r.card = card;
+                r.inserted += 1;
             }
         }
 
@@ -538,6 +895,14 @@ pub mod fake {
                 .stops += 1;
         }
 
+        /// The service is down (no reader: Windows keeps it stopped), or up again.
+        pub fn service_down(&self, down: bool) {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .open_error = down.then_some(Error::NoService);
+        }
+
         /// Err once the service stopped since this context was opened.
         fn alive(&self) -> Result<(), Error> {
             let stops = self
@@ -563,13 +928,18 @@ pub mod fake {
         }
 
         fn card_in(&self, reader: &str) -> Result<Option<FakeCard>, Error> {
+            self.card_and_count(reader).map(|(c, _)| c)
+        }
+
+        /// The card in `reader`, and how many cards went in or out of it so far.
+        fn card_and_count(&self, reader: &str) -> Result<(Option<FakeCard>, u64), Error> {
             self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .readers
                 .iter()
                 .find(|r| r.name == reader)
-                .map(|r| r.card.clone())
+                .map(|r| (r.card.clone(), r.inserted))
                 .ok_or(Error::UnknownReader)
         }
     }
@@ -630,7 +1000,8 @@ pub mod fake {
             proto: Proto,
         ) -> Result<Box<dyn CardLink>, Error> {
             self.alive()?;
-            let card = self.card_in(reader)?;
+            let (card, inserted) = self.card_and_count(reader)?;
+            self.failing(Op::Connect)?;
             self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -650,12 +1021,14 @@ pub mod fake {
                     reader: reader.to_string(),
                     card: Some(card),
                     direct,
+                    inserted,
                 })),
                 (None, Share::Direct) => Ok(Box::new(FakeLink {
                     system: self.clone(),
                     reader: reader.to_string(),
                     card: None,
                     direct,
+                    inserted,
                 })),
                 (None, _) => Err(Error::NoSmartcard),
             }
@@ -667,6 +1040,8 @@ pub mod fake {
         reader: String,
         card: Option<FakeCard>,
         direct: bool,
+        /// The reader's count of cards in and out when this link connected.
+        inserted: u64,
     }
 
     impl Drop for FakeLink {
@@ -678,6 +1053,16 @@ pub mod fake {
     }
 
     impl FakeLink {
+        /// RemovedCard when the card it connected to went out since (another may be in now).
+        fn same_card(&self) -> Result<(), Error> {
+            let (_, now) = self.system.card_and_count(&self.reader)?;
+            if self.card.is_some() && now != self.inserted {
+                Err(Error::RemovedCard)
+            } else {
+                Ok(())
+            }
+        }
+
         fn fits(resp: Vec<u8>, max_response: usize) -> Result<Vec<u8>, Error> {
             if resp.len() > max_response {
                 Err(Error::InsufficientBuffer)
@@ -689,6 +1074,8 @@ pub mod fake {
 
     impl CardLink for FakeLink {
         fn status(&self) -> Result<CardStatus, Error> {
+            self.system.failing(Op::Status)?;
+            self.same_card()?;
             match &self.card {
                 Some(c) => Ok(CardStatus {
                     status: Status::PRESENT | Status::POWERED | Status::SPECIFIC,
@@ -715,6 +1102,8 @@ pub mod fake {
             if self.card.is_none() {
                 return Err(Error::NoSmartcard);
             }
+            self.same_card()?;
+            self.system.failing(Op::Transmit)?;
             let (delay, panics) = {
                 let s = self
                     .system
@@ -739,18 +1128,25 @@ pub mod fake {
                 .unwrap_or_else(PoisonError::into_inner);
             s.sent.push(Sent::Transmit(apdu.to_vec()));
             s.routed.push((self.reader.clone(), apdu.to_vec()));
+            let once = s
+                .once
+                .iter()
+                .position(|(a, _)| a == apdu)
+                .map(|i| s.once.remove(i).1);
             let own = s
                 .reader_answers
                 .iter()
                 .find(|(r, a, _)| *r == self.reader && a == apdu)
                 .map(|(_, _, r)| r.clone());
-            let resp = own
+            let resp = once
+                .or(own)
                 .or_else(|| {
                     s.answers
                         .iter()
                         .find(|(a, _)| a == apdu)
                         .map(|(_, r)| r.clone())
                 })
+                .or_else(|| s.responders.iter().find_map(|f| f(apdu)))
                 .unwrap_or_else(|| s.default_answer.clone());
             Self::fits(resp, max_response)
         }
@@ -761,6 +1157,7 @@ pub mod fake {
             data: &[u8],
             max_response: usize,
         ) -> Result<Vec<u8>, Error> {
+            self.system.failing(Op::Control)?;
             let mut s = self
                 .system
                 .state
@@ -791,6 +1188,9 @@ pub mod fake {
         }
 
         fn disconnect(self: Box<Self>, disp: Disp) -> Result<(), (Box<dyn CardLink>, Error)> {
+            if let Err(e) = self.system.failing(Op::Disconnect) {
+                return Err((self, e));
+            }
             self.system
                 .state
                 .lock()
@@ -807,19 +1207,21 @@ pub mod fake {
                 .unwrap_or_else(PoisonError::into_inner)
                 .sent
                 .push(Sent::Reconnect { share, proto, disp });
-            // The card as it is now: taken out, put back or changed since the connection.
-            self.card = self.system.card_in(&self.reader)?;
-            match (&self.card, share) {
-                (None, Share::Direct) | (Some(_), _) => {
-                    let direct = share == Share::Direct;
-                    if direct != self.direct {
-                        self.system.hold(&self.reader, direct);
-                    }
-                    self.direct = direct;
-                    Ok(())
-                }
-                (None, _) => Err(Error::NoSmartcard),
+            self.system.failing(Op::Reconnect)?;
+            // The card as it is now: taken out, put back or changed since the connection. A
+            // reconnection that fails leaves the link as it was.
+            let (card, inserted) = self.system.card_and_count(&self.reader)?;
+            if card.is_none() && share != Share::Direct {
+                return Err(Error::NoSmartcard);
             }
+            let direct = share == Share::Direct;
+            if direct != self.direct {
+                self.system.hold(&self.reader, direct);
+            }
+            self.card = card;
+            self.inserted = inserted;
+            self.direct = direct;
+            Ok(())
         }
     }
 }

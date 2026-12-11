@@ -24,6 +24,9 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -50,8 +53,13 @@ jobs:
       - name: PC/SC library (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libpcsclite-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust's version, from rust-toolchain.toml
+        id: rust
+        shell: bash
+        run: echo "version=$(grep '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.version }}
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Format
@@ -60,6 +68,9 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Third-party notices
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/third-party-notices.py --check
 
   build:
     name: release build

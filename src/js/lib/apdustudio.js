@@ -679,11 +679,15 @@ const DISPOSITIONS = ["leave", "reset", "unpower"];
 const SHARES = ["shared", "exclusive", "direct"];
 const PROTOCOLS = ["T0", "T1", "any"];
 
+/** `value` among `allowed`, in any case (as the command line and agents write them): the
+ * allowed spelling. */
 function oneOf(what, value, allowed) {
-  if (!allowed.includes(value)) {
+  const found =
+    typeof value === "string" ? allowed.find((a) => a.toLowerCase() === value.toLowerCase()) : undefined;
+  if (found === undefined) {
     throw new TypeError(`${what} is ${allowed.map((a) => `"${a}"`).join(", ")}: not ${JSON.stringify(value)}`);
   }
-  return value;
+  return found;
 }
 
 /** The script's aliases (meta.readers) once it runs; null while it loads. */

@@ -14,7 +14,7 @@
 //!     card    00 B2 01 0C 00
 //!     answer  6A 83  (3 ms)
 //!     expect  90 00
-//!     failed  byte 1 is 6A, expected 90
+//!     failed  byte 1 is 6A, expected 90 (SW 6A83: Record not found)
 //!
 //! Result: 6 commands, 4 passed, 1 warning, 1 failed
 //! Time: 164 ms in all, 164 ms per iteration
@@ -42,6 +42,14 @@ pub fn time_taken(d: Duration) -> String {
 pub const STOPPED_BY_USER: &str = "Stopped: Stop or Esc was pressed.";
 const STOPPED_BY_VERIFY: &str =
     "Stopped: a VERIFY failed. It isn't sent again, so the PIN can't be blocked by the run.";
+
+/// Why a run stopped on an answer that counts tries: 63Cx (x tries left) or 6983 (blocked).
+fn stopped_by_counter(sw: &str) -> String {
+    format!(
+        "Stopped: the card answered {sw}, which counts a failed try. The command isn't sent \
+         again, so the run can't block what it counts."
+    )
+}
 /// Why a command holding a placeholder isn't sent.
 pub const PLACEHOLDER: &str = "it holds a placeholder (<...>): fill it in first";
 
@@ -113,6 +121,117 @@ pub enum Mark {
     Failed,
 }
 
+impl Mark {
+    /// As JSON writes it: "passed", "warning", "failed".
+    pub fn word(self) -> &'static str {
+        match self {
+            Mark::Passed => "passed",
+            Mark::Warning => "warning",
+            Mark::Failed => "failed",
+        }
+    }
+}
+
+/// How an answer counts when nothing was expected (see `Mark`): None when it passes, else the
+/// mark and why.
+pub fn unexpected(target: Target, resp: &[u8]) -> Option<(Mark, String)> {
+    if target != Target::Card {
+        return None;
+    }
+    let problem = iso::sw_problem(resp)?;
+    let mark = if iso::level_of(resp) == Some(iso::SwLevel::Error) {
+        Mark::Failed
+    } else {
+        Mark::Warning
+    };
+    Some((mark, problem))
+}
+
+/// A duration in milliseconds, to the microsecond, as JSON writes it.
+pub fn millis(d: Duration) -> f64 {
+    (d.as_secs_f64() * 1_000_000.0).round() / 1000.0
+}
+
+/// An exchange as JSON gives it, in `--json`'s lines and in the agents' `exchanges` tool:
+/// every field, `null` when it has no value.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExchangeRecord {
+    /// "card", or "reader" for a CCID escape command.
+    pub target: Option<String>,
+    /// The alias of its reader, in a script with several (meta.readers).
+    pub reader: Option<String>,
+    pub command: Option<String>,
+    /// The clear command it wraps (secure messaging), as the script gave it.
+    pub plain: Option<String>,
+    pub response: Option<String>,
+    /// A card's status word ("9000").
+    pub sw: Option<String>,
+    pub ms: Option<f64>,
+    /// Why there is no answer.
+    pub error: Option<String>,
+    pub expected: Option<String>,
+    /// "passed", "warning", "failed" (`Mark`).
+    pub verdict: Option<String>,
+    /// Why it failed or warns.
+    pub problem: Option<String>,
+}
+
+impl ExchangeRecord {
+    /// What `done` did. `written`: the command as the script writes it, for one that wasn't
+    /// sent (it holds a placeholder).
+    pub fn of(
+        done: &Done,
+        expected: Option<&str>,
+        plain: Option<&[u8]>,
+        written: Option<(Target, &str)>,
+    ) -> ExchangeRecord {
+        let mut r = ExchangeRecord {
+            plain: plain.map(scenario::hex_spaced),
+            expected: expected.map(str::to_string),
+            ..ExchangeRecord::default()
+        };
+        match &done.outcome {
+            Outcome::Skipped(why) => {
+                if let Some((t, text)) = written {
+                    r.target = Some(t.keyword().into());
+                    r.command = Some(text.trim().into());
+                }
+                r.verdict = Some(Mark::Failed.word().into());
+                r.problem = Some(why.clone());
+            }
+            Outcome::Sent {
+                target,
+                reader,
+                apdu,
+                reply,
+                mismatch,
+                ..
+            } => {
+                r.target = Some(target.keyword().into());
+                r.reader = reader.clone();
+                r.command = Some(scenario::hex_spaced(apdu));
+                match reply {
+                    Ok((resp, took)) => r.answer(*target, resp, Some(*took)),
+                    Err(e) => r.error = Some(e.clone()),
+                }
+                r.verdict = Some(done.mark.word().into());
+                r.problem = mismatch.clone();
+            }
+        }
+        r
+    }
+
+    /// The answer's fields: the response, a card's status word, the time.
+    pub fn answer(&mut self, target: Target, resp: &[u8], took: Option<Duration>) {
+        self.response = Some(scenario::hex_spaced(resp));
+        if target == Target::Card && resp.len() >= 2 {
+            self.sw = Some(scenario::hex_compact(&resp[resp.len() - 2..]));
+        }
+        self.ms = took.map(millis);
+    }
+}
+
 /// One command run: which one, what happened, and how it counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Done {
@@ -122,7 +241,7 @@ pub struct Done {
 }
 
 /// The end of a run.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
     pub report: String,
     /// The end of the report: why it stopped (if it did), the totals and the time.
@@ -136,6 +255,8 @@ pub struct Summary {
     /// A JavaScript script's checks (`expect`): passed and failed.
     pub checks_passed: u32,
     pub checks_failed: u32,
+    /// Why the run stopped before its end, when it did.
+    pub stopped: Option<String>,
 }
 
 /// What one step did.
@@ -240,6 +361,13 @@ impl Run {
         &self.report
     }
 
+    /// Forgets the report so far, for a host that writes it as it goes (`log`) and never
+    /// reads it whole: a long run doesn't keep it in memory. The summary's report is then
+    /// what came after.
+    pub fn forget_report(&mut self) {
+        self.report = String::new();
+    }
+
     /// The index of the command the next step will run.
     pub fn next_index(&self) -> usize {
         self.index
@@ -267,7 +395,7 @@ impl Run {
         let (done, stop) = self.command(idx, cmd, link, settings, log);
         self.index += 1;
         if let Some(msg) = stop {
-            let summary = self.summary(msg, settings, log);
+            let summary = self.summary(&msg, settings, log);
             return Step::Finished {
                 status: Self::finished_status(&summary),
                 summary,
@@ -288,8 +416,8 @@ impl Run {
 
     /// Runs one command, number `idx + 1` in the report: sends it to the card or the reader,
     /// compares its answer, judges, counts and reports it. Returns what happened and, after a
-    /// failed VERIFY, why the run should stop (a `.apdu` run stops; a JavaScript script decides
-    /// for itself).
+    /// failed VERIFY or an unexpected answer that counts tries, why the run should stop (a
+    /// `.apdu` run stops; a JavaScript script decides for itself).
     pub fn command(
         &mut self,
         idx: usize,
@@ -297,7 +425,7 @@ impl Run {
         link: Option<&mut dyn CardLink>,
         settings: Settings,
         log: &mut dyn FnMut(&str),
-    ) -> (Done, Option<&'static str>) {
+    ) -> (Done, Option<String>) {
         let mut block = match cmd.description.trim() {
             "" => format!("[{}]\n", idx + 1),
             d => format!("[{}] {d}\n", idx + 1),
@@ -322,7 +450,7 @@ impl Run {
         let mut warning = false;
         let mut stop = None;
         let mut compare_error = false;
-        let outcome = match (cmd.incomplete, scenario::parse_hex(&cmd.text)) {
+        let outcome = match (cmd.incomplete(), scenario::parse_hex(&cmd.text)) {
             (true, _) => {
                 block.push_str(&row("skipped", PLACEHOLDER));
                 ok = false;
@@ -388,39 +516,50 @@ impl Run {
                         ));
                         if let Some(exp) = &cmd.expected {
                             block.push_str(&row("expect", exp.trim()));
-                            if let Some(err) = self.compare(exp, &resp) {
+                            if let Some(err) = self.compare(exp, &resp, cmd.target) {
                                 ok = false;
                                 compare_error = true;
                                 block.push_str(&row("failed", &err));
                                 mismatch = Some(err);
                             }
-                        } else if cmd.target == Target::Card {
+                        } else if let Some((mark, problem)) = unexpected(cmd.target, &resp) {
                             // Nothing was expected, so the command should have succeeded.
-                            if let Some(problem) = iso::sw_problem(&resp) {
-                                if iso::level_of(&resp) == Some(iso::SwLevel::Error) {
-                                    ok = false;
-                                    block.push_str(&row("failed", &problem));
-                                    mismatch = Some(problem);
-                                } else {
-                                    warning = true;
-                                    block.push_str(&row("warning", &problem));
-                                }
+                            if mark == Mark::Failed {
+                                ok = false;
+                                block.push_str(&row("failed", &problem));
+                                mismatch = Some(problem);
+                            } else {
+                                warning = true;
+                                block.push_str(&row("warning", &problem));
                             }
                         }
-                        // A failed VERIFY (ISO 7816-4: interindustry class, INS 20) ends the
-                        // run, so a wrong PIN isn't tried again and the card isn't blocked.
+                        // A failed VERIFY (ISO 7816-4: interindustry class, INS 20 or 21) ends
+                        // the run, so a wrong PIN isn't tried again and the card isn't blocked.
                         // Failed means: not the expected answer when one is given (a test of a
                         // wrong PIN expects 63Cx), else not 9000.
                         let verify = cmd.target == Target::Card
                             && apdu.first().is_some_and(|cla| cla & 0x80 == 0)
-                            && apdu.get(1) == Some(&0x20);
-                        let failed = if cmd.expected.is_some() {
+                            && matches!(apdu.get(1), Some(0x20 | 0x21));
+                        let unexpected = if cmd.expected.is_some() {
                             mismatch.is_some()
                         } else {
                             !resp.ends_with(&[0x90, 0x00])
                         };
-                        if verify && failed {
-                            stop = Some(STOPPED_BY_VERIFY);
+                        // Whatever the command (a proprietary VERIFY, an authentication), an
+                        // answer that counts tries ends the run too, unless it was expected:
+                        // the card says so, whatever its class.
+                        let counted = cmd.target == Target::Card
+                            && match resp[..] {
+                                [.., 0x63, sw2] => sw2 & 0xF0 == 0xC0,
+                                [.., 0x69, 0x83] => true,
+                                _ => false,
+                            };
+                        if verify && unexpected {
+                            stop = Some(STOPPED_BY_VERIFY.to_string());
+                        } else if counted && unexpected {
+                            stop = Some(stopped_by_counter(&scenario::hex_spaced(
+                                &resp[resp.len() - 2..],
+                            )));
                         }
                         Ok((resp, d))
                     }
@@ -476,13 +615,16 @@ impl Run {
         log: &mut dyn FnMut(&str),
     ) -> Option<String> {
         let Outcome::Sent {
-            reply, mismatch, ..
+            reply,
+            mismatch,
+            target,
+            ..
         } = &mut done.outcome
         else {
             return Some("the command wasn't sent".into());
         };
         let why = match reply {
-            Ok((resp, _)) => self.compare(expected, resp),
+            Ok((resp, _)) => self.compare(expected, resp, *target),
             Err(e) => Some(e.clone()),
         };
         let mut lines = if latest {
@@ -516,24 +658,10 @@ impl Run {
         self.status_patterns = true;
     }
 
-    /// Why `answer` isn't the `expected` one.
-    fn compare(&self, expected: &str, answer: &[u8]) -> Option<String> {
-        let pattern: String = expected.chars().filter(|c| !c.is_whitespace()).collect();
-        let status = self.status_patterns
-            && pattern.len() == 4
-            && pattern.chars().all(|c| c.is_ascii_hexdigit() || c == '?');
-        if !status || answer.len() < 2 {
-            return scenario::compare(expected, answer);
-        }
-        let sw = &answer[answer.len() - 2..];
-        scenario::compare(expected, sw).map(|_| {
-            format!(
-                "SW {:02X}{:02X}, expected {}",
-                sw[0],
-                sw[1],
-                pattern.to_ascii_uppercase()
-            )
-        })
+    /// Why `answer` isn't the `expected` one; a card's answer that isn't a success says what
+    /// its status word means, as a run does with nothing expected.
+    fn compare(&self, expected: &str, answer: &[u8], target: Target) -> Option<String> {
+        mismatch(expected, answer, target, self.status_patterns)
     }
 
     /// Moves a command from one count to another.
@@ -663,8 +791,47 @@ impl Run {
             compare_errors: self.compare_errors,
             checks_passed: self.checks_passed,
             checks_failed: self.checks_failed,
+            stopped: (!why.is_empty()).then(|| why.to_string()),
         }
     }
+}
+
+/// Why `answer` isn't the `expected` one, as a run says it: what differs, then what the card's
+/// status word means when it isn't a success ("byte 1 is 6A, expected 90 (SW 6A83: Record not
+/// found)"). `status_patterns`: a 2-byte pattern is the status word's, whatever data comes
+/// before (JavaScript's `expect`), not the whole answer.
+pub fn mismatch(
+    expected: &str,
+    answer: &[u8],
+    target: Target,
+    status_patterns: bool,
+) -> Option<String> {
+    let pattern: String = expected.chars().filter(|c| !c.is_whitespace()).collect();
+    let status = status_patterns
+        && pattern.len() == 4
+        && pattern.chars().all(|c| c.is_ascii_hexdigit() || c == '?');
+    let why = if !status || answer.len() < 2 {
+        scenario::compare(expected, answer)?
+    } else {
+        let sw = &answer[answer.len() - 2..];
+        scenario::compare(expected, sw)?;
+        format!(
+            "SW {:02X}{:02X}, expected {}",
+            sw[0],
+            sw[1],
+            pattern.to_ascii_uppercase()
+        )
+    };
+    let meaning = (target == Target::Card)
+        .then(|| iso::sw_of(answer))
+        .flatten()
+        .filter(|(a, b, _)| iso::sw_level(*a, *b) != iso::SwLevel::Normal)
+        .and_then(|(a, b, m)| Some((a, b, m?)));
+    Some(match meaning {
+        Some((_, _, m)) if why.starts_with("SW ") => format!("{why} ({m})"),
+        Some((a, b, m)) => format!("{why} (SW {a:02X}{b:02X}: {m})"),
+        None => why,
+    })
 }
 
 #[cfg(test)]
@@ -898,7 +1065,8 @@ mod tests {
         assert_eq!((s.passed, s.failed), (0, 1));
         assert!(s.compare_errors);
         let block = "[1] read\n    card    00B2000008\n    answer  6D 00\n    expect  90 00\n    \
-                     failed  byte 1 is 6D, expected 90\n";
+                     failed  byte 1 is 6D, expected 90 (SW 6D00: Instruction code not supported \
+                     or invalid)\n";
         assert!(s.report.contains(block), "{}", s.report);
         assert!(log.contains(block), "{log}");
     }
@@ -1061,6 +1229,41 @@ mod tests {
         f.answer(&[0x80, 0x20, 0x00, 0x00, 0x00], &[0x6D, 0x00]);
         let (steps, _, _) = run_all(&f, "card: 8020000000\ncard: 0084000008\n", 1, SETTINGS);
         assert_eq!(steps.len(), 3, "two commands and the end of the iteration");
+    }
+
+    #[test]
+    fn an_unexpected_answer_that_counts_tries_ends_the_run() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        // VERIFY with a BER-TLV data field (INS 21).
+        f.answer(&[0x00, 0x21, 0x00, 0x80, 0x00], &[0x6A, 0x80]);
+        let (_, _, s) = run_all(&f, "card: 0021008000\ncard: 0084000008\n", 3, SETTINGS);
+        assert_eq!(
+            s.stopped.as_deref(),
+            Some(STOPPED_BY_VERIFY),
+            "{}",
+            s.report
+        );
+        // A proprietary VERIFY, an authentication: the card's answer says a try was counted.
+        for (cmd, sw) in [("A020000000", [0x63, 0xC1]), ("0088000000", [0x69, 0x83])] {
+            let f = FakeSystem::with_card(READER, &ATR);
+            f.answer(&scenario::parse_hex(cmd).ok().unwrap(), &sw);
+            let (_, _, s) = run_all(&f, &format!("card: {cmd}\ncard: 0084000008\n"), 5, SETTINGS);
+            assert_eq!(transmits(&f).len(), 1, "{}", s.report);
+            let why = s.stopped.expect("stopped");
+            assert!(why.contains(&scenario::hex_spaced(&sw)), "{why}");
+            assert!(s.closing.contains(&why));
+            // Expected (a test of a wrong PIN), it goes on.
+            let (_, _, s) = run_all(
+                &f,
+                &format!(
+                    "card: {cmd}\nexpect: {}\ncard: 0084000008\n",
+                    scenario::hex_spaced(&sw)
+                ),
+                1,
+                SETTINGS,
+            );
+            assert_eq!(s.stopped, None, "{}", s.report);
+        }
     }
 
     #[test]

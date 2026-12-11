@@ -15,6 +15,7 @@ use super::ApduStudio;
 use crate::decode::{self, Field, Span};
 use crate::iso;
 use crate::js::host::View;
+use crate::scenario::Target;
 
 /// Most characters of bytes shown in the first column (8 bytes); the rest is in its tooltip.
 const BYTES_SHOWN: usize = 3 * 8 - 1;
@@ -24,6 +25,7 @@ impl ApduStudio {
     pub(super) fn detail(&mut self, ui: &mut Ui, p: &Palette, e: &Entry) {
         let mut close = false;
         let mut use_command = None;
+        let mut to_script = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Detail").strong());
             ui.label(RichText::new(clock(e.at)).color(p.weak).monospace());
@@ -37,6 +39,23 @@ impl ApduStudio {
                     .clicked()
                 {
                     ui.ctx().copy_text(detail_text(e));
+                }
+                if let Body::Exchange { .. } = &e.body {
+                    if ui
+                        .add_enabled(
+                            !self.running && self.js.is_none(),
+                            egui::Button::new("Add to script"),
+                        )
+                        .on_hover_text(
+                            "A row after the selected one, with this command; its expected \
+                             answer is this answer's length and status word (edit it to check \
+                             the data too)",
+                        )
+                        .on_disabled_hover_text("For a .apdu script, when no run is going on")
+                        .clicked()
+                    {
+                        to_script = true;
+                    }
                 }
                 if let Body::Exchange { sent, reply, .. } = &e.body {
                     if let Ok(r) = reply {
@@ -203,7 +222,56 @@ impl ApduStudio {
             self.command_text = c;
             self.history_pos = None;
         }
+        if to_script {
+            self.add_to_script(e);
+        }
     }
+
+    /// **Add to script**: the exchange as a row after the selected one, so an exploration by
+    /// hand becomes a `.apdu` test.
+    pub(super) fn add_to_script(&mut self, e: &Entry) {
+        let Body::Exchange {
+            channel,
+            sent,
+            reply,
+            ..
+        } = &e.body
+        else {
+            return;
+        };
+        let target = match channel {
+            Channel::Card => Target::Card,
+            Channel::Escape => Target::Reader,
+        };
+        let before = self.scenario.commands.len();
+        self.add_row();
+        if self.scenario.commands.len() == before {
+            return;
+        }
+        let i = self.index;
+        if let Some(c) = self.scenario.commands.get_mut(i) {
+            c.target = target;
+            c.text = hex(sent);
+            c.expected = match reply {
+                Ok(r) => expected_of(target, r),
+                Err(_) => None,
+            };
+        }
+        self.command_edited(i);
+        self.status = format!("Added to the script as command {}.", i + 1);
+    }
+}
+
+/// The expected answer **Add to script** writes: a card's answer by its length and status word
+/// ("?? ?? 90 00"), whatever its data; nothing for a reader's, which has no status word.
+fn expected_of(target: Target, answer: &[u8]) -> Option<String> {
+    if target != Target::Card || answer.len() < 2 {
+        return None;
+    }
+    let data = answer.len() - 2;
+    let mut parts = vec!["??".to_string(); data];
+    parts.extend(answer[data..].iter().map(|b| format!("{b:02X}")));
+    Some(parts.join(" "))
 }
 
 /// A value a script showed (`show()`), under its title.

@@ -68,11 +68,7 @@ type R<T> = rquickjs::Result<T>;
 
 /// "leave", "reset", "unpower" (checked in JavaScript).
 fn disposition_of(name: &str) -> Disp {
-    match name {
-        "reset" => Disp::Reset,
-        "unpower" => Disp::PowerDown,
-        _ => Disp::Leave,
-    }
+    name.parse().unwrap_or(Disp::Leave)
 }
 
 fn throw(ctx: &Ctx, msg: impl AsRef<str>) -> rquickjs::Error {
@@ -87,8 +83,29 @@ pub(super) fn bytes_of(t: &TypedArray<'_, u8>) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// Bytes for the script, copied into the engine's memory: they count in its limit, and too
+/// many are an error the script sees, not the end of the program.
 fn new_bytes<'js>(ctx: &Ctx<'js>, b: Vec<u8>) -> R<TypedArray<'js, u8>> {
-    TypedArray::new(ctx.clone(), b)
+    TypedArray::new_copy(ctx.clone(), b)
+}
+
+/// A file read whole: none larger than a run's memory, which couldn't hold it.
+fn read_whole(ctx: &Ctx, p: &Path) -> R<Vec<u8>> {
+    let size = std::fs::metadata(p)
+        .map_err(|e| io_error(ctx, "read", p, e))?
+        .len();
+    if size > super::engine::MEMORY as u64 {
+        return Err(throw(
+            ctx,
+            format!(
+                "can't read {}: {}, more than a script's memory ({})",
+                p.display(),
+                size_text(size),
+                size_text(super::engine::MEMORY as u64)
+            ),
+        ));
+    }
+    std::fs::read(p).map_err(|e| io_error(ctx, "read", p, e))
 }
 
 /// A JavaScript value as text, for an error that isn't an Error.
@@ -118,6 +135,10 @@ pub fn value_to_js<'js>(ctx: &Ctx<'js>, v: &Given) -> R<Value<'js>> {
                 places.grant(false, &full);
                 full
             });
+            rquickjs::String::from_str(ctx.clone(), &path.to_string_lossy())?.into_value()
+        }
+        Given::UnchosenFile(p) => {
+            let path = with_state(ctx, |s| s.places.borrow().resolve(&p.to_string_lossy()));
             rquickjs::String::from_str(ctx.clone(), &path.to_string_lossy())?.into_value()
         }
     })
@@ -282,6 +303,11 @@ fn allowed(ctx: &Ctx, path: &str, write: bool) -> R<PathBuf> {
     state(ctx, |s| {
         if write && s.decoder {
             return Err(super::engine::FOR_SCRIPTS.into());
+        }
+        // Opening a script (in the window, at each save; an agent's describe) runs its top
+        // level: it writes nothing then.
+        if write {
+            s.need_run("Writing a file")?;
         }
         let p = s.places.borrow().resolve(path);
         let ok = if write {
@@ -460,16 +486,9 @@ impl ModuleDef for Native {
          -> R<Object<'js>> {
             let how = Reconnect {
                 disposition: disposition_of(&disposition),
-                share: share.as_deref().map(|s| match s {
-                    "exclusive" => Share::Exclusive,
-                    "direct" => Share::Direct,
-                    _ => Share::Shared,
-                }),
-                proto: protocol.as_deref().map(|p| match p {
-                    "T0" => Proto::T0,
-                    "T1" => Proto::T1,
-                    _ => Proto::Any,
-                }),
+                // Checked in JavaScript.
+                share: share.as_deref().map(|s| s.parse().unwrap_or(Share::Shared)),
+                proto: protocol.as_deref().map(|p| p.parse().unwrap_or(Proto::Any)),
             };
             let info = state(&ctx, |s| {
                 s.need_run("The card")?;
@@ -707,13 +726,18 @@ impl ModuleDef for Native {
                              path: String|
          -> R<TypedArray<'js, u8>> {
             let p = allowed(&ctx, &path, false)?;
-            let b = std::fs::read(&p).map_err(|e| io_error(&ctx, "read", &p, e))?;
+            let b = read_whole(&ctx, &p)?;
             note_file(&ctx, "read", &p, b.len() as u64);
             new_bytes(&ctx, b)
         });
         export!("readText", |ctx: Ctx<'js>, path: String| -> R<String> {
             let p = allowed(&ctx, &path, false)?;
-            let t = std::fs::read_to_string(&p).map_err(|e| io_error(&ctx, "read", &p, e))?;
+            let t = String::from_utf8(read_whole(&ctx, &p)?).map_err(|_| {
+                throw(
+                    &ctx,
+                    format!("can't read {}: it isn't UTF-8 text", p.display()),
+                )
+            })?;
             note_file(&ctx, "read", &p, t.len() as u64);
             // A byte order mark isn't part of the text.
             Ok(t.strip_prefix('\u{FEFF}').map(str::to_string).unwrap_or(t))

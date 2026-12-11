@@ -10,7 +10,6 @@ use egui::{
     Stroke, TextFormat, TextStyle, Ui, Vec2,
 };
 
-use super::dialogs::{Confirm, Dialog};
 use super::transcript::{clock, exchange_label, hex, Body, Entry, Level, Verdict};
 use super::widgets::{dot, Palette};
 use super::{ApduStudio, DISPS, PROTOS, SHARES};
@@ -131,25 +130,6 @@ impl ApduStudio {
         if step && self.idle() {
             self.step_selected();
         }
-        // Closing with unsaved changes asks first.
-        if ui.input(|i| i.viewport().close_requested()) && self.scenario_modified {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if !self.dialogs.iter().any(|d| {
-                matches!(
-                    d,
-                    Dialog::Confirm {
-                        what: Confirm::QuitDiscarding,
-                        ..
-                    }
-                )
-            }) {
-                self.dialogs.push_back(Dialog::Confirm {
-                    text: "The script has unsaved changes. Close anyway?".into(),
-                    what: Confirm::QuitDiscarding,
-                });
-            }
-        }
     }
 
     // ----------------------------------------------------------------- connection bar
@@ -188,13 +168,13 @@ impl ApduStudio {
 
             let connected = self.card_open;
             ui.add_enabled_ui(idle && !connected && self.waiting.is_none(), |ui| {
-                for (s, name) in SHARES {
-                    ui.selectable_value(&mut self.share, s, name);
+                for s in SHARES {
+                    ui.selectable_value(&mut self.share, s, s.label());
                 }
                 ui.label(RichText::new("·").color(p.weak));
                 ui.add_enabled_ui(self.share != Share::Direct, |ui| {
-                    for (pr, name) in PROTOS {
-                        ui.selectable_value(&mut self.proto, pr, name);
+                    for pr in PROTOS {
+                        ui.selectable_value(&mut self.proto, pr, pr.label());
                     }
                 });
             });
@@ -222,16 +202,10 @@ impl ApduStudio {
                 ui.add_enabled_ui(idle, |ui| {
                     egui::ComboBox::from_id_salt("disp")
                         .width(96.0)
-                        .selected_text(
-                            DISPS
-                                .iter()
-                                .find(|(d, _)| *d == self.disp)
-                                .map(|(_, n)| *n)
-                                .unwrap_or_default(),
-                        )
+                        .selected_text(self.disp.label())
                         .show_ui(ui, |ui| {
-                            for (d, name) in DISPS {
-                                ui.selectable_value(&mut self.disp, d, name);
+                            for d in DISPS {
+                                ui.selectable_value(&mut self.disp, d, d.label());
                             }
                         })
                         .response
@@ -257,7 +231,7 @@ impl ApduStudio {
                         // To the reader: no card protocol.
                         "Connected · Direct".to_string()
                     } else {
-                        format!("Connected · {:?} · {}", info.share, info.protocol)
+                        format!("Connected · {} · {}", info.share.label(), info.protocol)
                     });
                     ui.label(RichText::new("ATR").color(p.weak));
                     ui.add(egui::Label::new(mono(hex(&info.atr))).selectable(true));
@@ -798,7 +772,7 @@ impl ApduStudio {
                         );
                         left = used.right() + 8.0;
                     }
-                    let cmd_color = if c.incomplete { p.warn } else { p.text };
+                    let cmd_color = if c.incomplete() { p.warn } else { p.text };
                     elided(
                         &painter,
                         egui::pos2(left, y1),
@@ -955,6 +929,15 @@ impl ApduStudio {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Clear").clicked() {
                     self.transcript.clear();
+                }
+                if ui
+                    .button("Save...")
+                    .on_hover_text(
+                        "Save the exchanges shown in a file: as text, or as JSON lines (.jsonl)",
+                    )
+                    .clicked()
+                {
+                    self.save_exchanges();
                 }
                 if ui
                     .button("Copy")
@@ -1156,6 +1139,14 @@ impl ApduStudio {
             let label = if logging { "Stop log" } else { "Start log" };
             if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
                 self.do_toggle_log();
+            }
+            if ui
+                .add_enabled(idle && !logging, egui::Button::new("...").small())
+                .on_hover_text("Choose where Start log writes")
+                .on_disabled_hover_text("Stop the log first")
+                .clicked()
+            {
+                self.choose_log_file();
             }
             ui.label(RichText::new(self.log_path.display().to_string()).color(p.weak))
                 .on_hover_text("Where Start log writes");

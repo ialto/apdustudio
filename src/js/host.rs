@@ -186,7 +186,21 @@ pub enum Value {
     Bool(bool),
     /// The index of the choice, and its label.
     Choice(usize, String),
+    /// A file the person chose: the script may read it.
     File(PathBuf),
+    /// A file no person chose: the script's default with no one to ask, or an agent's
+    /// parameter. The script reads it only where it reads without asking.
+    UnchosenFile(PathBuf),
+}
+
+impl Value {
+    /// The value, a file in it not chosen by the person.
+    pub fn unchosen(self) -> Value {
+        match self {
+            Value::File(p) => Value::UnchosenFile(p),
+            v => v,
+        }
+    }
 }
 
 /// A parameter of a script, or a question it asks during the run.

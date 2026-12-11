@@ -37,6 +37,21 @@ impl fmt::Display for ExchangeError {
     }
 }
 
+/// The protocol a card uses, as the window, the API and agents write it: "T0", "T1", or
+/// "undefined" when there is none (a Direct connection) or it can't be read.
+pub fn protocol_name(p: Option<crate::reader::Protocol>) -> String {
+    p.map_or_else(|| "undefined".into(), |p| format!("{p:?}"))
+}
+
+/// What a connection is, as the window, its log and agents say it: "Connected to R (Shared,
+/// protocol T1)".
+pub fn connection_text(reader: &str, share: crate::reader::Share, protocol: &str) -> String {
+    format!(
+        "Connected to {reader} ({}, protocol {protocol})",
+        share.label()
+    )
+}
+
 /// Sends an APDU with SCardTransmit. Returns the answer and how long it took.
 pub fn transmit(
     link: &mut dyn CardLink,
@@ -144,7 +159,10 @@ pub fn transmit_following(
                 0x00,
                 n,
             ]),
-            Some([0x6C, n]) if follow && room && body.is_empty() => with_le(&sent, n),
+            // A card that asks again for the Le just sent would be asked forever: no.
+            Some([0x6C, n]) if follow && room && body.is_empty() => {
+                with_le(&sent, n).filter(|again| *again != sent)
+            }
             _ => None,
         };
         match next {
@@ -336,7 +354,7 @@ fn error_name(e: Error) -> (&'static str, &'static str) {
         ),
         UnknownError => (
             "SCARD_F_UNKNOWN_ERROR",
-            "The service failed and doesn't say why",
+            "The service failed and doesn't say why, or gave a code ApduStudio doesn't know (a Windows error, say)",
         ),
         WaitedTooLong => (
             "SCARD_F_WAITED_TOO_LONG",
@@ -978,6 +996,11 @@ mod tests {
         let r = transmit_following(l.as_mut(), &[0x00, 0xB0, 0x00, 0x00, 0x00], 256, true);
         assert_eq!(r.answer.expect("answer").0, vec![1, 2, 3, 0x90, 0x00]);
         assert_eq!(r.legs.len(), 2);
+        // A card that asks again for the Le it got: asked once, its answer stays.
+        f.answer(&[0x00, 0xB0, 0x00, 0x00, 0x05], &[0x6C, 0x05]);
+        let r = transmit_following(l.as_mut(), &[0x00, 0xB0, 0x00, 0x00, 0x05], 256, true);
+        assert_eq!(r.answer.expect("answer").0, vec![0x6C, 0x05]);
+        assert_eq!(r.legs.len(), 1);
         // Case 3 (no Le): 6Cxx can't be followed, the answer stays.
         assert_eq!(with_le(&[0x00, 0xD6, 0x00, 0x00, 0x01, 0xAA], 2), None);
         assert_eq!(

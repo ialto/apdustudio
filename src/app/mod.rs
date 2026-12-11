@@ -88,6 +88,9 @@ fn log_path() -> PathBuf {
 }
 /// Commands remembered by the command line.
 const MAX_HISTORY: usize = 200;
+/// The longest a closing window waits for its run, its agent's call and the card's
+/// disconnection.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// The open connection, as the connection bar shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -159,6 +162,9 @@ pub struct ApduStudio {
     console: console::JsConsole,
     /// The scenario run; away on the reader thread while one of its steps runs.
     run: Option<Run>,
+    /// The commands of the run going on, as it started: shared with the reader thread, not
+    /// copied at each command.
+    run_commands: std::sync::Arc<[crate::scenario::Command]>,
     /// A scenario run is going on.
     running: bool,
     /// Stop was asked while a step was on the reader thread: stop when it comes back.
@@ -177,6 +183,13 @@ pub struct ApduStudio {
     scenario_layout: ScenarioLayout,
     /// What is kept between runs (the theme), as read at start and changed since.
     settings: Settings,
+    /// The settings file couldn't be read at the start: it is never written over.
+    settings_unreadable: bool,
+    /// The window is closing, since then: the run and the agent's call stop, the card is
+    /// disconnected as the connection bar says; true once that disconnection was asked.
+    quitting: Option<(Instant, bool)>,
+    /// The window closes now: nothing is left to wait for.
+    may_close: bool,
     /// The help window (F1).
     help: help::HelpState,
     /// The registered decoders.
@@ -216,8 +229,9 @@ impl ApduStudio {
         widgets::apply_style(&cc.egui_ctx);
         let mut app = Self::create(opts, open_system);
         app.apply_theme(&cc.egui_ctx);
-        // Not for a screenshot: the window it takes closes at once.
-        if app.opts.screenshot.is_none() {
+        // Not for a screenshot: the window it takes closes at once. Nor with the simulated
+        // reader: the agents of the person's other sessions would work on it unawares.
+        if app.opts.screenshot.is_none() && !app.opts.demo {
             let name = crate::mcp::channel::default_name();
             app.listen_for_agents(&name, Some(cc.egui_ctx.clone()));
         }
@@ -251,6 +265,30 @@ impl ApduStudio {
         self.keep_settings("The 61xx / 6Cxx choice");
     }
 
+    /// Keeps what the next session starts from: the histories of the command line and of the
+    /// CCID escape field, and the chosen reader. Quietly: the window is closing, and the
+    /// settings' own changes said already when they couldn't be kept.
+    fn keep_session(&mut self) {
+        let n = settings::KEPT_HISTORY;
+        let history = self.history[self.history.len().saturating_sub(n)..].to_vec();
+        let escapes: Vec<String> = self.escape_history.iter().take(n).cloned().collect();
+        let reader = Some(self.reader_name()).filter(|r| !r.is_empty());
+        let s = &mut self.settings;
+        if s.history == history && s.escape_history == escapes && s.last_reader == reader {
+            return;
+        }
+        s.history = history;
+        s.escape_history = escapes;
+        if reader.is_some() {
+            s.last_reader = reader;
+        }
+        if let Some(path) = &self.opts.settings {
+            if !self.settings.is_newer() && !self.settings_unreadable {
+                let _ = settings::save(path, &self.settings);
+            }
+        }
+    }
+
     /// Writes the settings for the next runs; `what` names the change in the message if it
     /// can't be kept.
     fn keep_settings(&mut self, what: &str) {
@@ -260,6 +298,13 @@ impl ApduStudio {
         if self.settings.is_newer() {
             self.message(format!(
                 "{what} is not kept: {} was written by a newer version of {}.",
+                path.display(),
+                APP_NAME
+            ));
+        } else if self.settings_unreadable {
+            self.message(format!(
+                "{what} is not kept: {} couldn't be read when {} started, and isn't written \
+                 over.",
                 path.display(),
                 APP_NAME
             ));
@@ -274,11 +319,11 @@ impl ApduStudio {
 
     /// The app state without a window: `open_system` gives it the smart card service.
     pub fn create(opts: Options, open_system: SystemOpener) -> Self {
-        let log_path = log_path();
         let (kept, unreadable) = match &opts.settings {
             Some(p) => settings::load(p),
             None => (Settings::default(), None),
         };
+        let log_path = kept.log_file.clone().unwrap_or_else(log_path);
 
         let mut app = ApduStudio {
             opts,
@@ -298,7 +343,8 @@ impl ApduStudio {
             index: 0,
             row_results: Vec::new(),
             command_text: String::new(),
-            history: Vec::new(),
+            // The commands of the last sessions: Up goes back through them.
+            history: kept.history.clone(),
             history_pos: None,
             transcript: Transcript::new(),
             status: String::new(),
@@ -307,12 +353,13 @@ impl ApduStudio {
             repeat_count: "1".to_string(),
             // Empty at first: an escape command means something only to one reader.
             escape_text: String::new(),
-            escape_history: Vec::new(),
+            escape_history: kept.escape_history.clone(),
             dialogs: VecDeque::new(),
             js: None,
             js_run: None,
             console: console::JsConsole::default(),
             run: None,
+            run_commands: std::sync::Arc::from(Vec::new()),
             running: false,
             stop_requested: false,
             card_seen: false,
@@ -322,6 +369,9 @@ impl ApduStudio {
             last_presence_check: None,
             scenario_layout: ScenarioLayout::default(),
             settings: kept,
+            settings_unreadable: unreadable.is_some(),
+            quitting: None,
+            may_close: false,
             help: help::HelpState::default(),
             decoders: decoders::DecoderState::default(),
             agent: agent::AgentState::default(),
@@ -333,6 +383,12 @@ impl ApduStudio {
                 "The settings could not be read from {}: {}. The defaults are used.",
                 p.display(),
                 e
+            ));
+        }
+        for o in app.opts.unknown.clone() {
+            app.message(format!(
+                "{o} isn't an option of {APP_NAME}: the help's Command line options topic lists \
+                 them. It was left aside."
             ));
         }
         app.start_decoders();
@@ -388,6 +444,13 @@ impl ApduStudio {
         } else {
             format!("  ({})", time_taken(d))
         }
+    }
+
+    /// The connection is closed, or lost: nothing of it stays.
+    pub(super) fn closed(&mut self) {
+        self.card_open = false;
+        self.card_info = None;
+        self.card_removed = false;
     }
 
     fn reader_name(&self) -> String {
@@ -503,6 +566,86 @@ impl ApduStudio {
         }
     }
 
+    /// Closing the window with unsaved changes asks first, before any other dialog (an open
+    /// one, About or an agent's approval, waits behind the question).
+    /// A run or an agent's call stops too: the person says so first. Then the card is
+    /// disconnected as the connection bar says (not reset as the program ends), and the window
+    /// closes, after `QUIT_WAIT` at most.
+    fn close_asked(&mut self, ctx: &egui::Context) {
+        if self.may_close {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let asked = self.dialogs.iter().any(|d| {
+                matches!(
+                    d,
+                    Dialog::Confirm {
+                        what: dialogs::Confirm::QuitDiscarding,
+                        ..
+                    }
+                )
+            });
+            let busy = self.running || self.agent_busy().is_some();
+            if self.quitting.is_some() || asked {
+            } else if self.scenario_modified || busy {
+                let text = match (self.scenario_modified, busy) {
+                    (true, false) => "The script has unsaved changes. Close anyway?",
+                    (true, true) => {
+                        "The script has unsaved changes, and a run or an agent's call is going \
+                         on. Stop it and close anyway?"
+                    }
+                    (false, _) => "A run or an agent's call is going on. Stop it and close?",
+                };
+                self.dialogs.push_front(Dialog::Confirm {
+                    text: text.into(),
+                    what: dialogs::Confirm::QuitDiscarding,
+                });
+            } else {
+                self.begin_quit();
+            }
+        }
+        self.wind_down(ctx);
+    }
+
+    /// The reader thread failed a job (a panic in the PC/SC layer, say): said in the status
+    /// bar, the exchanges and the log, so a run stopped by it leaves a trace.
+    pub(super) fn reader_failed(&mut self, e: &crate::worker::WorkerError) {
+        self.status = e.to_string();
+        self.transcript.note(Level::Error, e.to_string());
+        self.log(&format!("{e}\n"));
+    }
+
+    /// Closing, once the person agreed: the run and the agent's call stop.
+    pub(super) fn begin_quit(&mut self) {
+        self.keep_session();
+        self.quitting = Some((Instant::now(), false));
+        self.cancel_waiting();
+        if self.agent_busy().is_some() {
+            self.stop_agent();
+        }
+    }
+
+    /// While closing: the card is disconnected once the reader thread is free, then the window
+    /// closes.
+    fn wind_down(&mut self, ctx: &egui::Context) {
+        let Some((since, asked)) = self.quitting else {
+            return;
+        };
+        let free = !self.running && self.agent_busy().is_none() && !self.worker.busy();
+        if free && self.card_open && !asked {
+            self.do_disconnect(self.disp);
+            self.quitting = Some((since, true));
+        }
+        let done = free && !self.worker.has_pending() && !self.card_open;
+        if done || since.elapsed() >= QUIT_WAIT {
+            self.may_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(15));
+        }
+    }
+
     /// One frame: answers from the reader thread, the run, the keys, then the window.
     pub(super) fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -515,6 +658,11 @@ impl ApduStudio {
                 i.key_pressed(egui::Key::F5),
             )
         });
+        self.close_asked(&ctx);
+        // Esc answers a dialog first, and closes an open list (a combo box's): it stops
+        // nothing behind them. Closing stops the run.
+        let popup = egui::Popup::is_any_open(&ctx);
+        let esc = (esc && self.dialogs.is_empty() && !popup) || self.quitting.is_some();
         if self.running {
             if self.js_run.is_some() {
                 self.step_js(esc);
@@ -525,9 +673,9 @@ impl ApduStudio {
             }
         } else if esc && self.waiting.is_some() {
             self.cancel_waiting();
-        } else if esc && self.agent_busy().is_some() && self.dialogs.is_empty() {
+        } else if esc && self.agent_busy().is_some() {
             self.stop_agent();
-        } else if esc && self.help.open && self.dialogs.is_empty() {
+        } else if esc && self.help.open {
             self.help.open = false;
         }
         if self.waiting.is_some() {
@@ -574,20 +722,7 @@ impl eframe::App for ApduStudio {
     }
 }
 
-// The reader module's choices, by name, for the views.
-pub(super) const SHARES: [(Share, &str); 3] = [
-    (Share::Shared, "Shared"),
-    (Share::Exclusive, "Exclusive"),
-    (Share::Direct, "Direct"),
-];
-pub(super) const PROTOS: [(Proto, &str); 3] = [
-    (Proto::T0, "T0"),
-    (Proto::T1, "T1"),
-    (Proto::Any, "T0 | T1"),
-];
-pub(super) const DISPS: [(Disp, &str); 4] = [
-    (Disp::PowerDown, "Power down"),
-    (Disp::Reset, "Reset"),
-    (Disp::Leave, "Leave"),
-    (Disp::Eject, "Eject"),
-];
+// The reader module's choices, in the order the views show them (with their `label`).
+pub(super) const SHARES: [Share; 3] = [Share::Shared, Share::Exclusive, Share::Direct];
+pub(super) const PROTOS: [Proto; 3] = [Proto::T0, Proto::T1, Proto::Any];
+pub(super) const DISPS: [Disp; 4] = [Disp::PowerDown, Disp::Reset, Disp::Leave, Disp::Eject];

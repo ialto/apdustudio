@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,6 +27,23 @@ use super::native;
 pub const API: u32 = 1;
 /// A run's engine memory, by default.
 pub const MEMORY: usize = 256 << 20;
+/// The requests a script may have waiting for the window or the terminal: past them, it waits.
+const QUEUE: usize = 1024;
+/// The console lines a decoder may give for one decoding.
+pub(super) const DECODER_QUEUE: usize = 256;
+/// The longest line a script's console gives (in characters): past it, the line is cut.
+const LINE: usize = 1 << 20;
+
+/// `text`, cut at `LINE` characters, with a word on what was left out.
+fn capped(text: String) -> String {
+    match text.char_indices().nth(LINE) {
+        None => text,
+        Some((at, _)) => {
+            let left = text[at..].chars().count();
+            format!("{}… ({left} more characters)", &text[..at])
+        }
+    }
+}
 /// The script thread's stack, and the part QuickJS may use.
 const THREAD_STACK: usize = 16 << 20;
 const JS_STACK: usize = 8 << 20;
@@ -112,7 +129,7 @@ impl Drop for Handle {
 
 /// Starts the script `path` on a thread of its own.
 pub fn start(path: &Path, opts: Options) -> Handle {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUE);
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let path = path.to_path_buf();
@@ -205,7 +222,7 @@ export function result(v) {
 
 /// Starts the console's engine. `dir` is the folder of its relative imports and paths.
 pub fn console(dir: &Path, opts: Options) -> Console {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUE);
     let (input, entries) = mpsc::channel::<String>();
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -241,7 +258,7 @@ pub fn console(dir: &Path, opts: Options) -> Console {
 fn console_loop(
     base: &Path,
     opts: &Options,
-    tx: Sender<Request>,
+    tx: SyncSender<Request>,
     stop: Arc<AtomicBool>,
     entries: Receiver<String>,
 ) -> End {
@@ -255,10 +272,12 @@ fn console_loop(
             stop: stop.clone(),
             deadline: None,
             places: RefCell::new(places),
-            // An entry may use the card and ask at once.
+            // An entry may use the card and ask at once; its imports are import()s.
             running: Cell::new(true),
+            linked: Cell::new(true),
             decoder: false,
             aliases: RefCell::new(Vec::new()),
+            import_error: RefCell::new(None),
         };
         if ctx.store_userdata(state).is_err() {
             return End::NotStarted("the JavaScript engine can't start".into());
@@ -331,16 +350,22 @@ fn evaluate<'js>(
 
 /// What the bindings share, in the context's user data.
 pub(super) struct State {
-    tx: Sender<Request>,
+    tx: SyncSender<Request>,
     stop: Arc<AtomicBool>,
     deadline: Option<Instant>,
     pub places: RefCell<Places>,
-    /// The default function is running: the card and questions may be used.
+    /// The default function is running: the card, questions and writes may be used.
     pub running: Cell<bool>,
+    /// The script's static imports are loaded: an import from now on is an `import()` made
+    /// while the code runs, and follows the read permission, as in Deno.
+    pub linked: Cell<bool>,
     /// The engine of the registered decoders: they only read the exchanges.
     pub decoder: bool,
     /// The aliases of the script's readers (`meta.readers`); empty: the connected card only.
     pub aliases: RefCell<Vec<String>>,
+    /// Why the last import failed, whole: QuickJS cuts its messages at 256 bytes, and two long
+    /// paths fill them.
+    pub import_error: RefCell<Option<String>>,
 }
 
 // SAFETY: State holds no JavaScript value, so it lives as long as anything.
@@ -356,15 +381,17 @@ pub(super) const FOR_SCRIPTS: &str =
 
 impl State {
     /// The registered decoders' state: `tx` gets their console's lines.
-    pub(super) fn for_decoders(tx: Sender<Request>, places: Places) -> State {
+    pub(super) fn for_decoders(tx: SyncSender<Request>, places: Places) -> State {
         State {
             tx,
             stop: Arc::new(AtomicBool::new(false)),
             deadline: None,
             places: RefCell::new(places),
             running: Cell::new(false),
+            linked: Cell::new(false),
             decoder: true,
             aliases: RefCell::new(Vec::new()),
+            import_error: RefCell::new(None),
         }
     }
 
@@ -381,14 +408,37 @@ impl State {
             return Err(FOR_SCRIPTS.into());
         }
         let (tx, rx) = mpsc::channel();
-        self.tx.send(make(tx)).map_err(|_| STOPPED.to_string())?;
+        self.post(make(tx)).map_err(|()| STOPPED.to_string())?;
         rx.recv().map_err(|_| STOPPED.to_string())
     }
 
     /// Sends a request that has no answer.
     pub fn tell(&self, r: Request) {
         if !self.stopped() {
-            let _ = self.tx.send(r);
+            let r = match r {
+                Request::Note(note, text) => Request::Note(note, capped(text)),
+                r => r,
+            };
+            let _ = self.post(r);
+        }
+    }
+
+    /// Sends `r` once there is room: a script that writes faster than the window reads waits
+    /// for it, until Stop. A decoder's line that finds no room is dropped (its engine reads
+    /// them itself, after the decoding).
+    fn post(&self, mut r: Request) -> Result<(), ()> {
+        loop {
+            match self.tx.try_send(r) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Disconnected(_)) => return Err(()),
+                Err(TrySendError::Full(back)) => {
+                    if self.decoder || self.stopped() {
+                        return Err(());
+                    }
+                    r = back;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
         }
     }
 
@@ -408,9 +458,16 @@ impl State {
 
     /// Waits `ms` milliseconds, or less if the run is stopped.
     pub fn sleep(&self, ms: f64) {
-        let end = Instant::now() + Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        // Infinity, or a time too long to count: until the run stops.
+        let end = Duration::try_from_secs_f64(ms.max(0.0) / 1000.0)
+            .ok()
+            .and_then(|d| Instant::now().checked_add(d));
         while !self.stopped() {
             let now = Instant::now();
+            let Some(end) = end else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
             if now >= end {
                 break;
             }
@@ -490,16 +547,57 @@ pub(super) fn resolve(base: &str, name: &str, libs: &[PathBuf]) -> Result<String
     }
 }
 
+/// Whether the script may import `file`. The static imports are part of its code; an
+/// `import()` made while it runs reads as the script does: in its folder, the library folders
+/// and the places allowed (asked in the window).
+fn may_import(ctx: &Ctx, file: &Path) -> Result<(), String> {
+    let Some(s) = ctx.userdata::<State>() else {
+        return Ok(());
+    };
+    if !s.linked.get() || s.places.borrow().may_read(file) {
+        return Ok(());
+    }
+    let asked = s
+        .call(|reply| Request::Allow {
+            write: false,
+            path: file.to_path_buf(),
+            reply,
+        })
+        .unwrap_or(false);
+    if asked {
+        s.places.borrow_mut().grant(false, file);
+        return Ok(());
+    }
+    Err(format!(
+        "importing {} with import() isn't allowed: import() reads in the script's folder and the library folders, as the script does; --allow-read PATH allows more (an import at the top of a module needs nothing)",
+        file.display()
+    ))
+}
+
 impl Resolver for Modules {
     fn resolve<'js>(
         &mut self,
-        _: &Ctx<'js>,
+        ctx: &Ctx<'js>,
         base: &str,
         name: &str,
         _: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
         resolve(base, name, &self.libs)
-            .map_err(|m| rquickjs::Error::new_resolving_message(base, name, m))
+            .and_then(|f| {
+                if is_built_in(&f) {
+                    Ok(f)
+                } else {
+                    may_import(ctx, Path::new(&f)).map(|()| f)
+                }
+            })
+            .map_err(|m| {
+                if let Some(s) = ctx.userdata::<State>() {
+                    let from = s.places.borrow().display(Path::new(base));
+                    *s.import_error.borrow_mut() =
+                        Some(format!("can't import \"{name}\" from {from}: {m}"));
+                }
+                rquickjs::Error::new_resolving_message(base, name, m)
+            })
     }
 }
 
@@ -520,6 +618,13 @@ impl Loader for Modules {
             if let Ok(mut f) = files.lock() {
                 f.push(PathBuf::from(name));
             }
+        }
+        let too_big = std::fs::metadata(name).is_ok_and(|m| m.len() > MEMORY as u64);
+        if too_big {
+            return Err(rquickjs::Error::new_loading_message(
+                name,
+                "larger than a script's memory",
+            ));
         }
         let src = std::fs::read_to_string(name)
             .map_err(|e| rquickjs::Error::new_loading_message(name, e.to_string()))?;
@@ -563,8 +668,8 @@ fn engine(
 }
 
 /// Runs the script on this thread: loads it, asks its parameters, calls its function.
-fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) -> End {
-    let deadline = opts.timeout.map(|t| Instant::now() + t);
+fn run(path: &Path, opts: &Options, tx: SyncSender<Request>, stop: Arc<AtomicBool>) -> End {
+    let deadline = opts.timeout.and_then(|t| Instant::now().checked_add(t));
     let (_rt, ctx, places) = match engine(path, opts, &stop, deadline) {
         Ok(e) => e,
         Err(why) => return End::NotStarted(why),
@@ -577,8 +682,10 @@ fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) 
             deadline,
             places: RefCell::new(places),
             running: Cell::new(false),
+            linked: Cell::new(false),
             decoder: false,
             aliases: RefCell::new(Vec::new()),
+            import_error: RefCell::new(None),
         };
         if ctx.store_userdata(state).is_err() {
             return End::NotStarted("the JavaScript engine can't start".into());
@@ -587,18 +694,24 @@ fn run(path: &Path, opts: &Options, tx: Sender<Request>, stop: Arc<AtomicBool>) 
             Ok(end) => end,
             Err(e) => failure(&ctx, e),
         };
-        // An error after Stop, or after the time limit, is theirs.
+        // An error after Stop, or after the time limit, is theirs; a run that ended without
+        // Stop pressed, past its time limit, ended for it (a sleep, a wait).
+        let stopped = stop.load(Ordering::Relaxed);
         match end {
-            End::Failed { .. } | End::Done if stop.load(Ordering::Relaxed) => End::Stopped,
-            End::Failed { .. } if deadline.is_some_and(|d| Instant::now() >= d) => End::Failed {
-                failure: Failure::Script,
-                message: format!(
-                    "the run passed its time limit ({} s, --timeout)",
-                    timeout.map(|t| t.as_secs_f64()).unwrap_or_default()
-                ),
-                stack: String::new(),
-                at: None,
-            },
+            End::Failed { .. } | End::Done if stopped => End::Stopped,
+            End::Failed { .. } | End::Stopped
+                if !stopped && deadline.is_some_and(|d| Instant::now() >= d) =>
+            {
+                End::Failed {
+                    failure: Failure::Script,
+                    message: format!(
+                        "the run passed its time limit ({} s, --timeout)",
+                        timeout.map(|t| t.as_secs_f64()).unwrap_or_default()
+                    ),
+                    stack: String::new(),
+                    at: None,
+                }
+            }
             end => end,
         }
     })
@@ -617,6 +730,8 @@ fn load_and_call<'js>(ctx: &Ctx<'js>, path: &Path) -> rquickjs::Result<End> {
     };
     let name = module_name(path);
     let (module, promise) = Module::declare(ctx.clone(), name, source)?.eval()?;
+    // The static imports are linked: the module's code runs from here.
+    with_state(ctx, |s| s.linked.set(true));
     promise.finish::<()>()?;
     let ns = module.namespace()?;
     let meta = match read_meta(&ns) {
@@ -831,6 +946,11 @@ pub(super) fn failure<'js>(ctx: &Ctx<'js>, e: rquickjs::Error) -> End {
     let failure = match name.as_str() {
         "ExpectationError" | "ExchangeError" => Failure::Check,
         _ => Failure::Script,
+    };
+    // An import that failed: its whole message.
+    let message = match with_state(ctx, |s| s.import_error.take()) {
+        Some(whole) if message.starts_with("Error resolving module") => whole,
+        _ => message,
     };
     let message = if name.is_empty() || name == "Error" && message.is_empty() {
         message

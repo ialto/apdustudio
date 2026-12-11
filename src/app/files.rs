@@ -31,6 +31,10 @@ impl ApduStudio {
             return;
         }
         let sc = self.scenario.clone();
+        if let Err(e) = scenario::check(&sc) {
+            self.message(format!("The script can't be saved as it is: {e}."));
+            return;
+        }
         if self.save_scenario(&sc) {
             self.scenario_modified = false;
         }
@@ -146,6 +150,60 @@ impl ApduStudio {
                 "Can't open the log file {}: {e}",
                 self.log_path.display()
             )),
+        }
+    }
+
+    /// **...** beside the log file: where Start log writes, kept in the settings.
+    pub(super) fn choose_log_file(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Where Start log writes")
+            .add_filter("Log files (*.log)", &["log"])
+            .add_filter("All files", &["*"]);
+        if let Some(d) = self.log_path.parent() {
+            dlg = dlg.set_directory(d);
+        }
+        if let Some(n) = self.log_path.file_name() {
+            dlg = dlg.set_file_name(n.to_string_lossy());
+        }
+        let Some(path) = dlg.save_file() else {
+            return;
+        };
+        self.log_path = path.clone();
+        self.settings.log_file = Some(path);
+        self.keep_settings("The log file");
+    }
+
+    /// **Save** beside Copy: the exchanges shown, as text, or as JSON lines (`.jsonl`) in the
+    /// shape of the `exchanges` tool.
+    pub(super) fn save_exchanges(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save the exchanges")
+            .add_filter("Text (*.txt)", &["txt"])
+            .add_filter("JSON lines (*.jsonl)", &["jsonl"])
+            .set_file_name("exchanges.txt")
+            .save_file()
+        else {
+            return;
+        };
+        self.save_exchanges_to(&path);
+    }
+
+    pub(super) fn save_exchanges_to(&mut self, path: &std::path::Path) {
+        let json = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jsonl") || e.eq_ignore_ascii_case("json"));
+        let text = if json {
+            let filter = self.filter.clone();
+            self.exchange_entries(|e| filter.matches(e))
+                .iter()
+                .map(|e| serde_json::to_string(e).expect("an exchange is JSON") + "\n")
+                .collect()
+        } else {
+            self.transcript.to_text_of(&self.filter)
+        };
+        match crate::settings::write_atomic(path, text.as_bytes()) {
+            Ok(()) => self.status = format!("Saved the exchanges in {}", path.display()),
+            Err(e) => self.message(format!("Can't save {}: {e}", path.display())),
         }
     }
 

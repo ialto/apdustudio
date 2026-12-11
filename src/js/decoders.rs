@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -29,6 +29,8 @@ use crate::scenario::Target;
 pub const MEMORY: usize = 64 << 20;
 /// Each decoder's time for an exchange.
 pub const TIME: Duration = Duration::from_millis(100);
+/// The longest a decoder's module may take to load (its top level).
+pub const LOAD_TIME: Duration = Duration::from_secs(1);
 const THREAD_STACK: usize = 8 << 20;
 const JS_STACK: usize = 4 << 20;
 /// The module that runs them (`lib/decoders.js`).
@@ -159,11 +161,14 @@ pub struct Decoders {
     jobs: Option<Sender<Job>>,
     pub results: Receiver<Out>,
     thread: Option<JoinHandle<()>>,
+    /// Stops the JavaScript running on the thread, which then ends.
+    stop: Arc<AtomicBool>,
 }
 
 impl Drop for Decoders {
     fn drop(&mut self) {
-        // The thread ends at its next job.
+        // The thread ends at its next job, or now if a decoder runs.
+        self.stop.store(true, Ordering::Relaxed);
         self.jobs = None;
         if let Some(t) = self.thread.take() {
             if t.is_finished() {
@@ -192,10 +197,12 @@ impl Decoders {
         let (out_tx, out_rx) = mpsc::channel();
         let names: Vec<String> = modules.iter().map(|m| name_of(m)).collect();
         let failed = out_tx.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
         let thread = std::thread::Builder::new()
             .name("decoders".into())
             .stack_size(THREAD_STACK)
-            .spawn(move || serve(&modules, &libs, &jobs_rx, &out_tx));
+            .spawn(move || serve(&modules, &libs, &jobs_rx, &out_tx, &stopped));
         let thread = match thread {
             Ok(t) => Some(t),
             Err(e) => {
@@ -215,6 +222,7 @@ impl Decoders {
             jobs: Some(jobs_tx),
             results: out_rx,
             thread,
+            stop,
         }
     }
 
@@ -264,7 +272,13 @@ fn failed(by: &str, source: &[u8], why: String) -> Tree {
     }
 }
 
-fn serve(modules: &[String], libs: &[PathBuf], jobs: &Receiver<Job>, out: &Sender<Out>) {
+fn serve(
+    modules: &[String],
+    libs: &[PathBuf],
+    jobs: &Receiver<Job>,
+    out: &Sender<Out>,
+    stop: &Arc<AtomicBool>,
+) {
     let names: Vec<String> = modules.iter().map(|m| name_of(m)).collect();
     let all_failed = |why: String| {
         let status = names
@@ -287,9 +301,10 @@ fn serve(modules: &[String], libs: &[PathBuf], jobs: &Receiver<Job>, out: &Sende
     let deadline = Arc::new(AtomicU64::new(0));
     {
         let d = deadline.clone();
+        let stop = stop.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
             let end = d.load(Ordering::Relaxed);
-            end != 0 && epoch.elapsed().as_nanos() as u64 >= end
+            stop.load(Ordering::Relaxed) || (end != 0 && epoch.elapsed().as_nanos() as u64 >= end)
         })));
     }
     // A decoder reads in its own folder and in the library folders.
@@ -318,7 +333,7 @@ fn serve(modules: &[String], libs: &[PathBuf], jobs: &Receiver<Job>, out: &Sende
         Ok(c) => c,
         Err(e) => return all_failed(format!("the JavaScript engine can't start: {e}")),
     };
-    let (req_tx, req_rx) = mpsc::channel::<Request>();
+    let (req_tx, req_rx) = mpsc::sync_channel::<Request>(super::engine::DECODER_QUEUE);
     ctx.with(|ctx| {
         if ctx
             .store_userdata(State::for_decoders(req_tx, places))
@@ -333,19 +348,34 @@ fn serve(modules: &[String], libs: &[PathBuf], jobs: &Receiver<Job>, out: &Sende
         let mut loaded = Vec::new();
         let mut status = Vec::new();
         for (index, (name, file)) in names.iter().zip(&files).enumerate() {
-            let error = match file {
-                Err(e) => Some(format!("can't find {name}: {e}")),
-                Ok(f) => match load(&ctx, f) {
-                    Ok(decode) => {
-                        loaded.push(Loaded {
-                            index,
-                            name: name.clone(),
-                            decode,
-                        });
-                        None
-                    }
-                    Err(e) => Some(e),
-                },
+            let decode = match file {
+                Err(e) => Err(format!("can't find {name}: {e}")),
+                Ok(f) => {
+                    // Its top level may never end: it gets a time limit too.
+                    let end = epoch.elapsed() + LOAD_TIME;
+                    deadline.store(end.as_nanos() as u64, Ordering::Relaxed);
+                    let r = load(&ctx, f);
+                    let late = epoch.elapsed() >= end;
+                    deadline.store(0, Ordering::Relaxed);
+                    r.map_err(|e| {
+                        if late {
+                            format!("it took more than {} s to load", LOAD_TIME.as_secs())
+                        } else {
+                            e
+                        }
+                    })
+                }
+            };
+            let error = match decode {
+                Ok(decode) => {
+                    loaded.push(Loaded {
+                        index,
+                        name: name.clone(),
+                        decode,
+                    });
+                    None
+                }
+                Err(e) => Some(e),
             };
             // What its top level wrote.
             drain(&req_rx, name, out);
@@ -512,7 +542,7 @@ fn load<'js>(ctx: &Ctx<'js>, file: &str) -> Result<Function<'js>, String> {
 }
 
 fn bytes<'js>(ctx: &Ctx<'js>, b: &[u8]) -> rquickjs::Result<TypedArray<'js, u8>> {
-    TypedArray::new(ctx.clone(), b.to_vec())
+    TypedArray::new_copy(ctx.clone(), b)
 }
 
 /// Runs one decoder on an exchange: its trees.
@@ -786,6 +816,50 @@ export function decode(exchange, context) {
         assert_eq!(trees[1].source, [0x04]);
         // The decoder saw it once: its first part (61 01) didn't reach it alone.
         assert_eq!(trees[1].tree.meaning, "exchange 2, ATR 3B 01");
+        drop(d);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A decoder whose top level never ends is stopped: the others load, and exchanges are
+    /// decoded.
+    #[test]
+    fn a_decoder_that_never_loads_is_stopped() {
+        let dir =
+            std::env::temp_dir().join(format!("apdustudio-decoders-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let endless = dir.join("endless.js");
+        std::fs::write(
+            &endless,
+            "for (;;) {}\nexport function decode() { return null; }\n",
+        )
+        .unwrap();
+        let none = dir.join("none.js");
+        std::fs::write(&none, "export function decode() { return null; }\n").unwrap();
+        let modules = [&endless, &none]
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        let started = Instant::now();
+        let d = Decoders::start(modules, vec![dir.clone()]);
+        let mut others = Vec::new();
+        let select = [0x00, 0xA4, 0x04, 0x00, 0x02, 0x31, 0x54];
+        assert!(d
+            .decode_now(exchange(1, &select, &[0x90, 0x00]), &mut others)
+            .is_empty());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let status = others
+            .iter()
+            .find_map(|o| match o {
+                Out::Loaded(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            status[0].error.as_deref(),
+            Some("it took more than 1 s to load")
+        );
+        assert_eq!(status[1].error, None);
         drop(d);
         let _ = std::fs::remove_dir_all(&dir);
     }

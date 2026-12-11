@@ -78,12 +78,15 @@ card's applications, read its files and decode what they hold, for scripts to im
 
 1. Explore the card first with ApduStudio's tools, with reading commands only, and say what \
 you found before writing anything.
-2. Try each function with eval before writing it to a file. The API's types are in \
-apdustudio.d.ts, which apdustudio-cli init writes in a folder; its reference is docs/js-api.md \
-in https://github.com/ialto/apdustudio.
+2. Try each function with eval before writing it to a file. The reference tool gives the API's \
+declarations (apdustudio-cli init writes them as apdustudio.d.ts, for an editor); the \
+reference with examples is docs/js-api.md in https://github.com/ialto/apdustudio.
 3. Add a registered decoder (a module exporting decode(exchange, context)) so that the \
 exchanges show the card's structures decoded, field by field.
-4. Declare the card's own reading commands, if it has any, in the folder's apdustudio.json.
+4. Declare the card's own reading commands, if it has any, in the folder's apdustudio.json \
+(none of the interindustry class or class FF, whose reading commands are known), and tell the \
+person: an agent sends them without asking only once the person trusts them in ApduStudio's \
+window.
 5. Write a .js test script that uses the library and checks the card's answers with expect, \
 and run it until it passes.
 

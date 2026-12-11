@@ -20,7 +20,9 @@ pub const SAM_ATR: [u8; 8] = [0x3B, 0x83, 0x80, 0x01, 0x53, 0x41, 0x4D, 0x5D];
 /// The cryptogram the SAM computes from the card's challenge: made up, as the challenge is.
 const CRYPTOGRAM: [u8; 8] = [0x5C, 0x0E, 0x81, 0xF2, 0x39, 0xA7, 0x66, 0x1B];
 
-/// The simulated service: a reader with a card, another with a SAM. Unknown commands get 6D00.
+/// The simulated service: a reader with a card, another with a SAM. Commands are matched on
+/// their exact bytes, the usual forms (with or without Le) are there, and VERIFY takes any
+/// PIN. Unknown commands get 6D00.
 pub fn system() -> FakeSystem {
     let f = FakeSystem::with_card(READER, &ATR);
     f.add_reader(SAM_READER, &SAM_ATR);
@@ -38,31 +40,53 @@ pub fn system() -> FakeSystem {
         &[0x90, 0x00],
     );
     // SELECT the master file.
+    let fci = [
+        0x6F, 0x0F, 0x84, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10, 0xA5, 0x04, 0x50, 0x02,
+        0x44, 0x4D, 0x90, 0x00,
+    ];
+    let aid = [
+        0x00, 0xA4, 0x04, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10,
+    ];
     f.answer(&[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00], &[0x90, 0x00])
-        // SELECT an application by AID: its FCI.
         .answer(
-            &[
-                0x00, 0xA4, 0x04, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10,
-            ],
-            &[
-                0x6F, 0x0F, 0x84, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10, 0xA5, 0x04, 0x50,
-                0x02, 0x44, 0x4D, 0x90, 0x00,
-            ],
+            &[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00, 0x00],
+            &[0x90, 0x00],
         )
-        // GET CHALLENGE.
+        // SELECT an application by AID, with or without Le: its FCI.
+        .answer(&aid, &fci)
+        .answer(&[&aid[..], &[0x00]].concat(), &fci)
+        // GET CHALLENGE, of 8 bytes (always the same: the SAM's cryptogram is made up for
+        // them) or 4.
         .answer(
             &[0x00, 0x84, 0x00, 0x00, 0x08],
             &[0x3A, 0x91, 0x0C, 0x5E, 0x77, 0x02, 0xD4, 0x18, 0x90, 0x00],
         )
+        .answer(
+            &[0x00, 0x84, 0x00, 0x00, 0x04],
+            &[0x3A, 0x91, 0x0C, 0x5E, 0x90, 0x00],
+        )
         // READ RECORD 1 of SFI 1: record not found.
         .answer(&[0x00, 0xB2, 0x01, 0x0C, 0x00], &[0x6A, 0x83])
-        // VERIFY with a wrong PIN: two tries left.
+        // SFI 2 holds two records ("Record 1", "Record 2" in a template), then none
+        // (examples/js/read-records.js).
+        .answer(&[0x00, 0xB2, 0x01, 0x14, 0x00], &record(b'1'))
+        .answer(&[0x00, 0xB2, 0x02, 0x14, 0x00], &record(b'2'))
+        .answer(&[0x00, 0xB2, 0x03, 0x14, 0x00], &[0x6A, 0x83])
+        // GET DATA: more data waiting (61xx), which GET RESPONSE brings: the ATC.
+        .answer(&[0x80, 0xCA, 0x9F, 0x36, 0x00], &[0x61, 0x05])
         .answer(
-            &[0x00, 0x20, 0x00, 0x80, 0x04, 0x31, 0x32, 0x33, 0x35],
-            &[0x63, 0xC2],
+            &[0x00, 0xC0, 0x00, 0x00, 0x05],
+            &[0x9F, 0x36, 0x02, 0x00, 0x2A, 0x90, 0x00],
         )
-        // GET DATA: more data waiting (61xx).
-        .answer(&[0x80, 0xCA, 0x9F, 0x36, 0x00], &[0x61, 0x05]);
+        // VERIFY with any PIN (P2 80, 1 to 8 bytes): wrong, two tries left. The demo card
+        // never counts down, so it never blocks.
+        .respond(|c| {
+            let pin = c.len() >= 6
+                && c[..4] == [0x00, 0x20, 0x00, 0x80]
+                && (1..=8).contains(&c[4])
+                && usize::from(c[4]) == c.len() - 5;
+            pin.then(|| vec![0x63, 0xC2])
+        });
     // Reader info: the standard attributes a CCID driver gives, and one part 10 feature.
     f.attribute(Attribute::VendorName, b"ApduStudio\0")
         .attribute(Attribute::VendorIfdType, b"Demo Reader\0")
@@ -76,4 +100,13 @@ pub fn system() -> FakeSystem {
             &[&[0x13u8, 4][..], &IOCTL_CCID_ESCAPE.to_be_bytes()].concat(),
         );
     f
+}
+
+/// A record of the demo card's SFI 2: "Record n" in a template (70, 50), then 90 00.
+fn record(n: u8) -> Vec<u8> {
+    let mut r = vec![0x70, 0x0A, 0x50, 0x08];
+    r.extend(b"Record ");
+    r.push(n);
+    r.extend([0x90, 0x00]);
+    r
 }

@@ -35,11 +35,11 @@ impl Span {
         match self {
             Span::None => Span::None,
             Span::Bytes { first, len } => Span::Bytes {
-                first: first + by,
+                first: first.saturating_add(by),
                 len,
             },
             Span::Bits { first, len } => Span::Bits {
-                first: first + 8 * by,
+                first: first.saturating_add(by.saturating_mul(8)),
                 len,
             },
         }
@@ -52,7 +52,7 @@ impl Span {
             Span::None => return &[],
             Span::Bytes { first, len } => (first, first.saturating_add(len)),
             Span::Bits { first, len: 0 } => (first / 8, first / 8),
-            Span::Bits { first, len } => (first / 8, (first + len - 1) / 8 + 1),
+            Span::Bits { first, len } => (first / 8, (first.saturating_add(len) - 1) / 8 + 1),
         };
         let to = to.min(source.len());
         source.get(from.min(to)..to).unwrap_or_default()
@@ -84,7 +84,9 @@ impl Span {
     pub fn text(self, source: &[u8]) -> String {
         match self {
             Span::Bits { first, len: 1 } => format!("bit {first}"),
-            Span::Bits { first, len } => format!("bits {first} to {}", first + len.max(1) - 1),
+            Span::Bits { first, len } => {
+                format!("bits {first} to {}", first.saturating_add(len.max(1)) - 1)
+            }
             _ => hex(self.slice(source)),
         }
     }
@@ -221,12 +223,7 @@ pub fn count_bytes(n: usize) -> String {
     }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter()
-        .map(|x| format!("{x:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+use crate::scenario::hex_spaced as hex;
 
 /// A field of the bytes at `at`.
 pub(crate) fn field(
@@ -1254,6 +1251,23 @@ mod tests {
         fs.iter()
             .find(|f| f.name == name)
             .unwrap_or_else(|| panic!("no {name} in {fs:#?}"))
+    }
+
+    /// A decoder's place far past any answer says nothing, and ends nothing.
+    #[test]
+    fn places_far_away_show_nothing() {
+        let far = Span::Bits {
+            first: usize::MAX - 1,
+            len: usize::MAX,
+        };
+        assert_eq!(far.slice(&[1, 2]), &[] as &[u8]);
+        assert!(far.text(&[1, 2]).starts_with("bits "));
+        assert_eq!(far.shifted(usize::MAX).slice(&[1]), &[] as &[u8]);
+        let bytes = Span::Bytes {
+            first: usize::MAX,
+            len: 3,
+        };
+        assert_eq!(bytes.shifted(5).slice(&[1]), &[] as &[u8]);
     }
 
     #[test]

@@ -14,12 +14,7 @@ use crate::runner::{Done, Outcome, Run, Settings, Step, Summary, STOPPED_BY_USER
 use crate::scenario::Command;
 
 /// Bytes in hex, a space between them.
-pub fn hex(b: &[u8]) -> String {
-    b.iter()
-        .map(|x| format!("{x:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+pub use crate::scenario::hex_spaced as hex;
 
 /// A decoded tree as the report shows it: a registered decoder's name first.
 pub fn tree_text(by: Option<&str>, source: &[u8], tree: &decode::Field) -> String {
@@ -63,6 +58,11 @@ impl Session {
         self.run.report()
     }
 
+    /// See `Run::forget_report`.
+    pub fn forget_report(&mut self) {
+        self.run.forget_report();
+    }
+
     /// Sends a command, judges, counts and reports it, after the clear command it wraps when
     /// there is one. Returns what the script sees, and what the window shows.
     pub fn send(
@@ -81,9 +81,9 @@ impl Session {
             text: hex(&out.apdu),
             description: self.step.take().unwrap_or_default(),
             expected: out.expected.clone(),
-            incomplete: false,
             reader: out.reader.clone(),
             code: out.code,
+            comments: Vec::new(),
         };
         let mut settings = self.settings;
         if let Some(f) = out.follow_up {

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 pub struct Journal {
     file: File,
     path: PathBuf,
+    /// The write that failed: none is made after it, so the log never goes on with lines
+    /// missing.
+    failed: Option<String>,
 }
 
 impl Journal {
@@ -19,6 +22,7 @@ impl Journal {
         Ok(Journal {
             file: File::create(path)?,
             path: path.to_path_buf(),
+            failed: None,
         })
     }
 
@@ -27,6 +31,7 @@ impl Journal {
         Ok(Journal {
             file: OpenOptions::new().append(true).create(true).open(path)?,
             path: path.to_path_buf(),
+            failed: None,
         })
     }
 
@@ -36,6 +41,7 @@ impl Journal {
         Ok(Journal {
             file: File::open(path)?,
             path: path.to_path_buf(),
+            failed: None,
         })
     }
 
@@ -45,8 +51,27 @@ impl Journal {
 
     /// Writes `text` with Windows line endings and flushes it.
     pub fn write(&mut self, text: &str) -> io::Result<()> {
-        self.file.write_all(text.replace('\n', "\r\n").as_bytes())?;
-        self.file.flush()
+        if let Some(e) = &self.failed {
+            return Err(io::Error::other(e.clone()));
+        }
+        let r = self
+            .file
+            .write_all(text.replace('\n', "\r\n").as_bytes())
+            .and_then(|()| self.file.flush());
+        if let Err(e) = &r {
+            self.failed = Some(e.to_string());
+        }
+        r
+    }
+
+    /// Why the log stopped, when a write failed.
+    pub fn failure(&self) -> Option<String> {
+        self.failed.as_ref().map(|e| {
+            format!(
+                "the log {} stopped at a failed write: {e}",
+                self.path.display()
+            )
+        })
     }
 }
 

@@ -8,7 +8,7 @@
 //! (`mcp::channel`): the window serves them with a session of its own, to which it lends its
 //! connection, and the person approves there the commands that don't only read. Without the
 //! window, this program serves them, and only the commands that read go (`mcp::guard`),
-//! unless `--allow-all-commands`.
+//! with those of `--allow`, unless `--allow-all-commands`.
 
 use std::io::{self, BufReader};
 use std::path::Path;
@@ -40,8 +40,17 @@ pub(super) fn serve_stdio(a: RunArgs, s: Serving, open: SystemOpener, err: &mut 
             ""
         }
     );
+    if !s.allow.is_empty() && !s.all {
+        let _ = writeln!(
+            err,
+            "Commands allowed besides reading ones: {}",
+            s.allow.join(", ")
+        );
+    }
     let permit = if s.all { Permit::All } else { Permit::Reading };
-    let mut tools = Attaching::new(Local::new(a, permit, open), channel::default_name());
+    let mut local = Local::new(a, permit, open);
+    local.allowed = s.allow;
+    let mut tools = Attaching::new(local, channel::default_name());
     tools.no_window = s.no_window;
     let input = Box::new(BufReader::new(std::io::stdin()));
     let output: protocol::Output = Arc::new(Mutex::new(std::io::stdout()));
@@ -97,6 +106,10 @@ impl Tools for Attaching {
     }
 
     fn call(&mut self, name: &str, args: &Map<String, Value>, cancel: &Cancel) -> Reply {
+        if name == "reference" {
+            // The same text wherever the session is served, and no reason to wake the window.
+            return self.local.call(name, args, cancel);
+        }
         let window = (!self.no_window)
             .then(|| channel::connect(&self.channel))
             .flatten();
@@ -158,7 +171,10 @@ impl Tools for Attaching {
 /// What the person answers when a command doesn't only read: Ok, or why not. Called on the
 /// thread that serves the call, which waits for the answer. `script`: the `.apdu` script the
 /// commands are in (asked once, before it runs); None: one command, about to go.
-pub(crate) type Ask = Arc<dyn Fn(Option<&Path>, &[Outgoing]) -> Result<(), String> + Send + Sync>;
+/// Asks the person to approve commands: one command, or a `.apdu` script's (its path, and how
+/// many times it runs).
+pub(crate) type Ask =
+    Arc<dyn Fn(Option<(&Path, u32)>, &[Outgoing]) -> Result<(), String> + Send + Sync>;
 
 /// Which commands go.
 #[derive(Clone)]
@@ -169,6 +185,14 @@ pub(crate) enum Permit {
     All,
     /// Those that read, and those the person approves (the window).
     Ask(Ask),
+}
+
+/// The window's settings that its agent's session uses (`Local::host`).
+pub(crate) struct Hosted {
+    pub(crate) libraries: Vec<PathBuf>,
+    pub(crate) decoders: Vec<String>,
+    pub(crate) trusted: Vec<String>,
+    pub(crate) settings: runner::Settings,
 }
 
 /// What the window does with the lines of a call as they come (exchanges, messages).
@@ -199,9 +223,15 @@ pub(crate) struct Local {
     /// The connection the decoders started for (a lent one): its reader and ATR.
     decoded_for: Option<(String, Option<Vec<u8>>)>,
     console: Option<Console>,
-    /// The session's exchanges, numbered from 1.
-    exchanges: Vec<Value>,
+    /// The session's exchanges, numbered from 1 (none in the window's: the window keeps them).
+    exchanges: std::collections::VecDeque<crate::mcp::ExchangeEntry>,
+    /// The exchanges no longer kept (the first ones), past `KEPT`.
+    dropped: usize,
     watch: Option<Watch>,
+    /// Reading commands trusted besides those of the settings (the tests').
+    trusted: Vec<String>,
+    /// The commands that go besides the reading ones (`--allow`).
+    pub(super) allowed: Vec<String>,
 }
 
 /// The default time limits of `run` and `eval`, in seconds.
@@ -219,8 +249,11 @@ impl Local {
             decoding: None,
             decoded_for: None,
             console: None,
-            exchanges: Vec::new(),
+            exchanges: std::collections::VecDeque::new(),
+            dropped: 0,
             watch: None,
+            trusted: Vec::new(),
+            allowed: Vec::new(),
         }
     }
 
@@ -235,6 +268,25 @@ impl Local {
         );
         l.watch = Some(watch);
         l
+    }
+
+    /// The window gives its settings for a call: its library folders, decoders, the reading
+    /// commands the person trusts, and how commands are sent (Follow 61xx / 6Cxx...).
+    pub(crate) fn host(&mut self, h: Hosted) {
+        let b = &mut self.base;
+        let decoders = (h.libraries != b.libs) || (h.decoders != b.decoders);
+        b.hosted = true;
+        b.libs = h.libraries;
+        b.decoders = h.decoders;
+        b.follow_up = h.settings.follow_up;
+        b.response_buffer = h.settings.response_buffer;
+        b.no_time = h.settings.no_time;
+        self.trusted = h.trusted;
+        if decoders {
+            // Started again with the next connection lent.
+            self.decoded_for = None;
+            self.decoding = None;
+        }
     }
 
     /// The window lends its service and connection for a call.
@@ -296,8 +348,22 @@ impl Local {
             .libs
             .iter()
             .cloned()
-            .chain(saved_libraries())
+            .chain(saved_libraries(&self.base))
             .collect()
+    }
+
+    /// The reading commands: ISO/IEC 7816-4's, PC/SC's, and those the libraries declare, which
+    /// go once the person trusts them.
+    fn reading(&self) -> Reading {
+        let trusted: Vec<String> = self
+            .trusted
+            .iter()
+            .cloned()
+            .chain(saved_trusted_reading(&self.base))
+            .collect();
+        let mut g = Reading::load(&self.libraries(), &trusted);
+        g.allow(&self.allowed);
+        g
     }
 
     /// Ok when `cmd` may go: it reads, every command may (`--allow-all-commands`), or the
@@ -309,14 +375,23 @@ impl Local {
         match permit {
             Permit::All => Ok(()),
             Permit::Ask(ask) => ask(None, std::slice::from_ref(cmd)),
-            Permit::Reading => Err(format!(
-                "ApduStudio didn't send {}, {}: it isn't a reading command. Without \
-                 ApduStudio's window, an agent sends reading commands only; in the window, the \
-                 person approves the others. (apdustudio-cli mcp --allow-all-commands lets \
-                 every command go.)",
-                hex(&cmd.apdu),
-                guard::name(cmd.target, &cmd.apdu)
-            )),
+            Permit::Reading => {
+                let options = match (cmd.target, &cmd.apdu[..]) {
+                    (Target::Card, [cla, ins, ..]) => format!(
+                        "apdustudio-cli mcp --allow \"{cla:02X} {ins:02X}\" lets this one go, \
+                         --allow-all-commands every one"
+                    ),
+                    _ => "apdustudio-cli mcp --allow-all-commands lets every command go".into(),
+                };
+                Err(format!(
+                    "ApduStudio didn't send {}, {}: it isn't a reading command.{} Without \
+                     ApduStudio's window, an agent sends reading commands only; in the window, \
+                     the person approves the others. ({options}.)",
+                    hex(&cmd.apdu),
+                    guard::name(cmd.target, &cmd.apdu),
+                    untrusted_note(reading, cmd),
+                ))
+            }
         }
     }
 
@@ -342,17 +417,9 @@ impl Local {
         let link = system
             .connect(&name, share, proto)
             .map_err(|e| format!("{name}: {}", card::error_text(e)))?;
-        let status = link.status().ok();
-        let atr = status.as_ref().map(|s| s.atr.clone());
-        let protocol = status
-            .and_then(|s| s.protocol)
-            .map(|p| format!("{p:?}"))
-            .unwrap_or_else(|| "undefined".into());
+        let (atr, protocol) = card_state(link.as_ref());
         self.decoding = Decoding::start(&self.base, &name, atr.as_deref());
-        let mut text = format!(
-            "Connected to {name} ({}, protocol {protocol}).",
-            share_word(share)
-        );
+        let mut text = format!("{}.", card::connection_text(&name, share, &protocol));
         if let Some(atr) = atr.as_deref().filter(|a| !a.is_empty()) {
             text.push_str(&format!(
                 "\nATR {}\n{}",
@@ -384,23 +451,32 @@ impl Local {
         )))
     }
 
-    /// Records the exchanges of JSON lines (`--json`'s), numbered on from the session's.
+    /// Records the exchanges of JSON lines (`--json`'s), numbered on from the session's. The
+    /// window's session keeps none: the window does, with its own numbers (`watch`).
     fn record(&mut self, lines: &str, source: &str) {
+        if self.watch.is_some() {
+            return;
+        }
         for l in lines.lines() {
-            let Ok(Value::Object(mut v)) = serde_json::from_str::<Value>(l) else {
+            let Ok(v) = serde_json::from_str::<Value>(l) else {
                 continue;
             };
             if v.get("type").and_then(Value::as_str) != Some("exchange") {
                 continue;
             }
-            for k in ["type", "iteration", "number", "step", "expected"] {
-                v.remove(k);
+            let Ok(record) = serde_json::from_value(v) else {
+                continue;
+            };
+            let e = crate::mcp::ExchangeEntry {
+                number: self.next_exchange() as u64,
+                source: source.to_string(),
+                record,
+            };
+            self.exchanges.push_back(e);
+            if self.exchanges.len() > KEPT {
+                self.exchanges.pop_front();
+                self.dropped += 1;
             }
-            let mut e = Map::new();
-            e.insert("number".into(), json!(self.exchanges.len() + 1));
-            e.insert("source".into(), json!(source));
-            e.extend(v);
-            self.exchanges.push(Value::Object(e));
         }
     }
 
@@ -437,14 +513,30 @@ impl Local {
         if names.is_empty() {
             text.push_str("No reader.\n");
         }
-        let reading = Reading::load(&self.libraries());
+        let reading = self.reading();
         if !reading.declared.is_empty() {
             text.push_str(&format!(
                 "\nThe libraries declare {} reading command(s):\n",
                 reading.declared.len()
             ));
             for d in &reading.declared {
-                text.push_str(&format!("  {}\n", d.name));
+                text.push_str(&format!(
+                    "  {}{}\n",
+                    d.name,
+                    if d.trusted {
+                        ""
+                    } else {
+                        "  (not trusted yet: until the person trusts it in ApduStudio's \
+                         window, when approving one of its commands, it waits for their approval \
+                         like any other command)"
+                    }
+                ));
+            }
+        }
+        if !reading.allowed.is_empty() {
+            text.push_str("\nThe person allows these commands too (--allow):\n");
+            for d in &reading.allowed {
+                text.push_str(&format!("  {}\n", d.text()));
             }
         }
         for p in &reading.problems {
@@ -458,18 +550,9 @@ impl Local {
     }
 
     fn connect(&mut self, args: &Map<String, Value>) -> Result<Reply, String> {
-        let share = match text(args, "share")? {
-            None | Some("shared") => Share::Shared,
-            Some("exclusive") => Share::Exclusive,
-            Some("direct") => Share::Direct,
-            Some(v) => return Err(format!("share is shared, exclusive or direct: {v}")),
-        };
-        let proto = match text(args, "protocol")? {
-            None | Some("any") => Proto::Any,
-            Some("t0") => Proto::T0,
-            Some("t1") => Proto::T1,
-            Some(v) => return Err(format!("protocol is any, t0 or t1: {v}")),
-        };
+        // In any case: as the answers write them ("T1") or the API does ("t1").
+        let share = text(args, "share")?.map_or(Ok(Share::Shared), str::parse)?;
+        let proto = text(args, "protocol")?.map_or(Ok(Proto::Any), str::parse)?;
         let wanted = text(args, "reader")?.map(str::to_string);
         let text = self.connect_to(wanted.as_deref(), share, proto)?;
         let c = self.card.as_ref().expect("connected above");
@@ -515,8 +598,16 @@ impl Local {
             Some("reader") => Target::Reader,
             Some(v) => return Err(format!("to is card or reader: {v}")),
         };
-        let code = number(args, "code")?.map(|n| n as u32);
-        let follow_up = flag(args, "follow_up")?.unwrap_or(true);
+        let code = match number(args, "code")? {
+            Some(n) if (0.0..=f64::from(u32::MAX)).contains(&n) && n.fract() == 0.0 => {
+                Some(n as u32)
+            }
+            Some(n) => return Err(format!("code is a whole number from 0 to 0xFFFFFFFF: {n}")),
+            None => None,
+        };
+        // In the window, its Follow 61xx / 6Cxx box.
+        let follow_up =
+            flag(args, "follow_up")?.unwrap_or(!self.base.hosted || self.base.follow_up);
         let out = Outgoing {
             target,
             apdu: apdu.clone(),
@@ -524,13 +615,13 @@ impl Local {
             code,
             ..Outgoing::default()
         };
-        Self::allowed(&self.permit, &Reading::load(&self.libraries()), &out)?;
+        Self::allowed(&self.permit, &self.reading(), &out)?;
         let connected = self.ensure_card()?;
         let card = self.card.as_mut().expect("connected above");
         let (mut session, _) = Session::start("agent", 1, settings(&self.base));
         let (ex, done) = session.send(&out, Some(card.link.as_mut()), &mut |_| {});
-        let number = self.exchanges.len() + 1;
-        let line = exchange_json(1, &done, "", None, None);
+        let number = self.next_exchange();
+        let line = exchange_json(1, &done, "", None, None, None);
         self.show(&line);
         self.record(&line, "send");
         let mut text = connected.unwrap_or_default();
@@ -658,7 +749,7 @@ impl Local {
         if let Some(atr) = &sc.atr_expected {
             text.push_str(&format!("For the ATR {atr}\n"));
         }
-        let reading = Reading::load(&self.libraries());
+        let reading = self.reading();
         for (i, c) in sc.commands.iter().enumerate() {
             let step = c.description.trim();
             let step = if step.is_empty() {
@@ -703,7 +794,13 @@ impl Local {
         if !path.is_file() {
             return Err(format!("can't read {}: no such file", path.display()));
         }
-        let reading = Reading::load(&self.libraries());
+        // What the script can't take is said, as the terminal's apdustudio-cli does.
+        if is_js(&path) {
+            first_reader(&a, &js_options(&a)).map_err(|e| e.replace("--reader ", "readers: "))?;
+        } else if !a.params.is_empty() || !a.aliased.is_empty() {
+            return Err("params and readers are for JavaScript scripts (.js)".into());
+        }
+        let reading = self.reading();
         let permit = self.permit.clone();
         let sc = if is_js(&path) {
             None
@@ -716,7 +813,7 @@ impl Local {
             let others: Vec<Outgoing> = sc
                 .commands
                 .iter()
-                .filter(|c| !c.incomplete)
+                .filter(|c| !c.incomplete())
                 .filter_map(|c| {
                     Some(Outgoing {
                         target: c.target,
@@ -729,7 +826,7 @@ impl Local {
             if !others.is_empty() {
                 match &permit {
                     Permit::All => {}
-                    Permit::Ask(ask) => ask(Some(&path), &others)
+                    Permit::Ask(ask) => ask(Some((&path, a.iterations)), &others)
                         .map_err(|e| format!("ApduStudio didn't run {}: {e}", path.display()))?,
                     Permit::Reading => {
                         let list: Vec<String> = others
@@ -739,7 +836,8 @@ impl Local {
                         return Err(format!(
                             "ApduStudio didn't run {}: these commands aren't reading commands, \
                              and without ApduStudio's window an agent sends reading commands \
-                             only (in the window, the person approves the others):\n{}",
+                             only (in the window, the person approves the others; \
+                             apdustudio-cli mcp --allow \"CLA INS\" lets more go):\n{}",
                             path.display(),
                             list.join("\n")
                         ));
@@ -749,8 +847,17 @@ impl Local {
             Some(sc)
         };
         let connected = self.ensure_card()?;
+        // The service may have stopped since the connection (readers failed): open it again.
+        let system = match self.system.take() {
+            Some(s) => s,
+            None => (self.open)().map_err(|e| {
+                format!(
+                    "The smart card service can't be opened: {}",
+                    card::error_text(e)
+                )
+            })?,
+        };
         let card = self.card.take().expect("connected above");
-        let system = self.system.take().expect("opened to connect");
         a.share = card.share;
         a.proto = card.proto;
         let c = Connected {
@@ -783,16 +890,21 @@ impl Local {
         drop(watchdog);
         self.system = Some(system);
         match link {
-            Some(link) => self.card = Some(Card { link, ..card }),
+            Some(link) => {
+                // A script may have connected again (reconnect()): the card says how it is now.
+                let (atr, protocol) = card_state(link.as_ref());
+                self.card = Some(Card {
+                    link,
+                    atr,
+                    protocol,
+                    ..card
+                })
+            }
             None => self.decoding = None,
         }
         let code = ran?;
         let lines = String::from_utf8_lossy(&out.kept).into_owned();
-        let source = format!(
-            "run {}",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
-        self.record(&lines, &source);
+        self.record(&lines, &crate::mcp::exchange_source("run", args));
         let mut text = connected.unwrap_or_default();
         text.push_str(&lines);
         let err = String::from_utf8_lossy(&err);
@@ -827,7 +939,7 @@ impl Local {
             }
             self.console = Some(console);
         }
-        let reading = Reading::load(&self.libraries());
+        let reading = self.reading();
         let permit = self.permit.clone();
         let check = |o: &Outgoing| Self::allowed(&permit, &reading, o);
         let (link, conn, atr, protocol) = match self.card.take() {
@@ -897,6 +1009,10 @@ impl Local {
         self.decoding = decoding;
         if let Some(link) = link {
             let name = others.name(None).unwrap_or_default();
+            let (atr, protocol) = match card_state(link.as_ref()) {
+                (Some(a), p) => (Some(a), p),
+                (None, _) => (atr, protocol),
+            };
             self.card = Some(Card {
                 name,
                 link,
@@ -954,21 +1070,36 @@ impl Local {
         })
     }
 
+    /// The number the session's next exchange gets.
+    fn next_exchange(&self) -> usize {
+        self.dropped + self.exchanges.len() + 1
+    }
+
     fn exchanges_from(&self, args: &Map<String, Value>) -> Result<Reply, String> {
-        let from = number(args, "from")?.unwrap_or(1.0).max(1.0) as usize;
-        let list: Vec<&Value> = self.exchanges.iter().skip(from - 1).collect();
-        let next = self.exchanges.len() + 1;
-        let text = if list.is_empty() {
+        let from = crate::mcp::from_number(args)?.unwrap_or(1).max(1) as usize;
+        let list: Vec<&crate::mcp::ExchangeEntry> = self
+            .exchanges
+            .iter()
+            .skip(from.saturating_sub(1 + self.dropped))
+            .collect();
+        let next = self.next_exchange();
+        let mut text = if list.is_empty() {
             format!(
                 "No exchange from number {from}: the session has {}.",
-                self.exchanges.len()
+                next - 1
             )
         } else {
             list.iter()
-                .map(|v| v.to_string())
+                .map(|e| serde_json::to_string(e).expect("an exchange is JSON"))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        if from <= self.dropped {
+            text = format!(
+                "Exchanges 1 to {} are no longer kept: the session keeps its last {KEPT}.\n{text}",
+                self.dropped
+            );
+        }
         Ok(Reply {
             text: format!("{text}\n{}", protocol::next_line(next as u64)),
             data: Some(json!({ "exchanges": list, "next": next })),
@@ -991,6 +1122,7 @@ impl Tools for Local {
             "run" => self.run(args, cancel),
             "eval" => self.eval(args, cancel),
             "exchanges" => self.exchanges_from(args),
+            "reference" => reference(args),
             _ => Err(format!("unknown tool: {name}")),
         };
         r.unwrap_or_else(Reply::error)
@@ -1016,6 +1148,9 @@ fn conn_share(r: &Readers) -> Share {
 fn conn_proto(r: &Readers) -> Proto {
     r.first.proto
 }
+
+/// The exchanges a session keeps for `exchanges`: the last ones.
+const KEPT: usize = 10_000;
 
 /// What a run or an entry writes: kept for the reply, each line shown in the window as it
 /// comes.
@@ -1071,24 +1206,48 @@ impl CardSystem for Absent {
     }
 }
 
-fn share_word(s: Share) -> &'static str {
-    match s {
-        Share::Shared => "shared",
-        Share::Exclusive => "exclusive",
-        Share::Direct => "direct",
-    }
-}
-
 fn disposition(v: Option<&str>) -> Result<Disp, String> {
-    Ok(match v {
-        None | Some("leave") => Disp::Leave,
-        Some("reset") => Disp::Reset,
-        Some("unpower") => Disp::PowerDown,
-        Some(v) => return Err(format!("disposition is leave, reset or unpower: {v}")),
-    })
+    v.map_or(Ok(Disp::Leave), str::parse)
 }
 
 /// The arguments of `name` are among its schema's.
+/// The `reference` tool: the API's declarations, all of them or one module's (with the types
+/// the modules share).
+pub(crate) fn reference(args: &Map<String, Value>) -> Result<Reply, String> {
+    let module = match args.get("module") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(m)) => Some(m.as_str()),
+        Some(v) => return Err(format!("module is a module's name, not {v}")),
+    };
+    let text = match module {
+        None => DTS.to_string(),
+        Some(m) => {
+            let start = format!("declare module \"{m}\" {{");
+            let shared = DTS.find("declare module ").unwrap_or(DTS.len());
+            let Some(at) = DTS.find(&start) else {
+                return Err(format!(
+                    "no module {m}: apdustudio, apdustudio/crypto, apdustudio/decode, \
+                     apdustudio/ui or apdustudio/fs"
+                ));
+            };
+            // The module ends at the first line that is only "}" (a checkout may end its lines
+            // with CRLF).
+            let mut end = at;
+            for line in DTS[at..].split_inclusive('\n') {
+                end += line.len();
+                if line.trim_end() == "}" {
+                    break;
+                }
+            }
+            format!("{}{}", &DTS[..shared], &DTS[at..end])
+        }
+    };
+    Ok(Reply::text(format!(
+        "{text}\nThe reference with examples: docs/js-api.md in \
+         https://github.com/ialto/apdustudio."
+    )))
+}
+
 pub(crate) fn known(name: &str, args: &Map<String, Value>) -> Result<(), String> {
     let Some(tool) = protocol::TOOLS.iter().find(|t| t.name == name) else {
         return Err(format!("unknown tool: {name}"));
@@ -1109,6 +1268,19 @@ pub(crate) fn known(name: &str, args: &Map<String, Value>) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Says that a library declares `cmd` as reading but the person hasn't trusted it yet.
+fn untrusted_note(reading: &Reading, cmd: &Outgoing) -> String {
+    match reading.untrusted(cmd.target, &cmd.apdu) {
+        Some(d) => format!(
+            " {} declares it as reading ({}), but the person hasn't trusted that yet: they do \
+             in ApduStudio's window, when approving one of its commands.",
+            d.file.display(),
+            d.name
+        ),
+        None => String::new(),
+    }
 }
 
 fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
@@ -1141,6 +1313,13 @@ fn flag(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
 }
 
 /// An object of values by name, as text (`params`, `readers`).
+/// The card's ATR and protocol ("T1", or "undefined"), as its link says now.
+fn card_state(link: &dyn CardLink) -> (Option<Vec<u8>>, String) {
+    let status = link.status().ok();
+    let atr = status.as_ref().map(|s| s.atr.clone());
+    (atr, card::protocol_name(status.and_then(|s| s.protocol)))
+}
+
 fn strings(args: &Map<String, Value>, key: &str) -> Result<Vec<(String, String)>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -1160,8 +1339,10 @@ fn strings(args: &Map<String, Value>, key: &str) -> Result<Vec<(String, String)>
 fn limit(args: &Map<String, Value>, default: f64) -> Result<f64, String> {
     match number(args, "timeout")? {
         None => Ok(default),
-        Some(s) if s.is_finite() && s > 0.0 => Ok(s),
-        Some(s) => Err(format!("timeout is a number of seconds above 0: {s}")),
+        Some(s) if s > 0.0 && s <= MAX_SECONDS => Ok(s),
+        Some(s) => Err(format!(
+            "timeout is a number of seconds above 0, up to {MAX_SECONDS} (30 days): {s}"
+        )),
     }
 }
 

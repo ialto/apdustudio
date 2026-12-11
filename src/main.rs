@@ -26,8 +26,15 @@ fn parse_args() -> Options {
         open_file: None,
         show: None,
         settings: settings::default_path(),
+        stack: true,
+        unknown: Vec::new(),
+        run_share: std::time::Duration::from_millis(8),
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that isn't text (a file name on Linux, say) is read as well as it can be.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let mut i = 0;
     while let Some(a) = args.get(i) {
         let value = args.get(i + 1);
@@ -63,15 +70,70 @@ fn parse_args() -> Options {
                 };
                 i += 1;
             }
+            // No console to print them in: the help and About say them.
+            "--help" | "-h" | "/?" => o.show = Some(Show::Help),
+            "--version" | "-V" => o.show = Some(Show::About),
             file if !file.starts_with('-') => o.open_file = Some(PathBuf::from(file)),
-            _ => {}
+            unknown => o.unknown.push(unknown.to_string()),
         }
         i += 1;
     }
     o
 }
 
+/// A panic on the window's thread ends the program, which has no console: it leaves a report
+/// in the settings' folder and says so in a message box. The other threads' panics are caught
+/// and shown in the window.
+fn report_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if std::thread::current().name() != Some("main") {
+            return;
+        }
+        let what = match info.payload().downcast_ref::<&str>() {
+            Some(s) => (*s).to_string(),
+            None => info
+                .payload()
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "a panic".into()),
+        };
+        let at = info
+            .location()
+            .map(|l| format!(" at {}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let folder = settings::default_path()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(std::env::temp_dir);
+        let file = folder.join("ApduStudio-crash.txt");
+        let report = format!(
+            "{} {} stopped on an internal error{at}:\n{what}\n\n{}\n",
+            app::APP_NAME,
+            app::APP_VERSION,
+            std::backtrace::Backtrace::force_capture()
+        );
+        let _ = std::fs::create_dir_all(&folder);
+        let kept = std::fs::write(&file, report).is_ok();
+        let mut text = format!(
+            "{} stopped on an internal error: {what}{at}.",
+            app::APP_NAME
+        );
+        if kept {
+            text.push_str(&format!("\n\nThe details are in {}.", file.display()));
+        }
+        text.push_str("\n\nPlease report it: https://github.com/ialto/apdustudio/issues");
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(app::APP_NAME)
+            .set_description(text)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }));
+}
+
 fn main() -> eframe::Result<()> {
+    report_panics();
     let opts = parse_args();
     // The version is in the title, so it shows in the taskbar and in screenshots.
     let name = format!("{} {}", app::APP_NAME, app::APP_VERSION);

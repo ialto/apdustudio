@@ -9,6 +9,8 @@ use super::transcript::{Channel, Level, Verdict};
 use super::ApduStudio;
 use crate::runner::{self, AtrCheck, Done, Mark, Outcome, Run, Step, Summary};
 use crate::scenario::Target;
+use std::sync::Arc;
+use std::time::Instant;
 
 impl ApduStudio {
     pub(super) fn start_run(&mut self) {
@@ -62,6 +64,7 @@ impl ApduStudio {
             ),
         );
         self.run = Some(run);
+        self.run_commands = self.scenario.commands.clone().into();
         self.running = true;
         self.stop_requested = false;
         self.status = "Running. Stop or Esc stops after the command on its way.".into();
@@ -120,7 +123,13 @@ impl ApduStudio {
                         .exchange(channel, apdu, reply, took, verdict);
                 } else {
                     let whole = reply.as_ref().ok().map(|(r, _)| r.clone());
-                    self.show_legs(&legs, reply.err(), verdict, whole.as_deref(), done.index);
+                    self.show_legs(
+                        &legs,
+                        reply.err(),
+                        verdict,
+                        whole.as_deref(),
+                        done.index + 1,
+                    );
                 }
                 self.set_row_result(done.index, done.mark, short);
             }
@@ -149,9 +158,31 @@ impl ApduStudio {
         self.status = status;
     }
 
-    /// Sends the scenario's next command to the reader thread; called each frame while running.
-    /// `stop` (Escape, or the Stop button) ends the run, after the command on its way if any.
+    /// Runs the scenario's next commands, as many as fit in the frame's share
+    /// (`Options::run_share`); called each frame while running. `stop` (Escape, or the Stop
+    /// button) ends the run, after the command on its way if any.
     pub(super) fn step_run(&mut self, stop: bool) {
+        let end = Instant::now() + self.opts.run_share;
+        self.step_run_once(stop);
+        while self.running && !self.stop_requested {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            if self.worker.busy() {
+                // Its answer, applied now rather than at the next frame.
+                match self.worker.wait(left) {
+                    Some((then, answer)) => then(self, answer),
+                    None => break,
+                }
+            } else {
+                self.step_run_once(false);
+            }
+        }
+    }
+
+    /// Sends the scenario's next command to the reader thread.
+    fn step_run_once(&mut self, stop: bool) {
         if !self.running {
             return;
         }
@@ -178,7 +209,7 @@ impl ApduStudio {
         if next < self.scenario.commands.len() {
             self.set_index(next);
         }
-        let commands = self.scenario.commands.clone();
+        let commands = Arc::clone(&self.run_commands);
         let settings = self.run_settings();
         self.worker.call(
             move |d| {
@@ -186,6 +217,9 @@ impl ApduStudio {
                 let step = run.step(&commands, d.link(), settings, &mut |l| {
                     lines.push(l.to_string())
                 });
+                // The window writes the lines as they come (exchanges, log): a long run
+                // doesn't keep its whole report.
+                run.forget_report();
                 (run, step, lines)
             },
             |app: &mut ApduStudio, r| {
@@ -195,7 +229,10 @@ impl ApduStudio {
                         app.run = None;
                         app.running = false;
                         app.stop_requested = false;
-                        app.status = e.to_string();
+                        app.reader_failed(&e);
+                        app.transcript
+                            .note(Level::Error, "The run stopped there.".to_string());
+                        app.log("The run stopped there.\n");
                         return;
                     }
                 };

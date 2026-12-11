@@ -10,16 +10,49 @@ Made by [Ialto](https://ialto.com) and distributed under the Apache License 2.0 
 
 ![ApduStudio with the demo reader](docs/screenshot.png)
 
+## Try it
+
+No reader is needed: `--demo` gives two simulated readers, a card's and a SAM's.
+
+1. Get the programs: the archive for your system, unpacked (see [Download](#download)), or a
+   build of your own (see [Build and run](#build-and-run)). The archives hold the examples.
+2. Open the demo script in the window, then press **F5** to run it:
+
+   ```sh
+   ApduStudio --demo examples/demo.apdu
+   ```
+
+   Four commands pass. Reading a record the card doesn't have fails on purpose, and the PIN's
+   template is skipped until you type the PIN in it. Click an exchange to see it decoded.
+3. Run a JavaScript script in a terminal, which computes a MAC and checks it:
+
+   ```sh
+   apdustudio-cli run examples/js/challenge-mac.js --demo
+   ```
+
+Then, with a real reader:
+
+- [send commands by hand](#the-window), and read their answers decoded;
+- [write a `.apdu` script](#scripts-apdu), a fixed sequence that checks each answer;
+- [write a JavaScript script](#javascript-scripts-js) when commands must be computed;
+- [run scripts from a terminal or CI](#running-scripts-from-a-terminal), with exit codes and JSON lines;
+- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval.
+
 ## Download
 
 | Where | What | Kept |
 |---|---|---|
-| **Releases** (one per `vX.Y.Z` tag) | `ApduStudio-windows-x64.exe` and `apdustudio-cli-windows-x64.exe`, `ApduStudio-linux-x64.tar.gz`, `ApduStudio-macos-arm64.tar.gz` (both programs in each archive) | For good |
+| **Releases** (one per `vX.Y.Z` tag) | `ApduStudio-windows-x64.zip`, `ApduStudio-linux-x64.tar.gz`, `ApduStudio-macos-arm64.tar.gz`: both programs in each, `ApduStudio` and `apdustudio-cli`, with the licences (`LICENSE`, `NOTICE`, the crates' in `THIRD-PARTY-NOTICES.txt`); `SHA256SUMS.txt`, their SHA-256 | For good |
 | **Actions**, a Build (or CI with "build") run started by hand, Artifacts | The same files, in `ApduStudio-Windows`, `ApduStudio-Linux`, `ApduStudio-macOS` | 90 days |
 
-None of them is signed:
+A release's `SHA256SUMS.txt` tells a file came whole: `sha256sum -c --ignore-missing
+SHA256SUMS.txt` on Linux, `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` on macOS,
+`Get-FileHash ApduStudio-windows-x64.zip` on Windows (compare with its line). None of the files
+is signed:
 
-- **Windows:** SmartScreen may warn on the first start ("More info", then "Run anyway").
+- **Windows:** unzip it in a folder, `C:\Tools\ApduStudio` say (add it to the `PATH` to type
+  `apdustudio-cli` anywhere). SmartScreen may warn on the first start ("More info", then "Run
+  anyway").
 - **macOS (Apple silicon):** unpack it, then remove the download's quarantine:
   `xattr -d com.apple.quarantine ApduStudio`, or Control-click it and choose Open.
 - **Linux (x64):** unpack it. It needs glibc 2.28 or later: Debian 10, Ubuntu 20.04, RHEL 8 and
@@ -39,20 +72,6 @@ None of them is signed:
   each with only the libraries of this list (not `pcscd`: the test uses the demo reader), under
   X11. Wayland, which needs `libEGL`, isn't tested yet.
 
-To publish a release:
-
-1. Set the version in `Cargo.toml` (the app reads it from there), then run `cargo build` once: it
-   writes the version into `Cargo.lock`, which goes in the same commit. The checks and the
-   workflows build with `--locked`, so they refuse a `Cargo.lock` that isn't up to date.
-2. Add the version's section to [CHANGELOG.md](CHANGELOG.md), dated the day of the tag: it
-   becomes the release's notes. `scripts/check.sh` and the Release workflow refuse a version
-   without one.
-3. Merge, then tag the merged `main` and push the tag with git:
-   `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`. The Release
-   workflow checks and builds, then creates the release, with the builds and the notes. It
-   refuses a tag that doesn't match `Cargo.toml`, or that already has a release: don't publish
-   one from GitHub's Releases page, which creates the tag along with an empty release.
-
 The window's title shows the version; **About...** (in the help, F1) also shows the build: the
 commit for an executable built by CI (`APDU_STUDIO_COMMIT`), "local build" otherwise. It names
 the smart card service with its version when the system gives it, as PC/SC has no call for it:
@@ -62,14 +81,15 @@ the name is shown.
 
 ## Build and run
 
-Rust (stable), then:
+Rust, at the version `rust-toolchain.toml` names (rustup installs it by itself), then:
 
 ```sh
 cargo build --release
 target/release/ApduStudio [options] [script.apdu]     # target\release\ApduStudio.exe on Windows
 ```
 
-The release build is a single executable with no installer (7.5 MB on Windows).
+The release build is two executables with no installer (on Windows, about 10 MB for the window
+and 3 MB for `apdustudio-cli`).
 
 | System | Smart card service | To build |
 |---|---|---|
@@ -97,9 +117,10 @@ What changes from one system to another:
 | `--expert` | A run doesn't check the card's ATR against the script's `atr:` line |
 | `--no-times` | No durations in the log |
 | `--command-buffer N`, `--response-buffer N` | The longest command / answer, 1000–65536 bytes (default 65536) |
-| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/demo.apdu` and `examples/js/`) |
+| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/demo.apdu` and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `A0 00 00 00 04 10 10`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN (`63 C2`, two tries left, never fewer), GET DATA `80 CA 9F 36` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. A demo window takes no agent's calls |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
+| `--help`, `--version` | Open the help, or About with the version, at start: the window has no console. An option it doesn't know is said in the exchanges |
 | `script.apdu`, `script.js` | Opens this script at start |
 
 ## The window
@@ -126,9 +147,13 @@ What changes from one system to another:
   card's ATR as PC/SC part 3 builds it. Answer data that is BER-TLV (an FCI, an FCP, GET DATA
   objects) is shown object by object, with the ISO/IEC 7816-4 names and codings. Hovering a
   field's bytes (or an ATR) shows them whole, past the eight shown, with **Copy**. **Copy detail**
-  copies what the detail decodes as text, one field per line with its clause. **Find** shows
-  the entries holding a hex or text string, and **Problems only** keeps failures, status words
-  other than 9000 and 61xx, warnings and errors.
+  copies what the detail decodes as text, one field per line with its clause. **Add to
+  script** makes an exchange a row of the script, expecting its answer's length and status
+  word (`?? ?? 90 00`): an exploration by hand becomes a test. **Find** shows the entries
+  holding a hex or text string, and **Problems only** keeps failures, status words other than
+  9000 and 61xx, warnings and errors. **Save...** writes the exchanges shown in a file, as text
+  or as JSON lines (`.jsonl`, the fields of the agents' `exchanges` tool); **Copy** copies them.
+  The **Decoders** window also sets the library folders, without a script open.
 - **Command line** (bottom): an APDU in hex. **Follow 61xx / 6Cxx** (off at first, kept in the
   settings) sends GET RESPONSE after 61xx and the command again with the right Le after 6Cxx;
   every command sent is shown, and the whole answer is what a script compares. The CCID
@@ -141,10 +166,11 @@ What changes from one system to another:
 | Key | Does |
 |---|---|
 | Enter | Transmit the command line |
-| Up, Down | The command line's history |
+| Up, Down | The command line's history, kept from one session to the next with the CCID escape's and the chosen reader |
 | F5, F6 | Run the script, Step |
 | Esc | Stop the run, stop waiting for a card, or close the help |
 | Ctrl+O, Ctrl+S | Open, save the script |
+| Shift+Enter | A new line in the JavaScript console (Enter evaluates) |
 | F1 | The help: functions, scripts, options, keys |
 
 On macOS, Cmd takes the place of Ctrl.
@@ -185,13 +211,16 @@ expect: 90 00
 - A mistake (an unknown keyword, a digit missing, an `expect:` with no command) stops the opening
   and names its line, in the window and in `apdustudio-cli`.
 - The answer is compared byte by byte with `expect:`, case and spaces aside. Without a final `*`
-  the lengths must be equal. A difference names the byte, counted from 1: "byte 1 is 6A,
-  expected 90".
+  the lengths must be equal. A difference names the byte, counted from 1, and what the card's
+  status word means when it isn't a success: "byte 1 is 6A, expected 90 (SW 6A83: Record not
+  found)".
 - Before a run, ApduStudio compares the card's ATR with the `atr:` line. `--expert` skips this
   check.
-- A VERIFY (class `0x`, INS `20`) that fails stops the run, so a wrong PIN isn't presented again.
-  Failing means not the expected answer when one is given (a wrong-PIN test expects `63Cx`), else
-  not `9000`.
+- A VERIFY (interindustry class, INS `20` or `21`) that fails stops the run, so a wrong PIN isn't
+  presented again. Failing means not the expected answer when one is given (a wrong-PIN test
+  expects `63Cx`), else not `9000`. Whatever the command (a proprietary VERIFY, an
+  authentication), an answer that counts tries, `63Cx` or `69 83`, stops it too unless the script
+  expects it.
 - A command with an expected answer passes when the answer matches, whatever its status word (a
   test that expects `6D00` and gets it passes). A card command without one should succeed, so
   its status word decides, by its ISO/IEC 7816-4 category:
@@ -267,14 +296,18 @@ export default function ({ key }) {
   as globals and its variables kept from one entry to the next. The entries, their values and
   their commands show together in the exchanges.
 - `apdustudio-cli init` writes `apdustudio.d.ts` and `jsconfig.json`, so VS Code completes and
-  checks scripts; `apdustudio-cli run --watch` runs a script again each time it is saved.
+  checks scripts (with `--lib DIR`, the imports from your library folders too);
+  `apdustudio-cli run --watch` runs a script again each time it is saved.
 - The engine is [QuickJS](https://github.com/quickjs-ng/quickjs), through
   [`rquickjs`](https://crates.io/crates/rquickjs): ES2023 modules, synchronous calls, 256 MB of
   memory per run.
 
 The reference is [docs/js-api.md](docs/js-api.md); [examples/js/](examples/js/) holds examples
-that run with `--demo`, and [docs/js-scripts.md](docs/js-scripts.md) the design and what later
-versions add.
+that run with `--demo`, among them a library ([examples/js/lib/demo/](examples/js/lib/demo/):
+a module of the card's commands, a tag dictionary, a registered decoder and the reading
+commands it declares) and a script that imports it (`use-library.js`, run with
+`--lib examples/js/lib`); [docs/js-scripts.md](docs/js-scripts.md) holds the design and what
+later versions add.
 
 ## Running scripts from a terminal
 
@@ -283,12 +316,17 @@ terminal or another program, on a test bench, in CI. It uses the window's runner
 passes or fails in both alike, and `--log` writes the same log.
 
 ```sh
-apdustudio-cli readers                       # the readers, and the card in each
+apdustudio-cli readers                       # the readers, and the card in each (--json too)
+apdustudio-cli send "00 A4 00 00 02 3F 00"   # commands in hex, one per argument, judged as a script's
 apdustudio-cli run tests.apdu --reader Contactless --iterations 3 --log run.log
 apdustudio-cli run examples/demo.apdu --demo # the simulated reader and card
 apdustudio-cli run examples/js/verify-pin.js --demo --param pin=31323335 --json
-apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json, for an editor
+apdustudio-cli init --lib ~/cards             # apdustudio.d.ts and jsconfig.json, for an editor
 ```
+
+`send` takes the options of `run` but those for JavaScript scripts and `--watch`; put a command
+written with spaces in quotes. It is a `.apdu` script typed on the command line: each command
+is judged by its status word, and the report, the log and `--json` are a run's.
 
 | Option of `run` | Does |
 |---|---|
@@ -304,7 +342,7 @@ apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json
 | `--timeout SECONDS` | Stop the run after that time |
 | `--param NAME=VALUE` | A JavaScript script's parameter, or the answer to its question |
 | `--lib DIR` | A folder of JavaScript libraries, before those set in the window |
-| `--decoder MODULE` | A JavaScript module that decodes every exchange, before those set in the window |
+| `--decoder MODULE` | A JavaScript module that decodes every exchange, before those set in the window: a file, from the current folder, or a module of the library folders |
 | `--no-decoders` | Not the decoders set in the window |
 | `--out DIR` | A JavaScript script's output folder (default `out/` beside it) |
 | `--allow-read PATH`, `--allow-write PATH` | Let a JavaScript script read or write beyond its folders |
@@ -313,11 +351,30 @@ apdustudio-cli init                          # apdustudio.d.ts and jsconfig.json
 
 It prints the report as it goes, and its exit code says how it went: **0** no command or check
 failed (warnings don't fail a run), **1** a command or a check failed, **2** the run couldn't
-start (no service, reader or card, an unreadable or wrong script, another ATR, a parameter with
-no value), **3** a JavaScript script stopped on an error of its own (an exception, a question
-with no answer, the time limit), **64** a mistake in the command line. The JSON lines are
-described in [docs/js-api.md](docs/js-api.md#json-lines). It is a console program of its own because the window's program can't give a terminal its
-output and exit code on Windows. `--version` prints the version and the build.
+start (no service, reader or card, a `.apdu` script unreadable or with a mistake, another ATR,
+a parameter with no value), **3** a JavaScript script stopped on an error of its own, while it
+loads as while it runs (a syntax error, an import not found, no `export default`, an
+exception, a question with no answer, the time limit), **64** a mistake in the command line. The JSON lines are
+described in [docs/js-api.md](docs/js-api.md#json-lines): each exchange has every field (`null`
+without a value), and every run ends with a `summary` line holding the exit code. It is a
+console program of its own because the window's program can't give a terminal its output and
+exit code on Windows. `--version` prints the version and the build.
+
+In continuous integration, the exit code fails the job, and the JSON lines say why. A GitHub
+Actions job on Linux, with the simulated card (a runner with a reader would drop `--demo`):
+
+```yaml
+test-card:
+  runs-on: ubuntu-latest
+  steps:
+    - uses: actions/checkout@v4
+    - run: sudo apt-get install -y libpcsclite1
+    - run: |
+        curl -sL https://github.com/ialto/apdustudio/releases/latest/download/ApduStudio-linux-x64.tar.gz | tar -xz
+        ./apdustudio-cli run tests/card.apdu --demo --json > run.jsonl
+    - if: failure()
+      run: jq -c 'select(.verdict == "failed" or .type == "summary")' run.jsonl
+```
 
 ## Agents (MCP)
 
@@ -366,11 +423,12 @@ client introduces itself (Claude Code, antigravity-client, Codex...).
 |---|---|
 | `readers` | The readers, the card in each with its ATR, and the reading commands the libraries declare |
 | `connect`, `disconnect` | A reader, with the share mode and protocol; the card left, reset or unpowered |
-| `send` | One command to the card, or a CCID escape command to its reader: the answer, its status word, and both decoded |
+| `send` | One command to the card, or a CCID escape command to its reader: the answer, its status word, and both decoded. It follows 61xx and 6Cxx by default (`follow_up`), where the window and `run` don't: an agent wants the whole answer, and a test script says what it sends |
 | `describe` | A script's description and parameters, or a `.apdu` script's commands |
 | `run` | A `.apdu` or `.js` script with its parameters: the exchanges and the summary, as `--json` writes them |
 | `eval` | JavaScript in the session's engine, with the API and the libraries; its variables last from one call to the next |
 | `exchanges` | The session's exchanges, from a given number |
+| `reference` | The JavaScript API's declarations (`apdustudio.d.ts`), all or one module's, for an agent that can't read the web or run `init` |
 
 **Task prompts.** Four prompts start a task with its method: `explore_card` (find what a card
 holds, with reading commands, and report it in a table), `write_library` (a JavaScript library
@@ -389,16 +447,18 @@ while a run, a dialog or a command of the person's is going on.
 
 **Reading only, by default.** Commands that read go at once: SELECT, READ BINARY, READ RECORD,
 GET DATA, GET CHALLENGE and GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET
-DATA and READ BINARY (class `FF`), and the commands the libraries declare as reading (see
-[docs/js-api.md](docs/js-api.md#reading-commands)). Any other command (one that writes, verifies
+DATA and READ BINARY (class `FF`), and the commands the libraries declare as reading once the
+person trusts them (see [docs/js-api.md](docs/js-api.md#reading-commands): an agent can write a
+library's declarations, so the approval of a declared command has a box to trust them). Any other command (one that writes, verifies
 a PIN or authenticates, of a proprietary class, a CCID escape command) waits for the person's
-answer in the window: **Send**, **Allow ... for the session** (that CLA and INS, until
-ApduStudio closes), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
+answer in the window: **Send**, **Allow ... for the session** (that CLA and INS, to that card,
+until ApduStudio closes), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
 commands that don't only read. Without the window, `apdustudio-cli mcp` serves the agent itself
 and sends reading commands only.
 
 | Option of `mcp` | Does |
 |---|---|
+| `--allow CMD` | Without the window, let these commands go too: CLA and INS, then P1 and P2 if they matter, `?` for any hex digit (`--allow "80 50" --allow "8? D6 ?? 01"`); for a session no one watches |
 | `--allow-all-commands` | Without the window, let every command go |
 | `--no-window` | Serve the agent here even when the window is open (`--demo` does too) |
 | `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
@@ -446,7 +506,7 @@ decoders = ['C:\cards\lib\calypso\decoder.js']
 ## The log file
 
 **Start log** writes `ApduStudio.log` (next to the executable on Windows, in the folder ApduStudio was
-started from elsewhere). Each command, its answer and its check are written as below, with the
+started from elsewhere), or the file chosen with **...** beside it, which the settings keep. Each command, its answer and its check are written as below, with the
 time taken unless `--no-times` is given; a run writes its report, laid out the same way, which
 is also what `apdustudio-cli` prints:
 
@@ -458,7 +518,7 @@ Iteration 1 of 1
     card    00 B2 01 0C 00
     answer  6A 83  (3 ms)
     expect  90 00
-    failed  byte 1 is 6A, expected 90
+    failed  byte 1 is 6A, expected 90 (SW 6A83: Record not found)
 
 Result: 6 commands, 4 passed, 1 warning, 1 failed
 Time: 164 ms in all, 164 ms per iteration
@@ -471,100 +531,10 @@ PC/SC constant and code, such as "The reader has no card (SCARD_E_NO_SMARTCARD, 
 The window never freezes: every reader call runs on a thread of its own, and Stop or Esc ends a
 run after the command in progress.
 
-## Code
+## Contributing
 
-| Module | Role |
-|---|---|
-| `reader.rs` | The `CardSystem` / `CardLink` traits: real PC/SC (`pcsc` crate), plus a scriptable fake reader |
-| `worker.rs` | The thread that owns the PC/SC service and the card connection |
-| `card.rs` | Transmit (and following 61xx and 6Cxx), the standard control codes, Reader info (attributes, part 10 features) and the texts for their results and errors |
-| `lib.rs` | The library both programs use; `main.rs` starts the window, `bin/apdustudio-cli.rs` the terminal program |
-| `cli.rs` | `apdustudio-cli`: its command line, the runs (`.apdu` and `.js`), JSON lines and the exit codes |
-| `iso.rs` | ISO 7816-4: status word meanings, command fields, instruction names, hex dump |
-| `decode.rs` | The detail's decoding: ATR (ISO/IEC 7816-3, historical bytes per 7816-4, PC/SC part 3 contactless), command header and case, status word category |
-| `tlv.rs` | Answer data read as BER-TLV, with the ISO/IEC 7816-4 tag names and codings |
-| `scenario.rs` | The `.apdu` format: reading (with the line of a mistake), writing, hex and answer comparison |
-| `runner.rs` | A run, one command per step, to the card or the reader, with its report (also the log's layout); JavaScript runs use it to judge and count their commands |
-| `js/` | JavaScript scripts: the engine on its own thread (`engine.rs`), the requests it sends to its host (`host.rs`), the native functions (`native.rs`), the run's accounts (`session.rs`), file permissions (`fs.rs`), the API's modules written in JavaScript (`lib/`) and `apdustudio.d.ts` |
-| `crypto.rs` | DES, TDES, AES, CMAC, ISO/IEC 9797-1 MACs, SHA and HMAC, for `apdustudio/crypto` |
-| `journal.rs` | The log file |
-| `settings.rs` | The settings kept between runs (`ApduStudio.toml`) |
-| `stack.rs` | The version of the system's smart card stack, for About |
-| `demo.rs` | `--demo`: the fake reader with a scripted card |
-| `icon.rs` | The icon's and Ialto's logo's pixels, for the window, About and the help |
-| `app/` | The window: state and frame loop (`mod.rs`), `actions`, `run`, `script` (JavaScript runs), `editing`, `files`, `transcript` (the exchanges), `main_view`, `detail`, `dialogs`, `help` (the help and its topics), `widgets` (theme) |
-
-The icon is "AP" over "DU", white and amber on a slate square, drawn with strokes rather than a
-font. Its source is `assets/icon.svg`, with `assets/icon-small.svg` (heavier strokes, less margin)
-for 16 to 32 pixels. `assets/icon-256.png` (the window, About, the help) and `assets/icon.ico`
-(16 to 32 px from the small drawing, 48 to 256 px from the other) are rendered from them, for
-example with [resvg](https://github.com/linebender/resvg); render them again when an SVG changes. On Windows,
-`build.rs` puts the `.ico` and the version details into the executable, which needs the Windows
-SDK's resource compiler (`rc.exe`, installed with Visual Studio's C++ tools).
-
-Ialto's logo, at the foot of About with the copyright and a link to ialto.com, is `assets/ialto-logo.svg`,
-rendered 160 px high as `assets/ialto-logo.png`. Its white letters have a black outline, so the
-same picture reads on both themes.
-
-The interface's font, `assets/fonts/Ubuntu-Regular.ttf`, comes from the Ubuntu font family
-(Google Fonts' copy), under the Ubuntu Font Licence (`assets/fonts/UFL.txt`), which allows
-distributing it with the program. egui's own fonts (Hack for monospace, Ubuntu Light, emoji) stay
-as fallbacks.
-
-## Tests
-
-```sh
-cargo test                                   # everything, with the fake reader: no hardware needed
-cargo test real -- --ignored --nocapture     # read only, against the real PC/SC service
-```
-
-The tests drive the window's state against the fake reader, and draw the whole window headless
-in both themes. The ignored live tests list readers, read their states, and connect in shared
-mode to read the card's state and the reader's info. They send no APDU and disconnect with
-Leave Card, so any card can stay in the reader.
-
-`golden_dump` (also ignored) writes the statuses, what was sent, the log and the exchanges for
-several script runs. To prove a change kept the behaviour, run it before and after and compare
-the outputs:
-
-```sh
-GOLDEN_OUT=before.txt cargo test golden -- --ignored
-```
-
-To look at the window after a change, capture it with the demo reader (the capture runs the
-script and opens the first answer in detail; `--show help` or `--show about` captures those):
-
-```sh
-target\release\ApduStudio.exe --demo examples\demo.apdu --theme dark --screenshot shot.png
-```
-
-Checks are run locally, before pushing; GitHub's CI minutes are kept for releases:
-
-```sh
-scripts/check.sh                    # the version's notes, format, clippy and the tests, for this system
-scripts/check.sh --cross            # also clippy for the other systems' targets
-scripts/check.sh --cross --release  # and the release build
-```
-
-`--cross` checks the targets rustup has (`rustup target add x86_64-unknown-linux-gnu
-aarch64-apple-darwin x86_64-pc-windows-msvc`); clippy doesn't link, so no PC/SC library for the
-other system is needed.
-
-Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `main`:
-
-| Workflow | When | What |
-|---|---|---|
-| `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes |
-| `ci.yml` | By hand: Actions, CI, Run workflow | The checks on Windows and Linux; macOS and the builds if ticked |
-| `build.yml` | By hand: Actions, Build, Run workflow | The three builds, kept as the run's artifacts for 90 days |
-
-Linux is built in an AlmaLinux 8 container, so the executable needs glibc 2.28 at most;
-`.github/scripts/check-linux-abi.sh` refuses a build that needs a newer glibc or links a library
-not every system has. It can check any Linux build: `check-linux-abi.sh target/release/ApduStudio`
-(`MAX_GLIBC` sets another limit). Then the build is started on eleven distributions, in their
-containers, with only the packages the Download section lists: under Xvfb, with Mesa's software
-OpenGL, `ApduStudio --demo --screenshot` must draw its window and save it. The screenshots are
-the run's `screenshot-*` artifacts, kept for a week.
+How the code is laid out, the tests, the checks before pushing, the workflows and how a release
+is published: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 

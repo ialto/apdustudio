@@ -223,7 +223,16 @@ impl<A> Worker<A> {
         match self.answers.recv_timeout(timeout) {
             Ok(answer) => self.pending.pop_front().map(|p| (p.then, Ok(answer))),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => self.drain_lost().into_iter().next(),
+            // The thread ended: this answer is lost, and the next ones (which `failed` keeps,
+            // for the next calls to give).
+            Err(RecvTimeoutError::Disconnected) => {
+                self.jobs = None;
+                let p = self.pending.pop_front()?;
+                for rest in self.pending.drain(..) {
+                    self.failed.push_back(rest.then);
+                }
+                Some((p.then, Err(WorkerError::Stopped)))
+            }
         }
     }
 

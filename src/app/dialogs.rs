@@ -234,35 +234,49 @@ fn form_ui(
 
 /// An agent's command, or a `.apdu` script's commands, that don't only read: Send (Run), allow
 /// the command for the session (`third`), or Refuse.
-fn agent_ui(ctx: &egui::Context, ap: &Approval, a: &mut Answer) {
-    const SHOWN: usize = 12;
+fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
     let p = Palette::of(ctx);
     dialog_frame(ctx, "agent", &format!("{} asks", ap.client), |ui| {
         ui.set_min_width(480.0);
         match &ap.script {
-            Some(path) => ui.label(format!(
-                "It wants to run {}, which sends these commands. They don't only read:",
-                path.display()
-            )),
+            Some(path) => {
+                let times = match ap.times {
+                    1 => String::new(),
+                    n => format!(", {n} times over"),
+                };
+                let n = ap.commands.len();
+                let these = if n == 1 {
+                    "this command, which doesn't only read".to_string()
+                } else {
+                    format!("these {n} commands, which don't only read")
+                };
+                ui.label(format!(
+                    "It wants to run {}{times}, which sends {these}:",
+                    path.display()
+                ))
+            }
             None => ui.label("It wants to send this command, which doesn't only read:"),
         };
         ui.add_space(6.0);
-        for c in ap.commands.iter().take(SHOWN) {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "{}    {}",
-                        hex_spaced(&c.apdu),
-                        guard::name(c.target, &c.apdu)
-                    ))
-                    .monospace(),
-                )
-                .wrap(),
-            );
-        }
-        if ap.commands.len() > SHOWN {
-            ui.label(format!("... and {} more", ap.commands.len() - SHOWN));
-        }
+        // Every one, however many: the person approves what they see.
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for c in &ap.commands {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}    {}",
+                                hex_spaced(&c.apdu),
+                                guard::name(c.target, &c.apdu)
+                            ))
+                            .monospace(),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
         ui.add_space(6.0);
         ui.label(
             RichText::new(
@@ -271,6 +285,29 @@ fn agent_ui(ctx: &egui::Context, ap: &Approval, a: &mut Answer) {
             )
             .color(p.weak),
         );
+        if !ap.declared.is_empty() {
+            ui.add_space(6.0);
+            for d in &ap.declared {
+                ui.add(
+                    egui::Label::new(format!(
+                        "{} declares {} as reading: {}",
+                        d.file.display(),
+                        d.text(),
+                        d.name
+                    ))
+                    .wrap(),
+                );
+            }
+            ui.checkbox(
+                &mut ap.trust,
+                "Trust what the library declares: an agent sends these commands without asking \
+                 from now on",
+            )
+            .on_hover_text(
+                "An agent can write a library's apdustudio.json: its reading commands go without \
+                 asking only once you trust them. The settings keep them (trusted_reading).",
+            );
+        }
         ui.add_space(10.0);
         let session = ap.for_session();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -284,7 +321,7 @@ fn agent_ui(ctx: &egui::Context, ap: &Approval, a: &mut Answer) {
                         egui::Button::new(format!("Allow {name} for the session"))
                             .min_size(Vec2::new(80.0, 24.0)),
                     )
-                    .on_hover_text("This command, and the others with its CLA and INS, go without asking until ApduStudio closes")
+                    .on_hover_text("This command, and the others with its CLA and INS, go to this card without asking until ApduStudio closes")
                     .clicked()
                 {
                     a.result = Some(true);
@@ -303,7 +340,7 @@ fn agent_ui(ctx: &egui::Context, ap: &Approval, a: &mut Answer) {
 pub(super) fn about_rows(app: &ApduStudio) -> Vec<(&'static str, String)> {
     // With its version when the system says it (`stack`); its name alone otherwise. The tests
     // don't look it up: on Linux that starts pcscd.
-    let version = if app.opts.demo || cfg!(test) {
+    let version = if app.opts.demo || !app.opts.stack {
         None
     } else {
         crate::stack::version()
@@ -419,19 +456,19 @@ impl ApduStudio {
             Dialog::About => {
                 about_ui(ctx, &about_rows(self), &mut a);
                 // The service's version is looked up on a thread: look again until it's known.
-                if !self.opts.demo && !cfg!(test) && !crate::stack::known() {
+                if !self.opts.demo && self.opts.stack && !crate::stack::known() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 }
             }
         }
         match a.result {
             None => self.dialogs.push_front(d),
-            Some(ok) => self.answered(ctx, d, ok, a.third),
+            Some(ok) => self.answered(d, ok, a.third),
         }
     }
 
     /// What a dialog's answer does.
-    fn answered(&mut self, ctx: &egui::Context, d: Dialog, ok: bool, third: bool) {
+    pub(super) fn answered(&mut self, d: Dialog, ok: bool, third: bool) {
         let what = match d {
             Dialog::Confirm { what, .. } => what,
             Dialog::Form {
@@ -451,7 +488,7 @@ impl ApduStudio {
             Confirm::OpenDiscarding if ok => self.pick_and_open(),
             Confirm::QuitDiscarding if ok => {
                 self.scenario_modified = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.begin_quit();
             }
             _ => {}
         }

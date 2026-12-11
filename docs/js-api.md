@@ -47,7 +47,8 @@ export default function ({ aid }) {
 | `default` | yes | The function a run calls, once per iteration, with the parameters' values by name. It may be `async`: ApduStudio waits for it |
 
 - The module's top level runs when it is loaded: imports and declarations. A command, a question
-  or a file there is refused, with an error that says to move it into the default function.
+  or a file written there is refused, with an error that says to move it into the default
+  function: opening a script in the window, which loads it again at each save, changes nothing.
 - `meta` and `params` are read when the script is opened, so the window shows them before a run.
 - The script uses the connected card: connect first, in the window or with `--reader`. A script
   with `meta.readers` uses others too: see [Several readers](#several-readers).
@@ -80,6 +81,9 @@ answers both: a question's name is `options.name`, or its label.
 ```js
 import { reader, apdu, bytes, hex, tlv, step, expect } from "apdustudio";
 ```
+
+`version` is ApduStudio's version (`"1.6.0"`), `api` the API's (`1`): a library that needs a
+newer one can say so.
 
 ### Bytes
 
@@ -224,6 +228,16 @@ r.expect("90 00");
 if (!card.send("00 20 00 80 04 31 32 33 34").check("90 00")) console.warn("wrong PIN");
 ```
 
+**Probing.** A script that explores a card (read records until there are no more, try each SFI)
+expects errors: `{ expect: "*" }` takes any answer, so the command passes whatever its status
+word, and the script reads `sw` itself. Without it, the card's "record not found" fails the
+command and the run ends with exit code 1. `examples/js/read-records.js` reads a file this way.
+
+```js
+const r = card.send(apdu(0x00, 0xb2, record, (sfi << 3) | 4, null, 256), { expect: "*" });
+if (r.sw === 0x6a83) return; // no more records
+```
+
 ### Several readers
 
 A script that needs a second reader, a SAM's say, names its readers by alias in `meta.readers`.
@@ -255,7 +269,7 @@ export default function () {
   disconnected: their cards are left as they are in the window, as `--disconnect` says in a
   terminal. The connected card stays connected, as after any run.
 - The report, the exchanges and `--json` name each command's alias: `sam     80 8A 00 00 08`,
-  and `sam escape` for a CCID escape command in the list. The detail shows its reader.
+  and `sam reader` for a CCID escape command. The detail shows its reader.
 - The registered decoders get each command with its reader's name, so each reader has its own
   state (`context.state`), started again when its card is reset.
 
@@ -530,7 +544,7 @@ The module's own `decode` hides an import of the same name: `import * as decode 
 | `context` | Is |
 |---|---|
 | `reader`, `atr` | The reader, and the ATR of the card connected |
-| `application` | The name (AID) of the application last selected (SELECT, P1 `04`), or `undefined` |
+| `application` | The name (AID) of the application last selected (SELECT, P1 `04`), as bytes (`Uint8Array`), or `undefined` |
 | `file` | The identifier or path of the file last selected (SELECT, P1 `00` to `09`), or `undefined`; selecting an application forgets it |
 | `sfi`, `record`, `offset` | Where the command reads or writes, per ISO/IEC 7816-4: READ RECORD, UPDATE RECORD, APPEND RECORD, READ BINARY, UPDATE BINARY, WRITE BINARY |
 | `state` | An object the decoder keeps from one exchange to the next, for each reader; a new connection empties it |
@@ -604,7 +618,7 @@ overwrite anything.
 
 | Access | Allowed without asking | Otherwise |
 |---|---|---|
-| Read | The script's folder, the library folders, the output folder, a file given as a `file` parameter or answer | `--allow-read PATH`; in the window, a question at the first access, remembered while the script is open |
+| Read | The script's folder, the library folders, the output folder, a file the person gives as a `file` parameter or answer (not the script's default when no one is asked, nor an agent's parameter) | `--allow-read PATH`; in the window, a question at the first access, remembered while the script is open |
 | Write | The output folder: `--out DIR`, by default `out/` beside the script | `--allow-write PATH`; in the window, the same question |
 
 A path allowed allows what it holds. A relative path is taken from the script's folder. Each
@@ -692,7 +706,7 @@ apdustudio-cli run read-application.js --param aid=A0000000041010 --lib ~/cards 
 | `--param NAME=VALUE` | A parameter's value, or a question's answer. Unused names are warned about |
 | `--reader ALIAS=R` | The reader of an alias of `meta.readers` (see [Several readers](#several-readers)); `--reader R` keeps its meaning, the connected card's |
 | `--lib DIR` | A library folder, before those of the settings (also for `.apdu` scripts, whose decoders import) |
-| `--decoder MODULE` | A [registered decoder](#registered-decoders), before those of the settings (also for `.apdu` scripts) |
+| `--decoder MODULE` | A [registered decoder](#registered-decoders), before those of the settings (also for `.apdu` scripts): a file, from the current folder, or a module of the library folders |
 | `--no-decoders` | Not the decoders of the settings |
 | `--out DIR` | The output folder |
 | `--allow-read PATH`, `--allow-write PATH` | Paths allowed beyond the defaults |
@@ -719,8 +733,8 @@ error says what it waits for; Ctrl+C ends. `--log` holds the last run.
 |---|---|
 | 0 | No command or check failed (warnings don't fail a run) |
 | 1 | A command or a check failed (an `expect` that failed stops the run with this code) |
-| 2 | The run couldn't start: no service, reader or card, an unreadable script, a mistake in it, a parameter with no value |
-| 3 | The script stopped on an error of its own: an exception, a question with no answer, `--timeout` |
+| 2 | The run couldn't start: no service, reader or card, a script file that can't be read, a `.apdu` script with a mistake, a parameter with no value |
+| 3 | The script stopped on an error of its own, while it loads as while it runs: a syntax error, an import not found, no `export default`, an exception, a question with no answer, `--timeout` |
 | 64 | A mistake in the command line |
 
 ### JSON lines
@@ -741,15 +755,17 @@ people go to the standard error. Bytes are hex text with spaces. Each object has
 | `file` | `level` (`file`), `text` | Each file read or written |
 | `progress` | `done`, `total`, `text` | `progress()` |
 | `error` | `message`, `stack`, `file`, `line`, `column` (the script's errors); `message`, `exit` (a run that couldn't start) | On an error |
-| `summary` | `commands`, `passed`, `warnings`, `failed`, `checks_failed`, `stopped` (why, or `null`), `exit` | At the end |
+| `summary` | `commands`, `passed`, `warnings`, `failed`, `checks_failed`, `stopped` (why, or `null`), `exit` | At the end of every run, one that couldn't start too |
 | `watch` | `changed` (the file saved) | With `--watch`, before each new run |
 
-A field without a value is `null` (`response` and `sw` when there was an `error`, `step` without
-one). The fields may grow in later versions; a reader of these lines should ignore those it
-doesn't know.
+A field without a value is `null`: an exchange line has every field (`response` and `sw` when
+there was an `error`; `target`, `command` as written and `problem` alone for a command not sent,
+such as one to fill in). The fields may grow in later versions; a reader of these lines should
+ignore those it doesn't know. `apdustudio-cli readers --json` writes a line per reader: `type`
+(`reader`), `number`, `name`, `card` (`true`, `false`, or `null` when unknown), `atr`.
 
 ```json
-{"type":"exchange","iteration":1,"number":1,"step":"Challenge","target":"card","command":"00 84 00 00 08","response":"01 02 03 04 05 06 07 08 90 00","sw":"9000","ms":3.2,"expected":null,"verdict":"passed","problem":null}
+{"type":"exchange","iteration":1,"number":1,"step":"Challenge","target":"card","reader":null,"command":"00 84 00 00 08","plain":null,"response":"01 02 03 04 05 06 07 08 90 00","sw":"9000","ms":3.2,"error":null,"expected":null,"verdict":"passed","problem":null}
 {"type":"summary","commands":1,"passed":1,"warnings":0,"failed":0,"checks_failed":0,"stopped":null,"exit":0}
 ```
 
@@ -778,12 +794,15 @@ RangeError: P1 isn't a byte: 256
 ## Editors
 
 ```sh
-apdustudio-cli init [DIR]
+apdustudio-cli init [DIR] [--lib LIB]...
 ```
 
 writes `apdustudio.d.ts` and, if there is none, a `jsconfig.json` into DIR (by default the
 current folder). VS Code then completes the API and, with `// @ts-check` at the top of a script,
-checks it. TypeScript itself isn't run: write JavaScript, with JSDoc types where they help.
+checks it. With `--lib`, `jsconfig.json` maps the imports that aren't files to the library
+folders (`compilerOptions.paths`), as ApduStudio looks them up, so the libraries' modules are
+completed and checked too; a `jsconfig.json` already there is kept, and `init` says what to add
+to it. TypeScript itself isn't run: write JavaScript, with JSDoc types where they help.
 
 In the window, a script opens in:
 
@@ -813,12 +832,26 @@ import { selectApplication } from "./common.js";     // beside the script
 import { environment } from "calypso/intercode.js"; // in a library folder
 ```
 
+[examples/js/lib/demo/](../examples/js/lib/demo/) is one, for the demo card (`--demo`): a module
+of its commands (`card.js`), a tag dictionary (`tags.js`), a registered decoder (`decoder.js`)
+and the reading command it declares (`apdustudio.json`). `examples/js/use-library.js` imports
+it as `demo/card.js`:
+
+```sh
+apdustudio-cli run examples/js/use-library.js --demo --lib examples/js/lib \
+  --decoder examples/js/lib/demo/decoder.js
+```
+
 - A relative import (`./`, `../`) is taken from the importing module's folder; `.js` and
   `/index.js` may be left out.
 - Any other name is looked up in the library folders, in order: `--lib DIR` first, then the
   folders set in the window's Script panel (kept in `ApduStudio.toml` as
   `libraries = [...]`).
 - A library imports `apdustudio` and its modules as a script does.
+- The imports at the top of a module are part of the code and need no permission. An
+  `import()` made while the code runs (in the console, say) reads as the script does, as in
+  Deno: in its folder, the library folders and the places allowed (`--allow-read`, or the
+  person's answer in the window).
 
 ### Reading commands
 
@@ -840,5 +873,12 @@ at the top of a library folder or in one of its direct subfolders:
   except in INS.
 - `name` names the command for the person and the agent; by default, its bytes and the
   library's folder.
-- Declare only commands that read: an agent sends those without asking.
-- A file with a mistake declares nothing; the `readers` tool says what is wrong.
+- Declare only commands that read. An agent sends them without asking once the person trusts
+  them: when the window asks the approval of one of them, a box trusts what the library
+  declares, and the settings keep it (`trusted_reading`). Until then they are asked like any
+  other command, and refused without the window. An agent can write the file: this is why.
+- A declaration can't cover the interindustry classes (`00` to `1F`, `40` to `7F`) or class
+  `FF`: ISO/IEC 7816-4 and PC/SC say which of their commands read. Nor is `out/` read, where
+  scripts write.
+- A file with a mistake declares nothing; the `readers` tool says what is wrong, and which
+  declarations aren't trusted yet.

@@ -23,7 +23,7 @@ export default function () {
   }
   // 63Cx: wrong, x tries left. The command counts as passed: it answered as a card should.
   if (r.check("63 C?")) {
-    const left = r.sw & 0x0f;
+    const left = (r.sw2 ?? 0) & 0x0f;
     console.warn(`Wrong PIN: ${left} tr${left === 1 ? "y" : "ies"} left.`);
     if (left <= 1 && !confirm("One try left: go on?", { name: "goOn", default: false })) return;
   } else {

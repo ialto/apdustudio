@@ -61,13 +61,13 @@ pub struct Command {
     pub description: String,
     /// The expected answer, if any (`expect:`).
     pub expected: Option<String>,
-    /// The command holds a placeholder, to fill in before it can be sent.
-    pub incomplete: bool,
     /// The alias of the reader it goes to, in a script with several readers: the report names
     /// it in place of `card`.
     pub reader: Option<String>,
     /// The control code of a CCID escape command; None: the one the reader lists.
     pub code: Option<u32>,
+    /// The comment lines written before it in its file (`# ...`), which Save writes back.
+    pub comments: Vec<String>,
 }
 
 impl Command {
@@ -75,9 +75,13 @@ impl Command {
         Command {
             target,
             text: text.to_string(),
-            incomplete: has_placeholder(text),
             ..Command::default()
         }
+    }
+
+    /// The command holds a placeholder, to fill in before it can be sent.
+    pub fn incomplete(&self) -> bool {
+        has_placeholder(&self.text)
     }
 }
 
@@ -88,6 +92,10 @@ pub struct Scenario {
     pub atr_expected: Option<String>,
     /// The file held more than `MAX_COMMANDS` commands: only the first ones were read.
     pub too_many: bool,
+    /// The comment lines before the first keyword line (and before `atr:`), and after the last
+    /// command: Save writes them back where they were.
+    pub head: Vec<String>,
+    pub tail: Vec<String>,
 }
 
 /// Why a script couldn't be read: the line (counted from 1) and what is wrong with it.
@@ -192,13 +200,25 @@ pub fn parse(content: &str) -> Result<Scenario, ParseError> {
     let mut header = false;
     let mut step: Option<(usize, String)> = None;
     let mut open = Open::None;
+    // The last line of the value being built: its errors are said there.
+    let mut end = 0;
+    // The comments read since the last keyword line, for the next one.
+    let mut comments: Vec<String> = Vec::new();
     let err = |line: usize, message: String| Err(ParseError { line, message });
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     for (n, raw) in content.lines().enumerate() {
         let line = n + 1;
         let raw = raw.trim_end();
         let text = raw.trim_start();
         if text.is_empty() || text.starts_with('#') {
+            // The value above is complete: check it now.
+            if let Err(m) = close(&sc, open) {
+                return err(end, m);
+            }
             open = Open::None;
+            if !text.is_empty() {
+                comments.push(text.to_string());
+            }
             continue;
         }
         if !header {
@@ -224,6 +244,7 @@ pub fn parse(content: &str) -> Result<Scenario, ParseError> {
             header = true;
             continue;
         }
+        end = line;
         if raw.starts_with([' ', '\t']) {
             // The line above goes on.
             let more = format!(" {text}");
@@ -273,6 +294,7 @@ pub fn parse(content: &str) -> Result<Scenario, ParseError> {
                 if sc.atr_expected.is_some() {
                     return err(line, "a second atr: line".into());
                 }
+                sc.head.append(&mut comments);
                 sc.atr_expected = Some(value);
                 open = Open::Atr;
             }
@@ -295,6 +317,11 @@ pub fn parse(content: &str) -> Result<Scenario, ParseError> {
                 };
                 let mut c = Command::new(target, &value);
                 c.description = step.take().map(|(_, s)| s).unwrap_or_default();
+                if sc.commands.is_empty() && sc.atr_expected.is_none() {
+                    // Before the first keyword line: the file's own.
+                    sc.head.append(&mut comments);
+                }
+                c.comments = std::mem::take(&mut comments);
                 sc.commands.push(c);
                 open = Open::Command;
             }
@@ -307,7 +334,10 @@ pub fn parse(content: &str) -> Result<Scenario, ParseError> {
                     Some(c) if c.expected.is_some() => {
                         return err(line, "a second expect: for the same command".into())
                     }
-                    Some(c) => c.expected = Some(value),
+                    Some(c) => {
+                        c.expected = Some(value);
+                        c.comments.append(&mut comments);
+                    }
                 }
                 open = Open::Expect;
             }
@@ -325,14 +355,32 @@ pub fn parse(content: &str) -> Result<Scenario, ParseError> {
             format!("empty: a script starts with \"{HEADER} {VERSION}\""),
         );
     }
-    let last = content.lines().count();
     if let Err(m) = close(&sc, open) {
-        return err(last, m);
+        return err(end, m);
     }
     if let Some((line, _)) = step {
         return err(line, "step: without a command after it".into());
     }
+    sc.tail = comments;
     Ok(sc)
+}
+
+/// Checks that the script can be written and read back: what is wrong, by row (from 1).
+pub fn check(sc: &Scenario) -> Result<(), String> {
+    if let Some(a) = &sc.atr_expected {
+        check_expected(a).map_err(|m| format!("atr: {m}"))?;
+    }
+    for (i, c) in sc.commands.iter().enumerate() {
+        let row = i + 1;
+        check_command(&c.text).map_err(|m| format!("row {row}: {}: {m}", c.target.keyword()))?;
+        if let Some(e) = &c.expected {
+            check_expected(e).map_err(|m| format!("row {row}: expect: {m}"))?;
+        }
+        if c.description.contains('\n') || c.text.contains('\n') {
+            return Err(format!("row {row}: a line break"));
+        }
+    }
+    Ok(())
 }
 
 /// Checks the value of the keyword line `open` once its continuation lines are read.
@@ -358,17 +406,30 @@ fn close(sc: &Scenario, open: Open) -> Result<(), String> {
 
 pub fn load(path: &Path) -> Result<Scenario, LoadError> {
     let bytes = std::fs::read(path).map_err(LoadError::Io)?;
-    parse(&String::from_utf8_lossy(&bytes)).map_err(LoadError::Parse)
+    // A file that isn't UTF-8 is read as Latin-1, whose characters Save keeps.
+    let text = match String::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) => e.into_bytes().iter().map(|&b| char::from(b)).collect(),
+    };
+    parse(&text).map_err(LoadError::Parse)
 }
 
 /// The script as text.
 pub fn to_text(sc: &Scenario) -> String {
     let mut out = format!("{HEADER} {VERSION}\n");
+    let comments = |out: &mut String, lines: &[String]| {
+        for l in lines {
+            out.push_str(l.trim());
+            out.push('\n');
+        }
+    };
+    comments(&mut out, &sc.head);
     if let Some(a) = &sc.atr_expected {
-        out.push_str(&format!("\natr: {}\n", a.trim()));
+        out.push_str(&format!("atr: {}\n", a.trim()));
     }
     for c in &sc.commands {
         out.push('\n');
+        comments(&mut out, &c.comments);
         if !c.description.trim().is_empty() {
             out.push_str(&format!("step: {}\n", c.description.trim()));
         }
@@ -377,11 +438,16 @@ pub fn to_text(sc: &Scenario) -> String {
             out.push_str(&format!("expect: {}\n", e.trim()));
         }
     }
+    if !sc.tail.is_empty() {
+        out.push('\n');
+        comments(&mut out, &sc.tail);
+    }
     out
 }
 
+/// Writes the script, through a temporary file: a failed write leaves the file as it was.
 pub fn save(path: &Path, sc: &Scenario) -> std::io::Result<()> {
-    std::fs::write(path, to_text(sc))
+    crate::settings::write_atomic(path, to_text(sc).as_bytes())
 }
 
 pub enum HexError {
@@ -409,15 +475,34 @@ pub fn parse_hex(text: &str) -> Result<Vec<u8>, HexError> {
         .collect())
 }
 
-/// Bytes as hex with a space between them: "90 00".
+/// Bytes as hex with a space between them: "90 00". The one way ApduStudio writes bytes for
+/// a person, wherever it does.
 pub fn hex_spaced(bytes: &[u8]) -> String {
-    let parts: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
-    parts.join(" ")
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 3);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        let _ = write!(s, "{b:02X}");
+    }
+    s
 }
 
 /// Bytes as hex without spaces: "9000".
 pub fn hex_compact(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02X}");
+    }
+    s
+}
+
+/// Whether `p` is a JavaScript script (`.js`, `.mjs`), not a `.apdu` one.
+pub fn is_js(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs"))
 }
 
 fn bytes(n: usize) -> String {
@@ -504,8 +589,8 @@ mod tests {
         assert_eq!(c.expected.as_deref(), Some("90 00"));
         assert_eq!(sc.commands[1].target, Target::Reader);
         assert_eq!(sc.commands[1].description, "");
-        assert!(sc.commands[2].incomplete);
-        assert!(!sc.commands[0].incomplete);
+        assert!(sc.commands[2].incomplete());
+        assert!(!sc.commands[0].incomplete());
     }
 
     #[test]
@@ -523,6 +608,20 @@ mod tests {
     #[test]
     fn mistakes_name_their_line() {
         let bad = |body: &str| parse(&script(body)).expect_err(body);
+        // Before a blank line or a comment too, at the value's last line.
+        let e = bad("card: 00 A4 0\n\ncard: 00 84 00 00 08\n");
+        assert_eq!(
+            (e.line, e.message.as_str()),
+            (2, "card: an odd number of hex digits")
+        );
+        let e = bad("atr: 3B ZZ\n# the card\ncard: 00 84 00 00 08\n");
+        assert_eq!(e.line, 2);
+        assert!(e.message.starts_with("atr: "), "{}", e.message);
+        let e = bad("card: 00 84\nexpect: 90\n  0\n\n");
+        assert_eq!(
+            (e.line, e.message.as_str()),
+            (4, "expect: an odd number of digits")
+        );
         assert_eq!(bad("card: 00A4\ncrad: 00\n").line, 3);
         assert!(bad("crad: 00\n").message.contains("unknown keyword"));
         assert!(bad("card: 00 A4 0\n").message.contains("odd number"));
@@ -565,6 +664,53 @@ mod tests {
         let again = parse(&text).expect("written text reads");
         assert_eq!(again.atr_expected, sc.atr_expected);
         assert_eq!(again.commands, sc.commands);
+    }
+
+    #[test]
+    fn save_keeps_the_comments() {
+        // The demo script, as ApduStudio writes it, comes back the same.
+        let demo = include_str!("../examples/demo.apdu").replace("\r\n", "\n");
+        let sc = parse(&demo).expect("the demo script reads");
+        assert!(sc.head[0].starts_with("# A script for the demo card"));
+        assert_eq!(to_text(&sc), demo);
+        // Comments before a command go with it, those at the end stay there.
+        let mut sc = parse(&script(
+            "# the file\n\nstep: One\ncard: 00 84 00 00 08\n\n# before two\ncard: 00 B0 00 00 00\n\
+             # between\nexpect: 90 00\n\n# the end\n",
+        ))
+        .expect("valid");
+        assert_eq!(sc.head, ["# the file"]);
+        assert_eq!(sc.commands[1].comments, ["# before two", "# between"]);
+        assert_eq!(sc.tail, ["# the end"]);
+        sc.commands.swap(0, 1);
+        let text = to_text(&sc);
+        assert!(
+            text.contains("# the file\n\n# before two\n# between\ncard: 00 B0 00 00 00\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("card: 00 84 00 00 08\n\n# the end\n"),
+            "{text}"
+        );
+        // A file in Latin-1, and one with a byte order mark.
+        let path = crate::settings::tests::temp_file("latin1").with_file_name("t.apdu");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            b"apdustudio-script 1\nstep: S\xE9lection\ncard: 00 A4 00 00\n",
+        )
+        .unwrap();
+        let sc = load(&path).expect("Latin-1 reads");
+        assert_eq!(sc.commands[0].description, "Sélection");
+        save(&path, &sc).unwrap();
+        assert_eq!(load(&path).unwrap().commands[0].description, "Sélection");
+        std::fs::write(&path, "\u{FEFF}apdustudio-script 1\ncard: 00 84 00 00 08\n").unwrap();
+        assert_eq!(load(&path).unwrap().commands.len(), 1);
+        // What can't be read back isn't written.
+        let mut sc = Scenario::default();
+        sc.commands.push(Command::new(Target::Card, "00 84"));
+        sc.commands.push(Command::new(Target::Card, ""));
+        assert_eq!(check(&sc), Err("row 2: card: no bytes to send".into()));
     }
 
     #[test]

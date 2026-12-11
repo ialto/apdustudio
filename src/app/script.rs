@@ -51,11 +51,7 @@ fn extra_atrs(rd: &Readers) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Whether `p` is a JavaScript script.
-pub(super) fn is_js(p: &Path) -> bool {
-    p.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs"))
-}
+pub(super) use crate::scenario::is_js;
 
 /// How often the open script's file is looked at, to read it again once saved.
 const RELOAD_POLL: Duration = Duration::from_millis(500);
@@ -639,15 +635,10 @@ impl ApduStudio {
             .collect();
         if others.len() < aliases.len() - 1 {
             return Err(format!(
-                "the script uses {} readers ({}), and {} has {} other than {connected}: plug \
-                 one in, then Refresh",
+                "the script uses {} readers ({}), and this computer has {} other than \
+                 {connected}: plug one in, then Refresh",
                 aliases.len(),
                 aliases.join(", "),
-                if cfg!(test) {
-                    "the system"
-                } else {
-                    "this computer"
-                },
                 others.len()
             ));
         }
@@ -785,12 +776,11 @@ impl ApduStudio {
                 let system = system.as_mut().ok_or(card::NO_CONNECTION)?;
                 let rd = readers.as_mut().ok_or(NO_RUN)?;
                 let info = rd.reconnect(system.as_mut(), card, alias.as_deref(), how)?;
-                let protocol = card
-                    .as_ref()
-                    .and_then(|c| c.status().ok())
-                    .and_then(|s| s.protocol)
-                    .map(|p| format!("{p:?}"))
-                    .unwrap_or_else(|| "undefined".into());
+                let protocol = card::protocol_name(
+                    card.as_ref()
+                        .and_then(|c| c.status().ok())
+                        .and_then(|s| s.protocol),
+                );
                 Ok((info, rd.label(alias.as_deref()), rd.first.clone(), protocol))
             },
             move |app: &mut ApduStudio, answer| {
@@ -863,8 +853,7 @@ impl ApduStudio {
                         app.js_note(&text);
                         app.transcript.note(Level::Info, text);
                         if first {
-                            app.card_open = false;
-                            app.card_info = None;
+                            app.closed();
                         }
                         let _ = reply.send(Ok(()));
                     }
@@ -899,6 +888,8 @@ impl ApduStudio {
                     let (ex, done) = session.send(&cmd, link, &mut |l| lines.push(l.to_string()));
                     (ex, done, name)
                 });
+                // Written as it comes (`lines`): not kept whole.
+                session.forget_report();
                 (session, sent, lines, cmd)
             },
             move |app: &mut ApduStudio, answer| {

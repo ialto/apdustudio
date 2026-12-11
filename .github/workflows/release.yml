@@ -66,6 +66,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The files' SHA-256, published beside them (sha256sum -c SHA256SUMS.txt checks).
+          (cd dist && sha256sum ApduStudio-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -l dist
           .github/scripts/changelog-section.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" dist/* \

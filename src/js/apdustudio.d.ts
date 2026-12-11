@@ -1,4 +1,4 @@
-// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.4.0).
+// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.6.0).
 // `apdustudio-cli init` writes this file with a jsconfig.json, so an editor such as VS Code
 // completes and checks scripts (add `// @ts-check` at the top of a script).
 // Reference: https://github.com/ialto/apdustudio/blob/main/docs/js-api.md
@@ -236,7 +236,7 @@ declare module "apdustudio" {
     /** By default, the connection's. */
     share?: "shared" | "exclusive" | "direct";
     /** By default, the connection's. */
-    protocol?: "T0" | "T1" | "any";
+    protocol?: "T0" | "T1" | "any" | "t0" | "t1";
   }
 
   /** A reader and the card in it. */

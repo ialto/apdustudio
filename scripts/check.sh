@@ -33,6 +33,10 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 .github/scripts/changelog-section.sh "$version" > /dev/null
 echo "CHANGELOG.md has a section for $version"
 
+step "third-party notices"
+# The release archives ship THIRD-PARTY-NOTICES.txt: it must follow Cargo.lock.
+if python3 --version > /dev/null 2>&1; then py=python3; else py=python; fi
+"$py" .github/scripts/third-party-notices.py --check
 step "format"
 cargo fmt --all -- --check
 

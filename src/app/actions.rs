@@ -11,10 +11,9 @@ use super::transcript::{hex, Channel, Level, Verdict};
 use super::{ApduStudio, CardInfo, RowResult};
 use crate::card;
 use crate::card::ExchangeError;
-use crate::iso;
 use crate::reader::{self, CardStatus, Disp, Proto, Share, State};
-use crate::runner::{time_taken, Mark};
-use crate::scenario::{self, HexError};
+use crate::runner::{self, time_taken, Mark};
+use crate::scenario::{self, HexError, Target};
 use crate::worker::{Devices, WorkerError};
 
 /// What the reader thread found when asked for the reader list.
@@ -147,7 +146,10 @@ impl ApduStudio {
             if app.readers.is_empty() {
                 app.status = NO_READER.to_string();
             } else {
-                app.reader = Some(0);
+                // The reader of the last session, when it is there.
+                let last = app.settings.last_reader.as_ref();
+                let i = last.and_then(|r| app.readers.iter().position(|n| n == r));
+                app.reader = Some(i.unwrap_or(0));
                 app.status = format!("Reader: {}", app.reader_name());
                 if app.opts.demo {
                     // The simulated card is always there: connect at once.
@@ -172,27 +174,36 @@ impl ApduStudio {
                         return;
                     }
                     let listed = app.apply_listing(l.readers);
+                    let kept = app.readers.iter().position(|n| *n == before);
+                    // The reader in use went (unplugged): its connection, or the wait for a
+                    // card in it, goes with it, not to another reader.
+                    if kept.is_none() && (app.card_open || app.waiting.is_some()) {
+                        app.let_go();
+                        app.transcript.note(
+                            Level::Warning,
+                            format!("{before} is no longer listed: its connection is closed."),
+                        );
+                    }
                     if app.readers.is_empty() {
                         app.reader = None;
                         if listed {
                             app.message(NO_READER);
                         }
                     } else {
-                        let i = app.readers.iter().position(|n| *n == before).unwrap_or(0);
-                        app.reader = Some(i);
+                        app.reader = Some(kept.unwrap_or(0));
                         app.status = format!("{} reader(s) found.", app.readers.len());
                     }
                 }
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             });
     }
 
-    /// Uses reader `choice`. A connection to another reader is closed first.
-    pub(super) fn choose_reader(&mut self, choice: usize) {
-        if self.reader != Some(choice) && self.card_open {
-            self.card_open = false;
-            self.card_info = None;
-            self.waiting = None;
+    /// Closes the connection, or stops waiting for a card: the card is left as it is.
+    pub(super) fn let_go(&mut self) {
+        let open = self.card_open;
+        self.closed();
+        self.waiting = None;
+        if open {
             self.worker.call(
                 |d| {
                     if let Some(c) = d.card.take() {
@@ -201,6 +212,14 @@ impl ApduStudio {
                 },
                 |_: &mut ApduStudio, _| {},
             );
+        }
+    }
+
+    /// Uses reader `choice`. A connection to another reader is closed first, and waiting for
+    /// a card in it stops.
+    pub(super) fn choose_reader(&mut self, choice: usize) {
+        if self.reader != Some(choice) && (self.card_open || self.waiting.is_some()) {
+            self.let_go();
         }
         self.reader = Some(choice);
         self.status = format!("Reader: {}", self.reader_name());
@@ -304,8 +323,12 @@ impl ApduStudio {
         proto: Proto,
     ) {
         match r {
-            Err(e) => self.status = e.to_string(),
+            Err(e) => self.reader_failed(&e),
             Ok(Connect::NoService) => self.message(NO_SERVICE),
+            // Reconnect, the card taken out again: the connection stays as it was, lost.
+            Ok(Connect::Waiting) if self.card_open => {
+                self.status = format!("The card isn't back in {name}: Reconnect once it is.");
+            }
             Ok(Connect::Waiting) => {
                 self.card_seen = false;
                 self.last_presence_check = None;
@@ -315,14 +338,12 @@ impl ApduStudio {
             Ok(Connect::Connected { elapsed, status }) => {
                 self.card_removed = false;
                 let atr = status.as_ref().map(|s| s.atr.clone()).unwrap_or_default();
-                let protocol = status
-                    .and_then(|s| s.protocol)
-                    .map(|p| format!("{:?}", p))
-                    .unwrap_or_else(|| "undefined".to_string());
+                let protocol = card::protocol_name(status.and_then(|s| s.protocol));
                 self.card_open = true;
                 self.transcript.note_connected(
                     format!(
-                        "Connected to {name} ({share:?}, protocol {protocol})\nATR {}",
+                        "{}\nATR {}",
+                        card::connection_text(name, share, &protocol),
                         hex(&atr)
                     ),
                     name,
@@ -336,7 +357,14 @@ impl ApduStudio {
                 });
                 self.status = format!("Connected ({})", time_taken(elapsed));
                 let l = format!(
-                    "Connected to {name} ({share:?}, {proto:?}), ATR {}{}\n",
+                    "{}, ATR {}{}\n",
+                    card::connection_text(
+                        name,
+                        share,
+                        self.card_info
+                            .as_ref()
+                            .map_or("undefined", |c| c.protocol.as_str())
+                    ),
                     scenario::hex_spaced(
                         &self
                             .card_info
@@ -350,8 +378,7 @@ impl ApduStudio {
             }
             Ok(Connect::Failed(e)) => {
                 // The previous connection, if any, was closed before connecting.
-                self.card_open = false;
-                self.card_info = None;
+                self.closed();
                 self.status = card::error_text(e);
                 self.transcript
                     .note(Level::Error, format!("Connect failed: {}", self.status));
@@ -387,9 +414,7 @@ impl ApduStudio {
             },
             move |app: &mut ApduStudio, r| match r {
                 Ok(Ok(elapsed)) => {
-                    app.card_open = false;
-                    app.card_info = None;
-                    app.card_removed = false;
+                    app.closed();
                     app.transcript
                         .note(Level::Info, format!("Disconnected ({mode:?})"));
                     app.status = format!("Disconnected ({})", time_taken(elapsed));
@@ -402,11 +427,10 @@ impl ApduStudio {
                         .note(Level::Error, format!("Disconnect failed: {}", app.status));
                 }
                 Ok(Err(None)) => {
-                    app.card_open = false;
-                    app.card_info = None;
+                    app.closed();
                     app.message(card::NO_CONNECTION);
                 }
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             },
         );
     }
@@ -451,7 +475,7 @@ impl ApduStudio {
                 }
                 Ok(Some(Err(e))) => app.status = card::error_text(e),
                 Ok(None) => app.message(NO_SERVICE),
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             },
         );
     }
@@ -465,10 +489,7 @@ impl ApduStudio {
             |app: &mut ApduStudio, r| match r {
                 Ok(Some(Ok(st))) => {
                     let s = st.status;
-                    let protocol = st
-                        .protocol
-                        .map(|p| format!("{:?}", p))
-                        .unwrap_or_else(|| "undefined".into());
+                    let protocol = card::protocol_name(st.protocol);
                     let reader = app
                         .reader
                         .and_then(|i| app.readers.get(i))
@@ -497,19 +518,14 @@ impl ApduStudio {
                     app.status = "Card state read.".into();
                 }
                 Ok(Some(Err(e))) => {
-                    if matches!(e, reader::Error::RemovedCard | reader::Error::ResetCard) {
-                        app.message(
-                            "The card was removed or reset since the connection: connect again.",
-                        );
-                    }
+                    app.card_gone(e);
                     app.status = card::error_text(e);
                 }
                 Ok(None) => {
-                    app.card_open = false;
-                    app.card_info = None;
+                    app.closed();
                     app.need_card();
                 }
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             },
         );
     }
@@ -547,7 +563,7 @@ impl ApduStudio {
                     card::error_text(e)
                 )),
                 Ok(Err(None)) => app.message(NO_SERVICE),
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             },
         );
     }
@@ -583,7 +599,7 @@ impl ApduStudio {
                         Verdict::Unchecked,
                     );
                 }
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             },
         );
     }
@@ -650,32 +666,41 @@ impl ApduStudio {
         }
     }
 
+    /// Says what to do when `e` means the card was taken out or reset since the connection:
+    /// every command fails until it connects again.
+    pub(super) fn card_gone(&mut self, e: reader::Error) {
+        if matches!(e, reader::Error::RemovedCard | reader::Error::ResetCard) {
+            self.message("The card was removed or reset since the connection: connect again.");
+        }
+    }
+
     /// Checks the response against the expected one of the list command it came from (`row`).
     /// A list command with no expected answer is judged by its status word, as in a run
     /// (`runner::Mark`); a command typed in the command line isn't judged.
+    /// The judgement and its words are a run's (`runner::mismatch`, `runner::unexpected`).
     fn check_expected(&mut self, row: Option<usize>, expected: Option<String>, resp: &[u8]) {
         let Some(exp) = expected else {
             let Some(i) = row else {
                 return;
             };
-            let mark = match (iso::level_of(resp), iso::sw_problem(resp)) {
-                (Some(iso::SwLevel::Error), Some(problem)) => {
+            let mark = match runner::unexpected(Target::Card, resp) {
+                Some((Mark::Failed, problem)) => {
                     self.log(&format!("failed  {problem}\n"));
                     self.transcript.set_last_verdict(Verdict::Failed(problem));
                     Mark::Failed
                 }
-                (Some(iso::SwLevel::Warning), Some(problem)) => {
+                Some((mark, problem)) => {
                     self.log(&format!("warning {problem}\n"));
-                    Mark::Warning
+                    mark
                 }
-                _ => Mark::Passed,
+                None => Mark::Passed,
             };
             self.set_row_result(i, mark, sw_text(resp));
             return;
         };
         let l = format!("expect  {}\n", exp.trim());
         self.log(&l);
-        match scenario::compare(&exp, resp) {
+        match runner::mismatch(&exp, resp, Target::Card, false) {
             None => {
                 self.transcript.set_last_verdict(Verdict::Passed);
                 if let Some(i) = row {
@@ -686,8 +711,7 @@ impl ApduStudio {
                 let l = format!("failed  {err}\n");
                 self.log(&l);
                 self.status = format!("Not the expected answer ({}): {err}", exp.trim());
-                self.transcript
-                    .set_last_verdict(Verdict::Failed(format!("expected {}: {err}", exp.trim())));
+                self.transcript.set_last_verdict(Verdict::Failed(err));
                 if let Some(i) = row {
                     self.set_row_result(i, Mark::Failed, sw_text(resp));
                 }
@@ -712,7 +736,7 @@ impl ApduStudio {
         }
         if self
             .current_list_command()
-            .map(|c| c.incomplete)
+            .map(|c| c.incomplete())
             .unwrap_or(false)
         {
             self.message(format!("Not sent: {}.", crate::runner::PLACEHOLDER));
@@ -737,6 +761,15 @@ impl ApduStudio {
                 },
             },
             move |app: &mut ApduStudio, r| {
+                // A card taken out or reset since the connection fails every command: say what
+                // to do, as Card state does.
+                if let Ok(card::Followed {
+                    answer: Err(ExchangeError::Reader(e)),
+                    ..
+                }) = &r
+                {
+                    app.card_gone(*e);
+                }
                 let e = match r {
                     Ok(f) if f.legs.len() > 1 => {
                         // Every command sent is shown; the whole answer is what's checked.
@@ -842,7 +875,7 @@ impl ApduStudio {
         let Some(c) = self.scenario.commands.get(i) else {
             return;
         };
-        if c.incomplete {
+        if c.incomplete() {
             self.message(format!("Not sent: {}.", crate::runner::PLACEHOLDER));
             return;
         }
@@ -883,11 +916,10 @@ impl ApduStudio {
                 }
                 Ok(Some((r, d, None))) => app.escaped(r, d, sent, text, row, expected),
                 Ok(None) => {
-                    app.card_open = false;
-                    app.card_info = None;
+                    app.closed();
                     app.need_card();
                 }
-                Err(e) => app.status = e.to_string(),
+                Err(e) => app.reader_failed(&e),
             },
         );
     }
@@ -912,15 +944,12 @@ impl ApduStudio {
                 self.status = format!("Answer received ({})", time_taken(d));
                 let mismatch = expected.as_ref().and_then(|e| {
                     l.push_str(&format!("expect  {}\n", e.trim()));
-                    scenario::compare(e, &resp)
+                    runner::mismatch(e, &resp, Target::Reader, false)
                 });
                 let verdict = match (&expected, &mismatch) {
                     (_, Some(why)) => {
                         l.push_str(&format!("failed  {why}\n"));
-                        Verdict::Failed(format!(
-                            "expected {}: {why}",
-                            expected.as_deref().unwrap_or_default().trim()
-                        ))
+                        Verdict::Failed(why.clone())
                     }
                     (Some(_), None) => Verdict::Passed,
                     (None, None) => Verdict::Unchecked,
@@ -989,16 +1018,30 @@ impl ApduStudio {
             let reader = name.clone();
             self.worker.call_quiet(
                 move |d| {
-                    d.system
+                    let st = d
+                        .system
                         .as_mut()
-                        .and_then(|s| s.reader_states(std::slice::from_ref(&reader)).ok())
-                        .and_then(|st| st.into_iter().next())
-                        .and_then(|r| reader::card_present(r.state).map(|p| (p, r.atr)))
-                },
-                move |app: &mut ApduStudio, r| {
-                    if let Ok(Some((present, atr))) = r {
-                        app.observed(&name, present, atr);
+                        .map(|s| s.reader_states(std::slice::from_ref(&reader)));
+                    match st {
+                        Some(Err(e)) => Err(e),
+                        st => Ok(st
+                            .and_then(Result::ok)
+                            .and_then(|st| st.into_iter().next())
+                            .and_then(|r| reader::card_present(r.state).map(|p| (p, r.atr)))),
                     }
+                },
+                move |app: &mut ApduStudio, r| match r {
+                    Ok(Ok(Some((present, atr)))) => app.observed(&name, present, atr),
+                    // Unplugged while the window waits for a card in it: the wait ends, else
+                    // it would last until the person stops it, and the agent's calls with it.
+                    Ok(Err(reader::Error::UnknownReader | reader::Error::ReaderUnavailable))
+                        if app.waiting.is_some() && app.reader_name() == name =>
+                    {
+                        app.let_go();
+                        app.status = format!("{name} is no longer there: no more waiting.");
+                        app.transcript.note(Level::Warning, app.status.clone());
+                    }
+                    _ => {}
                 },
             );
         }

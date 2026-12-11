@@ -7,7 +7,7 @@
 //! service and connection for the call. Its exchanges show as they go, the commands that don't
 //! only read wait for the person's approval, and Esc (or Stop) stops the call.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -17,10 +17,11 @@ use serde_json::{json, Map, Value};
 
 use super::transcript::{Body, Channel, Level, Verdict};
 use super::{ApduStudio, CardInfo};
-use crate::cli::mcp::{known, Ask, Card, Local, Watch};
+use crate::cli::mcp::{known, Ask, Card, Hosted, Local, Watch};
 use crate::js::host::Outgoing;
 use crate::mcp::channel::{self, Stream};
 use crate::mcp::{guard, Cancel, Reply, Tools};
+use crate::runner::{self, ExchangeRecord};
 use crate::scenario::{hex_spaced, parse_hex, Target};
 use crate::worker::WorkerError;
 
@@ -38,6 +39,8 @@ pub(super) enum Incoming {
     Call(Call),
     /// The agent cancelled its call (its id).
     Cancel(String),
+    /// The program that sent the call ended before its answer (its id): the call stops.
+    Gone(String),
 }
 
 /// The call on the reader thread.
@@ -49,6 +52,10 @@ struct Current {
     reply: Sender<Value>,
     /// Lines of the call showed in the exchanges.
     shown: bool,
+    /// The number of its last exchange in the window's: `send` gives it to the agent.
+    exchange: Option<u64>,
+    /// Where its exchanges came from, as the `exchanges` tool says it ("run x.js").
+    source: String,
     /// The agent cancelled the call (its client's time limit, for one), not the person.
     by_agent: bool,
 }
@@ -62,6 +69,8 @@ const CANCELLED_BY_AGENT: &str = "the agent cancelled the call before the person
 /// Commands that don't only read, from the reader thread, which waits for the answer.
 struct Asked {
     script: Option<PathBuf>,
+    /// How many times the script runs.
+    times: u32,
     commands: Vec<Outgoing>,
     reply: Sender<Result<(), String>>,
 }
@@ -70,7 +79,13 @@ struct Asked {
 pub(super) struct Approval {
     pub(super) client: String,
     pub(super) script: Option<PathBuf>,
+    /// How many times the script runs (`iterations`).
+    pub(super) times: u32,
     pub(super) commands: Vec<Outgoing>,
+    /// What the libraries declare as reading among the commands, not trusted yet.
+    pub(super) declared: Vec<guard::Declared>,
+    /// Whether the person trusts those declarations from now on (a box in the dialog).
+    pub(super) trust: bool,
     reply: Sender<Result<(), String>>,
 }
 
@@ -125,8 +140,11 @@ pub(super) struct AgentState {
     pub(super) client: Option<String>,
     /// The card commands the person allowed for the session: CLA and INS.
     approved: HashSet<(u8, u8)>,
-    /// The exchanges the agent's calls made, by their entry in the transcript.
-    entries: HashSet<u64>,
+    /// The ATR of the card they were allowed for: another card asks again.
+    approved_atr: Option<Vec<u8>>,
+    /// The exchanges the agent's calls made, by their entry in the transcript: the call that
+    /// made each ("send", "run x.js") and its record, as the `exchanges` tool gives them.
+    entries: HashMap<u64, (String, ExchangeRecord)>,
     ctx: Option<egui::Context>,
 }
 
@@ -149,7 +167,8 @@ impl Default for AgentState {
             channel: None,
             client: None,
             approved: HashSet::new(),
-            entries: HashSet::new(),
+            approved_atr: None,
+            entries: HashMap::new(),
             ctx: None,
         }
     }
@@ -181,13 +200,30 @@ fn serve_connection(mut s: Stream, tx: Sender<Incoming>, ctx: Option<egui::Conte
                     .to_string(),
                 reply,
             };
+            let id = call.id.clone();
             if tx.send(Incoming::Call(call)).is_err() {
                 break;
             }
             wake(&ctx);
-            let reply = answered.recv().unwrap_or_else(|_| {
-                Reply::error("ApduStudio's window dropped the call: it was cancelled.").to_json()
-            });
+            // While the call runs (an approval may wait for the person), the program that sent
+            // it may end: then nothing is sent for no one.
+            let reply = loop {
+                match answered.recv_timeout(Duration::from_millis(250)) {
+                    Ok(r) => break r,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        break Reply::error(
+                            "ApduStudio's window dropped the call: it was cancelled.",
+                        )
+                        .to_json()
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) if s.closed() => {
+                        let _ = tx.send(Incoming::Gone(id));
+                        wake(&ctx);
+                        return;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            };
             json!({ "reply": reply })
         } else if let Some(id) = m.get("cancel") {
             let id = id.as_str().unwrap_or_default().to_string();
@@ -286,7 +322,7 @@ impl ApduStudio {
 
     /// The exchanges the agent's calls made.
     #[cfg(test)]
-    pub(super) fn agent_entries(&self) -> &HashSet<u64> {
+    pub(super) fn agent_entries(&self) -> &HashMap<u64, (String, ExchangeRecord)> {
         &self.agent.entries
     }
 
@@ -310,13 +346,34 @@ impl ApduStudio {
                     }
                 }
                 Incoming::Cancel(id) => self.cancel_agent_call(id),
+                Incoming::Gone(id) => {
+                    let who = self
+                        .agent
+                        .current
+                        .iter()
+                        .map(|c| (&c.id, &c.client, &c.tool))
+                        .chain(self.agent.queue.iter().map(|c| (&c.id, &c.client, &c.tool)))
+                        .find(|(i, _, _)| **i == id)
+                        .map(|(_, client, tool)| (client.clone(), tool.clone()));
+                    if let Some((client, tool)) = who {
+                        self.transcript.note(
+                            Level::Warning,
+                            format!("{client} ended before its {tool} did: the call stops."),
+                        );
+                    }
+                    self.cancel_agent_call(id);
+                }
             }
         }
         self.agent_lines();
         while let Ok(a) = self.agent.asks.try_recv() {
             self.agent_asked(a);
         }
-        if self.agent.current.is_none() && self.idle() && self.waiting.is_none() {
+        if self.agent.current.is_none()
+            && self.idle()
+            && self.waiting.is_none()
+            && self.quitting.is_none()
+        {
             if let Some(c) = self.agent.queue.pop_front() {
                 self.start_agent_call(c);
             }
@@ -388,6 +445,10 @@ impl ApduStudio {
         } else if let Some(i) = self.agent.queue.iter().position(|c| c.id == id) {
             self.agent.queue.remove(i);
         } else {
+            // Those that came after their call ended stay: a bound, not a leak.
+            if self.agent.cancelled.len() >= 100 {
+                self.agent.cancelled.clear();
+            }
             self.agent.cancelled.insert(id);
         }
     }
@@ -396,10 +457,11 @@ impl ApduStudio {
     /// lines.
     fn agent_session(&self) -> Local {
         let (asks, ctx) = (self.agent.asks_tx.clone(), self.agent.ctx.clone());
-        let ask: Ask = Arc::new(move |script: Option<&Path>, commands: &[Outgoing]| {
+        let ask: Ask = Arc::new(move |script: Option<(&Path, u32)>, commands: &[Outgoing]| {
             let (reply, answer) = mpsc::channel();
             asks.send(Asked {
-                script: script.map(Path::to_path_buf),
+                script: script.map(|(p, _)| p.to_path_buf()),
+                times: script.map_or(1, |(_, n)| n),
                 commands: commands.to_vec(),
                 reply,
             })
@@ -431,18 +493,28 @@ impl ApduStudio {
             Some(s) => s,
             None => self.agent_session(),
         };
+        // The window's settings as they are now: the person may have changed them.
+        session.host(Hosted {
+            libraries: self.settings.libraries.clone(),
+            decoders: self.settings.decoders.clone(),
+            trusted: self.settings.trusted_reading.clone(),
+            settings: self.run_settings(),
+        });
         let lent = self.connection();
         let before = lent.as_ref().map(|(n, i)| (n.clone(), i.atr.clone()));
         let cancel = Cancel::default();
         let (tool, args, stop) = (c.tool.clone(), c.args, cancel.clone());
         self.status = format!("{who}: {}. Esc stops it.", c.tool);
+        let source = crate::mcp::exchange_source(&c.tool, &args);
         self.agent.current = Some(Current {
             id: c.id,
+            source,
             tool: c.tool,
             client: who,
             cancel,
             reply: c.reply,
             shown: false,
+            exchange: None,
             by_agent: false,
         });
         self.worker.call(
@@ -502,7 +574,7 @@ impl ApduStudio {
             return;
         };
         self.dialogs.retain(|d| !d.is_agent());
-        let reply = match r {
+        let mut reply = match r {
             Ok((session, reply, after)) => {
                 self.agent.session = Some(session);
                 self.agent_connection(after, &cur.client, &reply);
@@ -544,6 +616,12 @@ impl ApduStudio {
         } else {
             format!("{}'s {} done.", cur.client, cur.tool)
         };
+        // The exchange's number is the window's, which the exchanges tool lists.
+        if let (Some(id), Some(data)) = (cur.exchange, reply.data.as_mut()) {
+            if cur.tool == "send" && data.get("number").is_some() {
+                data["number"] = serde_json::json!(id);
+            }
+        }
         // A mistake that left no line in the exchanges: they say it.
         if reply.error && !cur.shown {
             self.transcript.note(
@@ -562,8 +640,7 @@ impl ApduStudio {
         }
         match after {
             None => {
-                self.card_open = false;
-                self.card_info = None;
+                self.closed();
                 let text = match before {
                     Some(_) if !reply.error => format!("{who}: {}", reply.text.trim()),
                     _ => format!("{who}: the connection ended."),
@@ -586,9 +663,8 @@ impl ApduStudio {
                 self.proto = info.proto;
                 self.transcript.note_connected(
                     format!(
-                        "{who} connected to {name} ({:?}, protocol {})\nATR {}",
-                        info.share,
-                        info.protocol,
+                        "{who}: {}\nATR {}",
+                        crate::card::connection_text(&name, info.share, &info.protocol),
                         hex_spaced(&info.atr)
                     ),
                     &name,
@@ -621,25 +697,30 @@ impl ApduStudio {
         let s = |k: &str| v.get(k).and_then(Value::as_str);
         match s("type") {
             Some("exchange") => {
-                let channel = match s("target") {
+                let Ok(r) = serde_json::from_value::<ExchangeRecord>(Value::Object(v.clone()))
+                else {
+                    return;
+                };
+                let channel = match r.target.as_deref() {
                     Some("reader") => Channel::Escape,
                     _ => Channel::Card,
                 };
-                let sent = s("command")
+                let sent = r
+                    .command
+                    .as_deref()
                     .and_then(|h| parse_hex(h).ok())
                     .unwrap_or_default();
-                let reply = match (s("response"), s("error")) {
-                    (Some(r), _) => Ok(parse_hex(r).unwrap_or_default()),
-                    (None, Some(e)) => Err(e.to_string()),
-                    (None, None) => Err(s("problem").unwrap_or("not sent").to_string()),
+                let reply = match (&r.response, &r.error) {
+                    (Some(resp), _) => Ok(parse_hex(resp).unwrap_or_default()),
+                    (None, Some(e)) => Err(e.clone()),
+                    (None, None) => Err(r.problem.clone().unwrap_or_else(|| "not sent".into())),
                 };
-                let took = v
-                    .get("ms")
-                    .and_then(Value::as_f64)
-                    .map(|ms| Duration::from_secs_f64(ms / 1000.0));
-                let verdict = match s("verdict") {
-                    Some("failed") => Verdict::Failed(s("problem").unwrap_or("failed").into()),
-                    Some("passed") if s("expected").is_some() => Verdict::Passed,
+                let took = r.ms.map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0));
+                let verdict = match r.verdict.as_deref() {
+                    Some("failed") => {
+                        Verdict::Failed(r.problem.clone().unwrap_or_else(|| "failed".into()))
+                    }
+                    Some("passed") if r.expected.is_some() => Verdict::Passed,
                     _ => Verdict::Unchecked,
                 };
                 let log = match &reply {
@@ -649,7 +730,15 @@ impl ApduStudio {
                 let id = self
                     .transcript
                     .exchange(channel, sent, reply, took, verdict);
-                self.agent.entries.insert(id);
+                let source = self
+                    .agent
+                    .current
+                    .as_ref()
+                    .map_or_else(|| "agent".to_string(), |c| c.source.clone());
+                self.agent.entries.insert(id, (source, r));
+                if let Some(c) = self.agent.current.as_mut() {
+                    c.exchange = Some(id);
+                }
                 self.log(&log);
             }
             Some("message") => {
@@ -698,18 +787,54 @@ impl ApduStudio {
     /// Commands the agent's call wants to send: allowed for the session already, or the
     /// person's approval asked.
     fn agent_asked(&mut self, a: Asked) {
+        // A call ended in the meantime (cancelled, stopped) asks nothing: nothing is sent.
+        match self.agent.current.as_ref() {
+            Some(c) if !c.cancel.cancelled() => {}
+            Some(c) => {
+                let why = if c.by_agent {
+                    CANCELLED_BY_AGENT
+                } else {
+                    STOPPED_BY_PERSON
+                };
+                let _ = a.reply.send(Err(why.into()));
+                return;
+            }
+            None => {
+                let _ = a
+                    .reply
+                    .send(Err("the call ended before the person answered".into()));
+                return;
+            }
+        }
         let client = self
             .agent
             .current
             .as_ref()
             .map(|c| c.client.clone())
             .unwrap_or_else(|| "An agent".into());
+        let libraries =
+            guard::Guard::load(&self.settings.libraries, &self.settings.trusted_reading);
+        let mut declared: Vec<guard::Declared> = Vec::new();
+        for c in &a.commands {
+            if let Some(d) = libraries.untrusted(c.target, &c.apdu) {
+                if !declared.iter().any(|x| x.text() == d.text()) {
+                    declared.push(d.clone());
+                }
+            }
+        }
         let ap = Approval {
             client,
             script: a.script,
+            times: a.times,
             commands: a.commands,
+            declared,
+            trust: false,
             reply: a.reply,
         };
+        let atr = self.card_info.as_ref().map(|c| c.atr.clone());
+        if self.agent.approved_atr != atr {
+            self.agent.approved.clear();
+        }
         if let Some((key, _)) = ap.for_session() {
             if self.agent.approved.contains(&key) {
                 let _ = ap.reply.send(Ok(()));
@@ -736,72 +861,92 @@ impl ApduStudio {
             }));
             return;
         }
+        if ap.trust && !ap.declared.is_empty() {
+            for d in &ap.declared {
+                let t = d.text();
+                if !self.settings.trusted_reading.contains(&t) {
+                    self.settings.trusted_reading.push(t);
+                }
+            }
+            self.keep_settings("The trusted reading commands");
+            let list: Vec<String> = ap
+                .declared
+                .iter()
+                .map(|d| format!("{} ({})", d.text(), d.name))
+                .collect();
+            self.transcript.note(
+                Level::Info,
+                format!(
+                    "Trusted as reading, as the libraries declare: {}. An agent sends them \
+                     without asking from now on.",
+                    list.join(", ")
+                ),
+            );
+        }
         if session {
             if let Some((key, name)) = ap.for_session() {
                 self.agent.approved.insert(key);
+                self.agent.approved_atr = self.card_info.as_ref().map(|c| c.atr.clone());
                 self.transcript.note(
                     Level::Info,
-                    format!("{} may send {name} until ApduStudio closes.", ap.client),
+                    format!(
+                        "Agents may send {name} to this card until ApduStudio closes or the \
+                         card changes."
+                    ),
                 );
             }
         }
         let _ = ap.reply.send(Ok(()));
     }
 
-    /// The `exchanges` tool in the window: the exchanges it shows, the person's too.
-    fn agent_exchanges(&self, args: &Map<String, Value>) -> Reply {
-        if let Err(e) = known("exchanges", args) {
-            return Reply::error(e);
-        }
-        let from = match args.get("from") {
-            None | Some(Value::Null) => 0,
-            Some(v) => match v.as_f64() {
-                Some(n) if n >= 0.0 => n as u64,
-                _ => return Reply::error(format!("from is a number: {v}")),
-            },
-        };
+    /// The exchanges `keep` lets through, as the `exchanges` tool and **Save** give them.
+    pub(super) fn exchange_entries(
+        &self,
+        keep: impl Fn(&super::transcript::Entry) -> bool,
+    ) -> Vec<crate::mcp::ExchangeEntry> {
         let mut list = Vec::new();
-        for e in self.transcript.entries().filter(|e| e.id >= from) {
+        for e in self.transcript.entries().filter(|e| keep(e)) {
             let Body::Exchange {
                 channel,
                 sent,
                 reply,
                 took,
                 verdict,
+                plain,
+                via,
                 ..
             } = &e.body
             else {
                 continue;
             };
-            let card = *channel == Channel::Card;
-            let mut x = json!({
-                "number": e.id,
-                "source": if self.agent.entries.contains(&e.id) { "agent" } else { "window" },
-                "target": if card { "card" } else { "reader" },
-                "command": hex_spaced(sent),
+            let (source, record) = match self.agent.entries.get(&e.id) {
+                // As the agent's call gave it.
+                Some((source, r)) => (source.clone(), r.clone()),
+                None => (
+                    "window".to_string(),
+                    window_record(*channel, sent, reply, *took, verdict, plain.as_deref(), via),
+                ),
+            };
+            list.push(crate::mcp::ExchangeEntry {
+                number: e.id,
+                source,
+                record,
             });
-            match reply {
-                Ok(r) => {
-                    x["response"] = json!(hex_spaced(r));
-                    if card && r.len() >= 2 {
-                        x["sw"] = json!(format!("{:02X}{:02X}", r[r.len() - 2], r[r.len() - 1]));
-                    }
-                }
-                Err(why) => x["error"] = json!(why),
-            }
-            if let Some(t) = took {
-                x["ms"] = json!(crate::mcp::millis(*t));
-            }
-            match verdict {
-                Verdict::Unchecked => {}
-                Verdict::Passed => x["verdict"] = json!("passed"),
-                Verdict::Failed(why) => {
-                    x["verdict"] = json!("failed");
-                    x["problem"] = json!(why);
-                }
-            }
-            list.push(x);
         }
+        list
+    }
+
+    /// The `exchanges` tool in the window: the exchanges it shows, the person's too, in the
+    /// shape the tool has without the window (`mcp::ExchangeEntry`).
+    fn agent_exchanges(&self, args: &Map<String, Value>) -> Reply {
+        if let Err(e) = known("exchanges", args) {
+            return Reply::error(e);
+        }
+        let from = match crate::mcp::from_number(args) {
+            Ok(n) => n.unwrap_or(0),
+            Err(e) => return Reply::error(e),
+        };
+        let list = self.exchange_entries(|e| e.id >= from);
         let next = self.transcript.next_id();
         let text = if list.is_empty() {
             if from == 0 {
@@ -811,7 +956,7 @@ impl ApduStudio {
             }
         } else {
             list.iter()
-                .map(Value::to_string)
+                .map(|e| serde_json::to_string(e).expect("an exchange is JSON"))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -821,4 +966,44 @@ impl ApduStudio {
             error: false,
         }
     }
+}
+
+/// One of the person's exchanges, as the `exchanges` tool gives it: judged as a run judges a
+/// command (`runner::Mark`), by its expected answer when it had one, else by its status word.
+fn window_record(
+    channel: Channel,
+    sent: &[u8],
+    reply: &Result<Vec<u8>, String>,
+    took: Option<Duration>,
+    verdict: &Verdict,
+    plain: Option<&[u8]>,
+    via: &Option<super::transcript::Via>,
+) -> ExchangeRecord {
+    let target = match channel {
+        Channel::Card => Target::Card,
+        Channel::Escape => Target::Reader,
+    };
+    let mut r = ExchangeRecord {
+        target: Some(target.keyword().into()),
+        reader: via.as_ref().map(|v| v.alias.clone()),
+        command: Some(hex_spaced(sent)),
+        plain: plain.map(hex_spaced),
+        ..ExchangeRecord::default()
+    };
+    let (mark, problem) = match (reply, verdict) {
+        (_, Verdict::Failed(why)) => (runner::Mark::Failed, Some(why.clone())),
+        (Err(_), _) => (runner::Mark::Failed, None),
+        (Ok(_), Verdict::Passed) => (runner::Mark::Passed, None),
+        (Ok(resp), Verdict::Unchecked) => match runner::unexpected(target, resp) {
+            Some((m, why)) => (m, Some(why)),
+            None => (runner::Mark::Passed, None),
+        },
+    };
+    match reply {
+        Ok(resp) => r.answer(target, resp, took),
+        Err(e) => r.error = Some(e.clone()),
+    }
+    r.verdict = Some(mark.word().into());
+    r.problem = problem;
+    r
 }

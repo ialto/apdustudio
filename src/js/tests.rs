@@ -608,6 +608,128 @@ export default function () {{
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+/// A static import is code; an import() made while the script runs reads as the script does;
+/// nothing is written while the script loads.
+#[test]
+fn import_reads_as_the_script_does() {
+    let dir = folder("imports");
+    let f = card();
+    let outside = folder("imports-outside");
+    std::fs::write(outside.join("mod.js"), "export const word = \"outside\";\n").unwrap();
+    std::fs::write(dir.join("near.js"), "export const word = \"near\";\n").unwrap();
+    let module = outside
+        .join("mod.js")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        format!(
+            r#"
+import {{ word }} from "../apdustudio-js-{pid}-imports-outside/mod.js";
+export default async function () {{
+  console.log("static", word, (await import("./near.js")).word);
+  const m = await import({module:?});
+  console.log("dynamic", m.word);
+}}
+"#,
+            pid = std::process::id()
+        ),
+    )
+    .unwrap();
+    let r = run_with(&f, &p, 1, Options::default(), |_| {});
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("import() isn't allowed"), "{message}");
+    assert!(
+        r.report.contains("log     static outside near"),
+        "{}",
+        r.report
+    );
+    let opts = Options {
+        allow_read: vec![outside.clone()],
+        ..Options::default()
+    };
+    let r = run_with(&f, &p, 1, opts, |_| {});
+    assert_eq!(r.end, End::Done, "{}", r.report);
+    assert!(r.report.contains("log     dynamic outside"), "{}", r.report);
+    assert_eq!(
+        run_with(&f, &p, 1, Options::default(), |h| h.allow = true).end,
+        End::Done
+    );
+
+    // A write as the script loads is refused, and leaves nothing.
+    let w = dir.join("w.js");
+    std::fs::write(
+        &w,
+        r#"
+import { writeText, output } from "apdustudio/fs";
+writeText(output("loaded.txt"), "x");
+export default function () {}
+"#,
+    )
+    .unwrap();
+    let r = run_with(&f, &w, 1, Options::default(), |_| {});
+    let (_, message) = failed_message(&r.end);
+    assert!(
+        message.contains("Writing a file can't be used while the script loads"),
+        "{message}"
+    );
+    assert!(!dir.join("out").join("loaded.txt").exists());
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// The bytes ApduStudio gives a script count in its memory: too many are an error.
+#[test]
+fn bytes_from_apdustudio_count_in_the_memory_limit() {
+    let dir = folder("memory");
+    let f = card();
+    let p = dir.join("t.js");
+    std::fs::write(
+        &p,
+        r#"
+import { aes } from "apdustudio/crypto";
+export default function () {
+  const key = new Uint8Array(16);
+  const data = new Uint8Array(1 << 20);
+  const kept = [];
+  for (let i = 0; i < 64; i++) kept.push(aes.ecb.encrypt(key, data));
+  console.log("kept", kept.length);
+}
+"#,
+    )
+    .unwrap();
+    let opts = Options {
+        memory: 16 << 20,
+        ..Options::default()
+    };
+    let r = run_with(&f, &p, 1, opts, |_| {});
+    let (_, message) = failed_message(&r.end);
+    assert!(message.contains("out of memory"), "{message}\n{}", r.report);
+}
+
+/// A script that writes faster than it is read waits: nothing is lost, and a very long line
+/// is cut.
+#[test]
+fn a_flood_of_lines_waits_for_the_reader() {
+    let dir = folder("flood");
+    let f = card();
+    let r = run(
+        &f,
+        &dir,
+        r#"
+export default function () {
+  for (let i = 0; i < 5000; i++) console.log("line", i);
+  console.log("x".repeat(3 << 20));
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done);
+    assert!(r.report.contains("log     line 4999\n"), "the last line");
+    assert_eq!(r.report.matches("log     line ").count(), 5000);
+    assert!(r.report.contains("… (2097152 more characters)"));
+}
+
 #[test]
 fn cryptography_matches_its_standards() {
     let dir = folder("crypto");
@@ -651,7 +773,7 @@ fn rsa_and_curves_sign_agree_and_compute() {
         &dir,
         r#"
 import { bytes, hex, concat, equal, expect } from "apdustudio";
-import { rsa, ec, sha256 } from "apdustudio/crypto";
+import { rsa, ec, sha256, aes } from "apdustudio/crypto";
 export default function () {
   // The textbook key: 65^17 mod 3233 = 2790, and back.
   expect(rsa.public({ n: "0CA1", e: "11" }, "0041")).toEqual(bytes("0AE6"));
@@ -668,6 +790,9 @@ export default function () {
   expect(rsa.fromSpki(rsa.toSpki(k)).n).toEqual(k.n);
   expect(rsa.fromPkcs8(rsa.toPkcs8(k)).d).toEqual(k.d);
   expect(() => rsa.sign(k, "00", { saltLength: 20 })).toThrow("unknown option saltLength");
+  expect(() => rsa.sign(k, "00", { hashed: 1 })).toThrow("hashed is true or false, not a number");
+  expect(() => rsa.sign(k, "00", { scheme: "pss", salt: "32" })).toThrow("salt is a number, not text");
+  expect(() => aes.ecb.encrypt(bytes(16), bytes(16), bytes(16))).toThrow("aes.ecb takes (key, data)");
   expect(() => rsa.public({ n: "0CA1" }, "00")).toThrow("the key has no e");
 
   // RFC 6979, A.2.5.
@@ -1247,6 +1372,8 @@ export default function () {
   expect(() => card.control("01 02", -1)).toThrow("the code is a whole number");
   expect(() => card.reconnect({ disposition: "eject" })).toThrow('reconnect: disposition is "leave", "reset", "unpower"');
   card.reconnect();
+  // In any case, as the command line and agents write them.
+  card.reconnect({ protocol: "t1", share: "Shared", disposition: "LEAVE" });
   card.disconnect();
   card.send("00 84 00 00 08");
 }

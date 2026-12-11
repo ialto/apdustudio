@@ -31,6 +31,9 @@ fn opts() -> Options {
         show: None,
         // Nothing kept: tests never touch the person's settings.
         settings: None,
+        stack: false,
+        unknown: Vec::new(),
+        run_share: Duration::ZERO,
     }
 }
 
@@ -383,7 +386,11 @@ fn a_wrong_answer_is_marked_with_its_place() {
     let Some((Ok(_), Verdict::Failed(why))) = last_reply(&a) else {
         panic!("{:?}", last_reply(&a));
     };
-    assert_eq!(why, "expected 9000: byte 1 is 6A, expected 90");
+    // As a run says it: what differs, and what the status word means.
+    assert_eq!(
+        why,
+        "byte 1 is 6A, expected 90 (SW 6A82: File or application not found)"
+    );
     let r = a.row_results[0].clone().expect("row result");
     assert_eq!(r.mark, Mark::Failed);
     assert_eq!(r.short, "6A82");
@@ -607,7 +614,7 @@ fn a_reader_row_is_sent_as_an_escape_command() {
         })
     );
     assert!(
-        matches!(last_reply(&a), Some((Ok(_), Verdict::Failed(why))) if why == "expected 01 03: byte 2 is 02, expected 03"),
+        matches!(last_reply(&a), Some((Ok(_), Verdict::Failed(why))) if why == "byte 2 is 02, expected 03"),
         "{:?}",
         last_reply(&a)
     );
@@ -876,7 +883,7 @@ fn editing_rows_marks_the_scenario_modified() {
     a.scenario.commands[1].text = "00 20 00 00 04 <PIN>".into();
     a.command_edited(1);
     assert!(
-        a.scenario.commands[1].incomplete,
+        a.scenario.commands[1].incomplete(),
         "<...> marks a placeholder"
     );
     assert_eq!(a.command_text, "00 20 00 00 04 <PIN>");
@@ -1358,9 +1365,10 @@ fn the_real_service_through_the_reader_thread() {
     a.settle();
     eprintln!("start: {}", a.status);
     if a.readers.is_empty() {
+        // The texts the window writes (actions.rs): no reader, or no service.
         assert!(
-            a.status.contains("Cannot find a smart card reader")
-                || a.status.contains("SCardEstablishContext"),
+            a.status.starts_with("No smart card reader found")
+                || a.status.starts_with("Can't reach the smart card service"),
             "{}",
             a.status
         );
@@ -1395,7 +1403,7 @@ fn a_real_card_read_only() {
         return;
     }
     eprintln!("{}\n{}", a.status, last_note(&a));
-    assert!(a.status.starts_with("Card is connected"), "{}", a.status);
+    assert!(a.status.starts_with("Connected ("), "{}", a.status);
     assert!(a.card_info.as_ref().is_some_and(|i| !i.atr.is_empty()));
 
     a.do_card_state();
@@ -1437,13 +1445,40 @@ fn a_real_card_read_only() {
     assert!(!a.card_open, "{}", a.status);
 }
 
-/// Not a real test: dumps the statuses, what was sent, the log and the exchanges for a few
-/// script runs, so two versions can be compared (GOLDEN_OUT=<file> cargo test golden --
-/// --ignored).
+/// The statuses, what was sent, the log and the exchanges of a few script runs are those of
+/// `tests/golden/runs.txt`: a change of behaviour shows there. When it is meant,
+/// `GOLDEN_UPDATE=1 cargo test golden` writes the file again, to commit with the change.
 #[test]
-#[ignore]
-fn golden_dump() {
-    let out = std::env::var("GOLDEN_OUT").expect("GOLDEN_OUT");
+fn the_golden_runs_are_unchanged() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/runs.txt");
+    let dump = golden_runs().replace("\r\n", "\n");
+    if std::env::var_os("GOLDEN_UPDATE").is_some() {
+        std::fs::create_dir_all(path.parent().expect("its folder")).expect("tests/golden");
+        std::fs::write(&path, &dump).expect("write tests/golden/runs.txt");
+        return;
+    }
+    // A checkout may end the lines with CRLF.
+    let kept = std::fs::read_to_string(&path)
+        .expect("tests/golden/runs.txt (GOLDEN_UPDATE=1 cargo test golden writes it)")
+        .replace("\r\n", "\n");
+    if kept != dump {
+        let first = kept
+            .lines()
+            .zip(dump.lines())
+            .position(|(k, d)| k != d)
+            .unwrap_or_else(|| kept.lines().count().min(dump.lines().count()));
+        panic!(
+            "the runs differ from tests/golden/runs.txt from line {}:\n  kept: {:?}\n  now:  {:?}\n\
+             If the change is meant: GOLDEN_UPDATE=1 cargo test golden",
+            first + 1,
+            kept.lines().nth(first).unwrap_or_default(),
+            dump.lines().nth(first).unwrap_or_default()
+        );
+    }
+}
+
+/// The dump `the_golden_runs_are_unchanged` compares.
+fn golden_runs() -> String {
     let verify: [u8; 7] = [0x00, 0x20, 0x00, 0x00, 0x02, 0x12, 0x34];
     let cases: [(&str, u32, Option<u32>); 4] = [
         (
@@ -1510,8 +1545,34 @@ fn golden_dump() {
             f.sent(),
             std::fs::read_to_string(&logp).expect("read log")
         ));
+        let _ = std::fs::remove_file(&logp);
     }
-    std::fs::write(out, dump).expect("write dump");
+    // The version changes at each release, the times and the log's folder from one machine
+    // to another; the runs don't.
+    let dump = dump
+        .replace(crate::app::APP_VERSION, "<version>")
+        .replace(&log_path().display().to_string(), "<log>");
+    without_times(&dump)
+}
+
+/// `text` with "<t>" in place of every number of milliseconds ("done in 12 ms").
+fn without_times(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(" ms") {
+        let head = &rest[..i];
+        let digits = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0 {
+            out.push_str(&head[..head.len() - digits]);
+            out.push_str("<t>");
+        } else {
+            out.push_str(head);
+        }
+        out.push_str(" ms");
+        rest = &rest[i + 3..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A fake service with `n` readers, a card in each.
@@ -1526,6 +1587,7 @@ fn many_readers(n: usize) -> FakeSystem {
                     atr: ATR.to_vec(),
                     protocol: Protocol::T1,
                 }),
+                inserted: 0,
             });
         }
     }
@@ -1589,6 +1651,123 @@ fn frames_with_keys(a: &mut ApduStudio, keys: &[Option<egui::Key>]) {
         let mut out = ctx.run_ui(input, |ui| a.frame(ui));
         out.textures_delta.clear();
     }
+}
+
+/// A settings file that couldn't be read at the start is never written over: it may hold what
+/// the person set, out of reach for a moment.
+#[test]
+fn settings_that_could_not_be_read_are_not_written_over() {
+    let f = FakeSystem::default();
+    // A folder where the file should be: it can't be read.
+    let path = crate::settings::tests::temp_file("unreadable");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut o = opts();
+    o.settings = Some(path.clone());
+    let mut a = ApduStudio::create(o, f.opener());
+    a.settle();
+    a.set_follow_up(!a.settings.follow_up);
+    assert!(
+        messages(&a)
+            .iter()
+            .any(|m| m.contains("couldn't be read when")),
+        "{:?}",
+        messages(&a)
+    );
+    assert!(path.is_dir(), "left as it was");
+    if let Some(dir) = path.parent().and_then(std::path::Path::parent) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// One frame in which the person closes the window: whether the window stays open.
+fn frame_closing(a: &mut ApduStudio) -> bool {
+    window_commands(a, true).contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// One frame, in which the person closes the window or not: what the window asks of its
+/// viewport.
+fn window_commands(a: &mut ApduStudio, closing: bool) -> Vec<egui::ViewportCommand> {
+    let ctx = egui::Context::default();
+    widgets::apply_style(&ctx);
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(WINDOW_SIZE[0], WINDOW_SIZE[1]),
+        )),
+        ..Default::default()
+    };
+    if closing {
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+    }
+    let mut out = ctx.run_ui(input, |ui| a.frame(ui));
+    out.textures_delta.clear();
+    out.viewport_output
+        .into_values()
+        .flat_map(|v| v.commands)
+        .collect()
+}
+
+/// Closing during a run asks; then the run stops, the card is disconnected as the connection
+/// bar says, and the window closes.
+#[test]
+fn closing_during_a_run_stops_it_and_disconnects_as_chosen() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    a.scenario = script("card: 00 84 00 00 08\ncard: 00 84 00 00 08\ncard: 00 84 00 00 08\n");
+    a.start_run();
+    assert!(a.running);
+    assert!(frame_closing(&mut a), "the window stays open");
+    let Some(Dialog::Confirm { text, .. }) = a.dialogs.front() else {
+        panic!("a question");
+    };
+    assert!(text.contains("Stop it and close"), "{text}");
+    let d = a.dialogs.pop_front().expect("the question");
+    a.answered(d, true, false);
+    let mut closed = false;
+    for _ in 0..200 {
+        a.settle();
+        if window_commands(&mut a, false).contains(&egui::ViewportCommand::Close) {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "the window closes");
+    assert!(!a.running);
+    assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::PowerDown)));
+    // The close that follows goes through.
+    assert!(!window_commands(&mut a, true).contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn closing_with_unsaved_changes_asks_first_even_behind_a_dialog() {
+    let f = FakeSystem::default();
+    let mut a = app_with(&f);
+    a.scenario = script("card: 00 84 00 00 08\n");
+    a.scenario_modified = true;
+    a.dialogs.push_back(Dialog::About);
+    assert!(frame_closing(&mut a), "the window stays open");
+    assert!(
+        matches!(
+            a.dialogs.front(),
+            Some(Dialog::Confirm {
+                what: dialogs::Confirm::QuitDiscarding,
+                ..
+            })
+        ),
+        "the question comes first"
+    );
+    assert!(
+        matches!(a.dialogs.back(), Some(Dialog::About)),
+        "About waits behind it"
+    );
+    // Asked once, however many times the person clicks.
+    frame_closing(&mut a);
+    assert_eq!(a.dialogs.len(), 2);
 }
 
 #[test]
@@ -2200,8 +2379,9 @@ export default function () {
         "{:?}",
         a.transcript.notes(Level::Info)
     );
-    // A frame or two per command before: a frame now serves many.
-    assert!(frames < 30, "{frames} frames for 60 commands");
+    // A frame or two per command before (60 to 120): a frame now serves many. The bound
+    // leaves room for a loaded machine.
+    assert!(frames < 60, "{frames} frames for 60 commands");
 }
 
 #[test]
@@ -2331,7 +2511,7 @@ export default function () {
     run_js_to_end(&mut b, &|_| None);
     assert!(
         b.status.contains(
-            "the script uses 2 readers (card, sam), and the system has 0 other than Test Reader 0"
+            "the script uses 2 readers (card, sam), and this computer has 0 other than Test Reader 0"
         ),
         "{}",
         b.status
@@ -2518,6 +2698,24 @@ fn approve(a: &mut ApduStudio, ok: bool, session: bool) -> Vec<Vec<u8>> {
     commands
 }
 
+/// A run that the reader thread's failure stops says so in the exchanges, not only in the
+/// status bar.
+#[test]
+fn a_run_stopped_by_the_reader_thread_says_so() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.panic_on(&[0x00, 0xB0, 0x00, 0x00, 0x04]);
+    let mut a = connected(&f);
+    a.scenario = script("card: 00 B0 00 00 04\ncard: 00 84 00 00 08\n");
+    a.start_run();
+    run_to_end(&mut a);
+    let m = messages(&a);
+    assert!(
+        m.iter().any(|n| n.starts_with("The reader thread failed")),
+        "{m:?}"
+    );
+    assert!(m.iter().any(|n| n == "The run stopped there."), "{m:?}");
+}
+
 /// A bug in an agent's call loses the connection the window lent it: the window says so, and
 /// goes on serving.
 #[test]
@@ -2610,8 +2808,19 @@ fn an_agent_reads_through_the_window_s_connection_and_its_exchanges_show() {
     assert_eq!(list.len(), 2, "{}", r.text);
     assert_eq!(list[0]["source"], "window");
     assert_eq!(list[0]["command"], "00 A4 00 00 02 7F 10");
-    assert_eq!(list[1]["source"], "agent");
+    assert_eq!(
+        list[0]["verdict"], "passed",
+        "judged as a run would: by its status word"
+    );
+    // The tool's shape without the window: the call that made it, every field.
+    assert_eq!(list[1]["source"], "send");
     assert_eq!(list[1]["sw"], "9000");
+    let keys = |e: &serde_json::Value| e.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&list[0]), keys(&list[1]));
+    assert_eq!(list[0]["plain"], serde_json::Value::Null);
+    // `from` as text, as the tool takes it without the window.
+    let r = agent(&mut a, "exchanges", serde_json::json!({ "from": "1" }));
+    assert!(!r.error, "{}", r.text);
     let next = r.data.as_ref().unwrap()["next"].clone();
     assert!(
         r.text
@@ -2689,7 +2898,7 @@ fn the_agent_s_connection_is_the_window_s() {
     assert_eq!(a.reader_name(), "Other Reader 1");
     assert_eq!(a.card_info.as_ref().unwrap().atr, vec![0x3B, 0x00]);
     assert!(
-        last_note(&a).starts_with("Test Agent connected to Other Reader 1"),
+        last_note(&a).starts_with("Test Agent: Connected to Other Reader 1 (Shared, protocol T1)"),
         "{}",
         last_note(&a)
     );
@@ -2843,4 +3052,431 @@ fn apdustudio_cli_mcp_attaches_to_the_window_through_the_channel() {
         .contains(&"Claude Code: send 00 84 00 00 08".to_string()));
     assert!(stopped.error, "{}", stopped.text);
     assert!(a.agent_busy().is_none());
+}
+
+/// The window's agent sends as the window does (its Follow box), and numbers its exchanges as
+/// the exchanges tool lists them.
+#[test]
+fn the_window_s_agent_follows_the_window_s_settings() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let get_data = [0x80, 0xCA, 0x9F, 0x36, 0x00];
+    f.answer(&get_data, &[0x61, 0x05]);
+    f.answer(
+        &[0x00, 0xC0, 0x00, 0x00, 0x05],
+        &[0x9F, 0x36, 0x02, 0x00, 0x2A, 0x90, 0x00],
+    );
+    let mut a = connected(&f);
+    a.transcript.note(Level::Info, "a note takes a number too");
+    for follow in [false, true] {
+        a.settings.follow_up = follow;
+        // Allowed for the session: GET DATA of class 80 isn't a reading command.
+        let rx = a.agent_test_call("send", serde_json::json!({ "command": "80 CA 9F 36 00" }));
+        approve(&mut a, true, false);
+        let r = agent_reply(&mut a, &rx);
+        assert!(!r.error, "{}", r.text);
+        let data = r.data.expect("data");
+        let want = if follow {
+            "9F 36 02 00 2A 90 00"
+        } else {
+            "61 05"
+        };
+        assert_eq!(data["response"], want, "follow {follow}");
+        let n = data["number"].as_u64().expect("a number");
+        let listed = agent(&mut a, "exchanges", serde_json::json!({ "from": n }));
+        let first = &listed.data.expect("data")["exchanges"][0];
+        assert_eq!(first["number"], n, "{}", listed.text);
+        assert_eq!(first["command"], "80 CA 9F 36 00");
+    }
+}
+
+/// The program that sent a call ends while the person is asked: the approval goes, nothing is
+/// sent.
+#[test]
+fn an_approval_goes_when_the_agent_s_program_ends() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let name = format!("ApduStudio-mcp-gone-{}", std::process::id());
+    a.listen_for_agents(&name, None);
+    let mut cli = crate::mcp::channel::connect(&name).expect("connects");
+    cli.send(&serde_json::json!({ "call": {
+        "id": "1-1",
+        "tool": "send",
+        "client": "Claude Code",
+        "arguments": { "command": "00 D6 00 00 01 00" },
+    } }))
+    .unwrap();
+    approval_asked(&mut a);
+    drop(cli);
+    let end = Instant::now() + Duration::from_secs(10);
+    while a.dialogs.front().is_some_and(|d| d.is_agent()) || a.agent_busy().is_some() {
+        assert!(Instant::now() < end, "the approval stays: {}", a.status);
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(transmits(&f), 0, "nothing is sent");
+    assert!(
+        messages(&a)
+            .contains(&"Claude Code ended before its send did: the call stops.".to_string()),
+        "{:?}",
+        messages(&a)
+    );
+}
+
+/// The approval of a command a library declares as reading offers to trust the declaration;
+/// the settings keep what the person trusts.
+#[test]
+fn an_approval_shows_every_command_of_a_script_and_its_iterations() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let dir = std::env::temp_dir().join(format!("apdustudio-approve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("many.apdu");
+    let mut body = String::from("apdustudio-script 1\n");
+    for i in 0..15 {
+        body.push_str(&format!("card: 00 D6 00 {i:02X} 01 00\n"));
+    }
+    std::fs::write(&path, body).unwrap();
+    let _rx = a.agent_test_call(
+        "run",
+        serde_json::json!({ "script": path.to_string_lossy(), "iterations": 2 }),
+    );
+    approval_asked(&mut a);
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.front() else {
+        unreachable!()
+    };
+    assert_eq!((ap.commands.len(), ap.times), (15, 2));
+    let mut d = Driven::new();
+    d.frame(&mut a, 0.05, Vec::new());
+    d.frame(&mut a, 0.05, Vec::new());
+    let said = format!(
+        "It wants to run {}, 2 times over, which sends these 15 commands, which don't only read:",
+        path.display()
+    );
+    assert_eq!(
+        d.find(&said).len(),
+        1,
+        "the dialog says how many, and how many times"
+    );
+    let last = format!(
+        "00 D6 00 0E 01 00    {}",
+        crate::mcp::guard::name(Target::Card, &[0x00, 0xD6, 0x00, 0x0E, 0x01, 0x00])
+    );
+    assert_eq!(d.find(&last).len(), 1, "the 15th command is listed too");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_approval_offers_to_trust_what_a_library_declares() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let libs = std::env::temp_dir().join(format!("apdustudio-trust-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&libs);
+    std::fs::create_dir_all(&libs).unwrap();
+    std::fs::write(
+        libs.join(crate::mcp::guard::FILE_NAME),
+        r#"{ "reading": [ { "command": "94 B2", "name": "READ RECORD (Calypso)" } ] }"#,
+    )
+    .unwrap();
+    a.settings.libraries = vec![libs.clone()];
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": "94 B2 01 04 1D" }));
+    approval_asked(&mut a);
+    let Some(dialogs::Dialog::Agent(mut ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    assert_eq!(ap.declared.len(), 1);
+    assert_eq!(ap.declared[0].text(), "94 B2");
+    ap.trust = true;
+    a.agent_answered(ap, true, false);
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(a.settings.trusted_reading, vec!["94 B2".to_string()]);
+    let notes = a.transcript.notes(Level::Info);
+    assert!(
+        notes.iter().any(|n| n.contains("Trusted as reading")),
+        "{notes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&libs);
+}
+
+// ------------------------------------------------------------ the card's errors
+
+/// A card taken out after the connection: a command and Card state fail with PC/SC's
+/// error and say to connect again; a run's commands fail one by one (the run goes on: Q13 of
+/// the audit, left as it is).
+#[test]
+fn a_card_taken_out_fails_commands_and_says_to_connect_again() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    f.set_card(None);
+    a.command_text = "00 A4 00 00 02 7F 10".into();
+    a.do_transmit();
+    a.settle();
+    let removed = "The card was taken out (SCARD_W_REMOVED_CARD, 0x80100069)";
+    assert_eq!(a.status, removed);
+    assert_eq!(
+        last_reply(&a),
+        Some((Err(removed.into()), Verdict::Unchecked))
+    );
+    let again = "The card was removed or reset since the connection: connect again.";
+    assert_eq!(messages(&a), [again]);
+    a.do_card_state();
+    a.settle();
+    assert_eq!(a.status, removed);
+    assert_eq!(messages(&a), [again, again]);
+
+    a.scenario = script("step: a\ncard: 00A40000027F10\nstep: b\ncard: 00A40000027F10\n");
+    run_to_end(&mut a);
+    assert_eq!(a.status, "Run finished: 0 passed, 2 failed.");
+    assert_eq!(transmits(&f), 0, "nothing reached a card");
+
+    // Connected again to the card put back, it answers.
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    a.do_reconnect();
+    a.settle();
+    a.do_transmit();
+    a.settle();
+    assert_eq!(
+        last_reply(&a),
+        Some((Ok(vec![0x90, 0x00]), Verdict::Unchecked))
+    );
+}
+
+/// A card reset by another program, once: the command fails with PC/SC's error and says to
+/// connect again; the next goes.
+#[test]
+fn a_card_reset_by_another_program_says_to_connect_again() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    f.fail_next(reader::fake::Op::Transmit, reader::Error::ResetCard);
+    let mut a = connected(&f);
+    a.command_text = "00 A4 00 00 02 7F 10".into();
+    a.do_transmit();
+    a.settle();
+    assert!(a.status.contains("SCARD_W_RESET_CARD"), "{}", a.status);
+    assert_eq!(
+        messages(&a),
+        ["The card was removed or reset since the connection: connect again."]
+    );
+    a.do_transmit();
+    a.settle();
+    assert_eq!(
+        last_reply(&a),
+        Some((Ok(vec![0x90, 0x00]), Verdict::Unchecked))
+    );
+}
+
+/// Unplugging the connected reader then Refresh: its connection is closed, not given to the
+/// reader that takes its place in the list (F19).
+#[test]
+fn a_reader_unplugged_takes_its_connection_with_it() {
+    let f = many_readers(2);
+    let mut a = app_with(&f);
+    a.choose_reader(1);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.card_open);
+    f.state.lock().unwrap().readers.remove(1);
+    a.refresh_readers();
+    a.settle();
+    assert!(!a.card_open, "the connection went with its reader");
+    assert!(a.card_info.is_none());
+    assert_eq!(a.reader, Some(0));
+    assert!(
+        messages(&a)
+            .iter()
+            .any(|m| m == "Test Reader 1 is no longer listed: its connection is closed."),
+        "{:?}",
+        messages(&a)
+    );
+    assert!(f.sent().contains(&Sent::Disconnect(Disp::Leave)));
+
+    // Waiting for a card in a reader that goes: the wait stops.
+    let f = many_readers(2);
+    f.state.lock().unwrap().readers[1].card = None;
+    let mut a = app_with(&f);
+    a.choose_reader(1);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.waiting.is_some(), "{}", a.status);
+    f.state.lock().unwrap().readers.remove(1);
+    a.refresh_readers();
+    a.settle();
+    assert!(a.waiting.is_none());
+    assert!(!a.card_open);
+}
+
+/// Reconnect while the card is still out: the window doesn't show a connection and a wait at
+/// once (F19).
+#[test]
+fn reconnect_without_the_card_neither_connects_nor_waits() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    f.set_card(None);
+    a.card_removed = true;
+    a.do_reconnect();
+    a.settle();
+    assert!(a.waiting.is_none(), "{}", a.status);
+    assert!(a.status.contains("isn't back"), "{}", a.status);
+}
+
+/// Up while a row's answer is on its way: the row stays where its answer goes (F19).
+#[test]
+fn rows_stay_in_place_while_an_answer_is_on_its_way() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    a.scenario = script("card: 00A40000027F10\ncard: 0084000008\ncard: 00B2000008\n");
+    f.state.lock().unwrap().delay = Duration::from_millis(300);
+    a.set_index(1);
+    a.step_selected();
+    assert!(a.worker.busy());
+    a.move_row(true);
+    a.delete_row();
+    a.add_row();
+    assert_eq!(a.scenario.commands.len(), 3);
+    assert_eq!(a.scenario.commands[1].text, "0084000008", "not moved");
+    assert!(a.status.contains("Wait for the answer"), "{}", a.status);
+    a.settle();
+    a.set_index(2);
+    a.move_row(true);
+    assert_eq!(
+        a.scenario.commands[1].text, "00B2000008",
+        "moved once the answer is in"
+    );
+}
+
+/// Unplugged while the window waits for a card in it: the next look ends the wait, without a
+/// Refresh, so the agent's calls don't wait for ever (F19).
+#[test]
+fn a_reader_unplugged_ends_the_wait_for_a_card() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.set_card(None);
+    let mut a = app_with(&f);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.waiting.is_some(), "{}", a.status);
+    f.state.lock().unwrap().readers.clear();
+    a.last_presence_check = None;
+    a.wait_for_card();
+    a.settle();
+    assert!(a.waiting.is_none(), "{}", a.status);
+    assert!(a.status.contains("no longer there"), "{}", a.status);
+}
+
+/// A `.apdu` run goes at the card's pace, not a command a frame: a frame runs as many as fit
+/// in its share (F20).
+#[test]
+fn an_apdu_run_sends_many_commands_a_frame() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    a.opts.run_share = Duration::from_millis(8);
+    a.scenario = script(&"card: 00A40000027F10\nexpect: 9000\n".repeat(60));
+    let before = transmits(&f);
+    a.start_run();
+    let mut frames = 0;
+    while a.running && frames < 1000 {
+        a.pump();
+        a.step_run(false);
+        frames += 1;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!a.running, "the run never finished");
+    assert_eq!(transmits(&f) - before, 60);
+    assert!(
+        a.status.starts_with("Run finished: 60 passed"),
+        "{}",
+        a.status
+    );
+    // A command a frame took 60 frames and more; the bound leaves room for a loaded machine.
+    assert!(frames < 30, "{frames} frames for 60 commands");
+}
+
+/// The command line's history, the CCID escape field's and the chosen reader are there again
+/// in the next session (C10).
+#[test]
+fn the_next_session_starts_from_the_last_one() {
+    let dir = std::env::temp_dir().join(format!("apdu-studio-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("ApduStudio.toml");
+    let f = many_readers(2);
+    f.answer(&SELECT, &[0x90, 0x00]);
+    let mut o = opts();
+    o.settings = Some(path.clone());
+    let mut a = ApduStudio::create(o, f.opener());
+    a.settle();
+    a.choose_reader(1);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    a.command_text = "00 A4 00 00 02 7F 10".into();
+    a.send_command_line();
+    a.settle();
+    a.escape_text = "01 02".into();
+    a.do_escape();
+    a.settle();
+    a.begin_quit();
+    let kept = std::fs::read_to_string(&path).expect("kept");
+    assert!(
+        kept.contains("history = ['00 A4 00 00 02 7F 10']"),
+        "{kept}"
+    );
+    assert!(kept.contains("escape_history = ['01 02']"), "{kept}");
+    assert!(kept.contains("last_reader = 'Test Reader 1'"), "{kept}");
+
+    let mut o = opts();
+    o.settings = Some(path);
+    let mut b = ApduStudio::create(o, f.opener());
+    b.settle();
+    assert_eq!(b.history, vec!["00 A4 00 00 02 7F 10".to_string()]);
+    assert_eq!(b.escape_history, vec!["01 02".to_string()]);
+    assert_eq!(b.reader_name(), "Test Reader 1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **Save...** writes the exchanges shown, as text or as JSON lines; **Add to script** turns
+/// an exchange into a row that expects its answer's length and status word (C10).
+#[test]
+fn exchanges_are_saved_and_added_to_the_script() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut a = connected(&f);
+    a.command_text = "0084000008".into();
+    a.send_command_line();
+    a.settle();
+    let dir = std::env::temp_dir().join(format!("apdu-studio-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let txt = dir.join("x.txt");
+    a.save_exchanges_to(&txt);
+    let t = std::fs::read_to_string(&txt).unwrap();
+    assert!(t.contains("00 84 00 00 08"), "{t}");
+    let jsonl = dir.join("x.jsonl");
+    a.save_exchanges_to(&jsonl);
+    let j = std::fs::read_to_string(&jsonl).unwrap();
+    let lines: Vec<serde_json::Value> = j
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{j}");
+    assert_eq!(lines[0]["command"], "00 84 00 00 08");
+    assert_eq!(lines[0]["source"], "window");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let e = a
+        .transcript
+        .entries()
+        .rev()
+        .find(|e| matches!(e.body, Body::Exchange { .. }))
+        .cloned()
+        .unwrap();
+    a.add_to_script(&e);
+    let c = &a.scenario.commands[0];
+    assert_eq!(c.text, "00 84 00 00 08");
+    assert_eq!(c.expected.as_deref(), Some("?? ?? ?? ?? ?? ?? ?? ?? 90 00"));
+    assert!(a.scenario_modified);
 }

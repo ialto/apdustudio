@@ -176,12 +176,7 @@ fn class(tag: u32) -> &'static str {
     }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter()
-        .map(|x| format!("{x:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+use crate::scenario::hex_spaced as hex;
 
 /// Printable ASCII in quotes, for labels and URLs.
 fn text(v: &[u8]) -> Option<String> {
