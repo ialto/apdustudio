@@ -132,7 +132,8 @@ What changes from one system to another:
   open) and the contactless card's UID (PC/SC part 3 GET DATA). An empty reader is waited for; Cancel or Esc
   stops waiting. Cards put in or taken out of the selected reader are noted in the exchanges;
   taking out the connected card offers **Reconnect**, which connects again the same way.
-- **Script** (left): the commands with their step, expected answer and last result; a command
+- **Script** (left): **Open...** a script, or one of the last ones from the list beside it;
+  the commands with their step, expected answer and last result; a command
   to the reader shows "reader" before it. Run, Step (sends the selected command, to the card or
   the reader, and selects the next), Stop, iterations. The selected command is edited below the
   table (where it goes, its bytes, the expected answer, its step); Add, Delete, Up and Down
@@ -161,7 +162,7 @@ What changes from one system to another:
 - **Help** (F1, or `?` at the top right): a window beside the work, with a topic list and a
   search box. It covers each part of the window, the CCID escape, the readings, the script
   format and the expected answers, the log file, the settings, the options and the keys, and
-  shows the version. Its text is data in `src/app/help.rs`.
+  shows the version. Its text is data in `src/app/help/topics.rs`.
 
 | Key | Does |
 |---|---|

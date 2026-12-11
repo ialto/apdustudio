@@ -39,24 +39,22 @@ major number.
 - The README starts with "Try it": the demo in the window, then a JavaScript script in a
   terminal, without a reader. What it leaves to contributors (the code, the tests, the checks,
   publishing a release) is in `CONTRIBUTING.md`. The release archives hold the examples.
-
-### Changed
-
+- The window keeps, from one session to the next, the command line's history, the CCID escape
+  field's, the chosen reader and the recent scripts (a list beside **Open...**). **Save...**
+  beside **Copy** writes the exchanges shown in a file, as text or as JSON lines; **Add to
+  script**, in the detail, makes an exchange a row of the script; the **Decoders** window sets
+  the library folders too; **...** beside the log file chooses where Start log writes (kept).
 - An example library, `examples/js/lib/demo/`, for the demo card: a module of its commands, a
   tag dictionary, a registered decoder and a reading command declared in `apdustudio.json`;
   `examples/js/use-library.js` imports it. `apdustudio-cli init --lib DIR` maps the library
   folders in `jsconfig.json`, so the editor completes and checks their modules too.
-  `--decoder` takes a file from the current folder, as a shell completes it, where it only
+
+### Changed
+
+- `ApduStudio --help` and `--version` open the help and About, and an option the window doesn't
+  know is said in the exchanges, where all three opened the window without a word.
+- `--decoder` takes a file from the current folder, as a shell completes it, where it only
   looked in the library folders.
-
-- The window keeps, from one session to the next, the command line's history, the CCID escape
-  field's, and the chosen reader. **Save...** beside **Copy** writes the exchanges shown in a
-  file, as text or as JSON lines; **Add to script**, in the detail, makes an exchange a row of
-  the script; the **Decoders** window sets the library folders too, and **...** beside the log
-  file chooses where Start log writes (kept). `--help` and `--version`
-  open the help and About, and an option the window doesn't know is said, where all three
-  opened the window without a word.
-
 - When an answer isn't the expected one, the report says what the card's status word means if
   it isn't a success: "byte 1 is 6A, expected 90 (SW 6A83: Record not found)". **Step** and
   **Transmit** in the window judge and word it as a run does (they wrote "expected 9000: byte 1

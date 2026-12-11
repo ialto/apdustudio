@@ -3,14 +3,18 @@
 
 //! The ApduStudio window: a connection bar, the scenario, the exchanges and a command line.
 //!
-//! - `actions`: what each control does, through the reader thread;
+//! - `actions`: what each control does, through the reader thread (`actions/`: the connection,
+//!   the readings, sending);
 //! - `agent`: the agents' calls, from `apdustudio-cli mcp`;
 //! - `files`: scenario files and the log file;
 //! - `run`: running the script, one command per frame;
+//! - `script`: JavaScript scripts (`script/`: opening, the run, its requests, its readers, the
+//!   editor and library folders);
 //! - `transcript`: the exchanges of the session;
-//! - `main_view`: the window's panels;
+//! - `view`: the window's panels (`view/`: the connection bar, the Script panel of each kind of
+//!   script, the exchanges, the command bar);
 //! - `dialogs`: the few questions that need an answer before going on;
-//! - `help`: the help window (F1), its topics as data;
+//! - `help`: the help window (F1), its topics as data (`help/topics.rs`);
 //! - `widgets`: the theme and small drawing helpers.
 
 mod actions;
@@ -23,12 +27,12 @@ mod editing;
 mod editor;
 mod files;
 mod help;
-mod main_view;
 mod run;
 mod script;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod view;
 mod widgets;
 
 use std::collections::VecDeque;
@@ -188,6 +192,8 @@ pub struct ApduStudio {
     /// The window is closing, since then: the run and the agent's call stop, the card is
     /// disconnected as the connection bar says; true once that disconnection was asked.
     quitting: Option<(Instant, bool)>,
+    /// The recent script to open once the person agreed to drop the changes.
+    pending_open: Option<PathBuf>,
     /// The window closes now: nothing is left to wait for.
     may_close: bool,
     /// The help window (F1).
@@ -266,7 +272,7 @@ impl ApduStudio {
     }
 
     /// Keeps what the next session starts from: the histories of the command line and of the
-    /// CCID escape field, and the chosen reader. Quietly: the window is closing, and the
+    /// CCID escape field, the chosen reader and the recent scripts. Quietly: the window is closing, and the
     /// settings' own changes said already when they couldn't be kept.
     fn keep_session(&mut self) {
         let n = settings::KEPT_HISTORY;
@@ -274,9 +280,6 @@ impl ApduStudio {
         let escapes: Vec<String> = self.escape_history.iter().take(n).cloned().collect();
         let reader = Some(self.reader_name()).filter(|r| !r.is_empty());
         let s = &mut self.settings;
-        if s.history == history && s.escape_history == escapes && s.last_reader == reader {
-            return;
-        }
         s.history = history;
         s.escape_history = escapes;
         if reader.is_some() {
@@ -371,6 +374,7 @@ impl ApduStudio {
             settings: kept,
             settings_unreadable: unreadable.is_some(),
             quitting: None,
+            pending_open: None,
             may_close: false,
             help: help::HelpState::default(),
             decoders: decoders::DecoderState::default(),

@@ -13,6 +13,30 @@ use crate::scenario::{self, Scenario};
 
 impl ApduStudio {
     /// Open: asks first when the scenario has unsaved changes.
+    /// A script of the Recent list: the changes are asked about first, as for Open.
+    pub(super) fn open_recent(&mut self, path: PathBuf) {
+        if !path.is_file() {
+            self.settings.recent.retain(|p| *p != path);
+            self.message(format!("{} isn't there any more.", path.display()));
+        } else if self.scenario_modified {
+            self.pending_open = Some(path);
+            self.dialogs.push_back(Dialog::Confirm {
+                text: "The script has unsaved changes. Open another one anyway?".into(),
+                what: Confirm::OpenDiscarding,
+            });
+        } else {
+            self.open_path(path);
+        }
+    }
+
+    /// `path` was opened or saved: first in the Recent list (kept when the window closes).
+    pub(super) fn remember_file(&mut self, path: &std::path::Path) {
+        let r = &mut self.settings.recent;
+        r.retain(|p| p != path);
+        r.insert(0, path.to_path_buf());
+        r.truncate(crate::settings::KEPT_RECENT);
+    }
+
     pub(super) fn do_open_file(&mut self) {
         if self.scenario_modified {
             self.dialogs.push_back(Dialog::Confirm {
@@ -81,6 +105,7 @@ impl ApduStudio {
                 if !self.scenario.commands.is_empty() {
                     self.set_index(0);
                 }
+                self.remember_file(&path);
                 let name = path.display().to_string();
                 self.status = format!("Opened {name}");
                 self.log(&format!("Opened {name}\n"));
@@ -227,6 +252,7 @@ impl ApduStudio {
         };
         match scenario::save(&path, sc) {
             Ok(()) => {
+                self.remember_file(&path);
                 self.file = Some(path.clone());
                 self.status = format!("Saved {}", path.display());
                 true

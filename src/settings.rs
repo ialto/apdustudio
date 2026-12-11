@@ -43,12 +43,17 @@ pub struct Settings {
     pub last_reader: Option<String>,
     /// Where Start log writes, when the person chose it (else beside the program).
     pub log_file: Option<PathBuf>,
+    /// The scripts opened or saved last, the latest first.
+    pub recent: Vec<PathBuf>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
 
 /// The most commands of each history kept between runs.
 pub const KEPT_HISTORY: usize = 50;
+
+/// The most scripts the Recent list keeps.
+pub const KEPT_RECENT: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -64,6 +69,7 @@ impl Default for Settings {
             escape_history: Vec::new(),
             last_reader: None,
             log_file: None,
+            recent: Vec::new(),
             version: VERSION,
         }
     }
@@ -203,6 +209,7 @@ pub fn parse(text: &str) -> Settings {
             "escape_history" => s.escape_history = strings(raw),
             "last_reader" => s.last_reader = strings(raw).into_iter().next(),
             "log_file" => s.log_file = strings(raw).into_iter().next().map(PathBuf::from),
+            "recent" => s.recent = strings(raw).into_iter().map(PathBuf::from).collect(),
             _ => {}
         }
     }
@@ -247,6 +254,13 @@ pub fn to_text(s: &Settings) -> String {
         text.push_str(&format!(
             "# the commands libraries declare as reading that an agent sends without asking\n\
              trusted_reading = [{}]\n",
+            list.join(", ")
+        ));
+    }
+    if !s.recent.is_empty() {
+        let list: Vec<String> = s.recent.iter().map(|p| quoted(p)).collect();
+        text.push_str(&format!(
+            "# the scripts opened last\nrecent = [{}]\n",
             list.join(", ")
         ));
     }
@@ -436,6 +450,10 @@ pub mod tests {
                     escape_history: vec!["01 02 03".into()],
                     last_reader: Some("O'Neil Reader 0".into()),
                     log_file: Some(PathBuf::from(r"D:\logs\card #2.log")),
+                    recent: vec![
+                        PathBuf::from(r"C:\cards\read.apdu"),
+                        PathBuf::from("/opt/x.js"),
+                    ],
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -527,6 +545,7 @@ pub mod tests {
             escape_history: Vec::new(),
             last_reader: None,
             log_file: None,
+            recent: Vec::new(),
             version: VERSION,
         };
         save(&path, &s).expect("save");

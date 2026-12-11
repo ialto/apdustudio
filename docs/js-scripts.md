@@ -52,7 +52,7 @@ repository.
 
 ISO/IEC 7816 stays in Rust: every card shares it, and it decodes the exchanges typed by hand
 when no library is loaded. Today the Rust code knows nothing else: its only mention of Calypso
-is a SAM's ATR among `decode.rs`'s test data.
+is a SAM's ATR among the test data of `src/decode/`.
 
 A library lives in a repository of its own.
 

@@ -485,7 +485,11 @@ impl ApduStudio {
         };
         match what {
             Confirm::ContinueLog if !third => self.open_log(ok),
-            Confirm::OpenDiscarding if ok => self.pick_and_open(),
+            Confirm::OpenDiscarding if ok => match self.pending_open.take() {
+                Some(p) => self.open_path(p),
+                None => self.pick_and_open(),
+            },
+            Confirm::OpenDiscarding => self.pending_open = None,
             Confirm::QuitDiscarding if ok => {
                 self.scenario_modified = false;
                 self.begin_quit();

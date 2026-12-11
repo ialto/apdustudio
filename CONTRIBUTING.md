@@ -14,7 +14,7 @@ in `rust-toolchain.toml`.
 | `lib.rs` | The library both programs use; `main.rs` starts the window, `bin/apdustudio-cli.rs` the terminal program |
 | `cli.rs` | `apdustudio-cli`: its entry point and exit codes; in `cli/`, the command line (`args.rs`), the runs (`run.rs`), the terminal as a script's host (`terminal.rs`), JSON lines (`json.rs`), `--watch` (`watch.rs`) and `init` (`init.rs`) |
 | `iso.rs` | ISO 7816-4: status word meanings, command fields, instruction names, hex dump |
-| `decode.rs` | The detail's decoding: ATR (ISO/IEC 7816-3, historical bytes per 7816-4, PC/SC part 3 contactless), command header and case, status word category |
+| `decode/` | The detail's decoding: fields and their text (`mod.rs`), the ATR (`atr.rs`: ISO/IEC 7816-3, historical bytes per 7816-4, PC/SC part 3 contactless), the command header and case and the status word category (`apdu.rs`) |
 | `tlv.rs` | Answer data read as BER-TLV, with the ISO/IEC 7816-4 tag names and codings |
 | `scenario.rs` | The `.apdu` format: reading (with the line of a mistake), writing, hex and answer comparison |
 | `runner.rs` | A run, one command per step, to the card or the reader, with its report (also the log's layout); JavaScript runs use it to judge and count their commands |
@@ -29,7 +29,7 @@ in `rust-toolchain.toml`.
 | `mcp.rs` | The MCP server: JSON-RPC over standard input and output, the tools' and prompts' descriptions |
 | `mcp/` | The window's channel for agents (`channel.rs`: a named pipe on Windows, a Unix socket elsewhere), which commands only read (`guard.rs`), the prompts (`prompts.rs`) |
 | `cli/mcp.rs` | An agent's session: its connection, its tools, served by `apdustudio-cli mcp` or in the window |
-| `app/` | The window: state and frame loop (`mod.rs`), `actions`, `run`, `script` (JavaScript runs), `console` (the JavaScript console), `agent` (agents' calls and approvals), `decoders` (registered decoders), `editor` (the external editor), `editing`, `files`, `transcript` (the exchanges), `main_view`, `detail`, `dialogs`, `help` (the help and its topics), `widgets` (theme) |
+| `app/` | The window: state and frame loop (`mod.rs`), `actions/` (the connection, the readings, sending), `run` (`.apdu` runs), `script/` (JavaScript runs: opening, the run, its requests, its readers, the editor and library folders), `console` (the JavaScript console), `agent` (agents' calls and approvals), `decoders` (registered decoders), `editor` (the external editor), `editing`, `files`, `transcript` (the exchanges), `view/` (the panels: connection bar, Script panel of each kind, exchanges, command bar), `detail`, `dialogs`, `help/` (the help, its topics in `topics.rs`), `widgets` (theme) |
 
 The icon is "AP" over "DU", white and amber on a slate square, drawn with strokes rather than a
 font. Its source is `assets/icon.svg`, with `assets/icon-small.svg` (heavier strokes, less margin)

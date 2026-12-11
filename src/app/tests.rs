@@ -1365,7 +1365,7 @@ fn the_real_service_through_the_reader_thread() {
     a.settle();
     eprintln!("start: {}", a.status);
     if a.readers.is_empty() {
-        // The texts the window writes (actions.rs): no reader, or no service.
+        // The texts the window writes (actions/): no reader, or no service.
         assert!(
             a.status.starts_with("No smart card reader found")
                 || a.status.starts_with("Can't reach the smart card service"),
@@ -2616,7 +2616,7 @@ fn the_command_line_switches_to_javascript_and_evaluates() {
     }
     assert_eq!(last_note(&a), "← 3");
     assert!(a.console.text.is_empty());
-    let focused = |d: &Driven| d.ctx.memory(|m| m.has_focus(main_view::js_line_id()));
+    let focused = |d: &Driven| d.ctx.memory(|m| m.has_focus(view::js_line_id()));
     assert!(focused(&d), "the line keeps the focus");
 
     // Esc stops an entry, and takes the focus from text fields: the line takes it back, so
@@ -3479,4 +3479,50 @@ fn exchanges_are_saved_and_added_to_the_script() {
     assert_eq!(c.text, "00 84 00 00 08");
     assert_eq!(c.expected.as_deref(), Some("?? ?? ?? ?? ?? ?? ?? ?? 90 00"));
     assert!(a.scenario_modified);
+}
+
+/// Opening or saving puts a script first in the Recent list, which the next session keeps;
+/// a recent script asks about unsaved changes as Open does, and one gone leaves the list.
+#[test]
+fn recent_scripts_are_kept_and_opened_again() {
+    let dir = std::env::temp_dir().join(format!("apdu-studio-recent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let one = dir.join("one.apdu");
+    let two = dir.join("two.apdu");
+    std::fs::write(&one, "apdustudio-script 1\ncard: 00 A4 00 00 02 3F 00\n").unwrap();
+    std::fs::write(&two, "apdustudio-script 1\ncard: 00 84 00 00 08\n").unwrap();
+    let settings = dir.join("ApduStudio.toml");
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut o = opts();
+    o.settings = Some(settings.clone());
+    let mut a = ApduStudio::create(o, f.opener());
+    a.open_path(one.clone());
+    a.open_path(two.clone());
+    assert_eq!(
+        a.settings.recent,
+        vec![two.clone(), one.clone()],
+        "{}",
+        a.status
+    );
+
+    // Unsaved changes: the question first, then the script.
+    a.scenario_modified = true;
+    a.open_recent(one.clone());
+    let d = a.dialogs.pop_front().expect("the question");
+    assert_eq!(a.file.as_ref(), Some(&two));
+    a.answered(d, true, false);
+    assert_eq!(a.file.as_ref(), Some(&one));
+    assert_eq!(a.settings.recent, vec![one.clone(), two.clone()]);
+
+    // Gone: said, and left out.
+    std::fs::remove_file(&two).unwrap();
+    a.open_recent(two.clone());
+    assert_eq!(a.settings.recent, vec![one.clone()]);
+    assert!(a.status.contains("isn't there any more"), "{}", a.status);
+
+    a.begin_quit();
+    let (kept, _) = settings::load(&settings);
+    assert_eq!(kept.recent, vec![one]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
