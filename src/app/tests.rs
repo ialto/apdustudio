@@ -1777,6 +1777,29 @@ fn reader_info_without_a_connection_opens_a_direct_one_for_it() {
     assert!(!a.card_open, "the window's connection state is unchanged");
 }
 
+/// In Direct mode the connection is the reader's: Transmit says so instead of failing the
+/// reader thread (pcsc panics on a direct transmit), and the connection stays open.
+#[test]
+fn transmit_on_a_direct_connection_says_why_and_keeps_the_connection() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = app_with(&f);
+    a.do_connect(Share::Direct, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "connected: {}", a.status);
+    a.command_text = "00 84 00 00 08".into();
+    a.do_transmit();
+    a.settle();
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+    let (reply, _) = last_reply(&a).expect("the command shows, with why it didn't go");
+    assert_eq!(reply, Err(card::DIRECT.to_string()));
+    assert!(a.card_open, "still connected");
+    assert!(
+        !messages(&a).iter().any(|m| m.contains("reader thread")),
+        "{:?}",
+        messages(&a)
+    );
+}
+
 #[test]
 fn uid_sends_pc_sc_get_data_and_reads_the_answer() {
     let f = FakeSystem::with_card(READER, &ATR);

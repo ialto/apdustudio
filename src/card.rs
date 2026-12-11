@@ -14,6 +14,8 @@ use crate::reader::{Attribute, CardLink, Error, State, Status};
 pub enum ExchangeError {
     /// No card connection is open.
     NoCard,
+    /// The connection is Direct: to the reader, not the card.
+    Direct,
     /// The reader or the card refused: the smart card service's error.
     Reader(Error),
 }
@@ -21,10 +23,15 @@ pub enum ExchangeError {
 /// Why a command can't go out: no connection is open.
 pub const NO_CONNECTION: &str = "No card connection: connect first.";
 
+/// Why a command can't go to the card: the connection is Direct (pcsc would panic).
+pub const DIRECT: &str = "A Direct connection reaches the reader, not the card: connect \
+    Shared or Exclusive to send to the card. In Direct, the reader takes CCID escape commands.";
+
 impl fmt::Display for ExchangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ExchangeError::NoCard => f.write_str(NO_CONNECTION),
+            ExchangeError::Direct => f.write_str(DIRECT),
             ExchangeError::Reader(e) => f.write_str(&error_text(*e)),
         }
     }
@@ -36,6 +43,9 @@ pub fn transmit(
     apdu: &[u8],
     response_buffer: usize,
 ) -> Result<(Vec<u8>, Duration), ExchangeError> {
+    if link.direct() {
+        return Err(ExchangeError::Direct);
+    }
     let t = Instant::now();
     match link.transmit(apdu, response_buffer + 2) {
         Ok(r) => Ok((r, t.elapsed())),
@@ -710,13 +720,36 @@ impl ReaderInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reader::fake::FakeSystem;
-    use crate::reader::{Proto, Share};
+    use crate::reader::fake::{FakeSystem, Sent};
+    use crate::reader::{Disp, Proto, Share};
 
     fn link(f: &FakeSystem) -> Box<dyn CardLink> {
         let mut s = (f.opener())().expect("fake service");
         s.connect("R", Share::Shared, Proto::Any)
             .expect("fake connect")
+    }
+
+    #[test]
+    fn a_direct_connection_sends_nothing_to_the_card_and_says_why() {
+        let f = FakeSystem::with_card("R", &[0x3B, 0x00]);
+        f.answer_control(0x0031_36B0, &[0x01], &[0x90, 0x00]);
+        let mut s = (f.opener())().expect("fake service");
+        let mut l = s.connect("R", Share::Direct, Proto::Any).expect("direct");
+        assert!(l.direct());
+        let e = transmit(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256).unwrap_err();
+        assert_eq!(e, ExchangeError::Direct);
+        assert_eq!(e.to_string(), DIRECT);
+        let f2 = transmit_following(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256, true);
+        assert_eq!(f2.answer.unwrap_err(), ExchangeError::Direct);
+        assert!(f2.legs.is_empty());
+        // The reader still takes its control codes.
+        assert_eq!(l.control(0x0031_36B0, &[0x01], 256), Ok(vec![0x90, 0x00]));
+        assert!(!f.sent().iter().any(|s| matches!(s, Sent::Transmit(_))));
+        // Shared again: the card's commands go.
+        l.reconnect(Share::Shared, Proto::Any, Disp::Leave)
+            .expect("shared");
+        assert!(!l.direct());
+        assert!(transmit(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256).is_ok());
     }
 
     #[test]

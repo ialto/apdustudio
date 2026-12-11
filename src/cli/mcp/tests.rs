@@ -141,6 +141,22 @@ fn the_session_keeps_its_connection_and_sends_reading_commands_only() {
 }
 
 #[test]
+fn a_card_command_on_a_direct_connection_says_why_and_keeps_the_connection() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, true);
+    let r = call(&mut s, "connect", json!({ "share": "direct" }));
+    assert!(!r.error, "{}", r.text);
+    for _ in 0..2 {
+        let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+        assert!(r.error, "{}", r.text);
+        assert!(r.text.contains(card::DIRECT), "{}", r.text);
+        assert!(!r.text.contains("reader thread"), "{}", r.text);
+    }
+    assert!(transmits(&f).is_empty());
+    assert_eq!(connects(&f), 1, "the same connection, not a new one");
+}
+
+#[test]
 fn connect_decodes_the_atr_and_with_all_commands_every_command_goes() {
     let f = FakeSystem::with_card(READER, &ATR);
     f.add_reader("Other Reader 1", &[0x3B, 0x00]);

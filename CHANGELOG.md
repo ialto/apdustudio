@@ -31,6 +31,13 @@ major number.
     and Claude Desktop.
 - The help's examples have a Copy button.
 
+### Fixed
+
+- A command for the card on a Direct connection stopped the reader thread ("The reader thread
+  failed": pcsc panics) and lost the connection. It is now refused, the connection kept, with
+  what to do: connect Shared or Exclusive, or send the reader a CCID escape command. The
+  window, scripts and agents alike.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added

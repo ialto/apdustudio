@@ -83,6 +83,8 @@ pub trait CardSystem: Send {
 /// An open connection to a card (or to a reader, in direct mode).
 pub trait CardLink: Send {
     fn status(&self) -> Result<CardStatus, Error>;
+    /// A Direct connection: to the reader, which takes control codes, not the card's commands.
+    fn direct(&self) -> bool;
     /// Sends an APDU (SCardTransmit); the answer is at most `max_response` bytes.
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error>;
     /// Sends a control code to the reader (SCardControl).
@@ -157,7 +159,10 @@ impl CardSystem for PcscSystem {
     ) -> Result<Box<dyn CardLink>, Error> {
         let (mode, protos) = pcsc_modes(share, proto);
         let card = self.ctx.connect(&c_name(reader)?, mode, protos)?;
-        Ok(Box::new(PcscLink { card }))
+        Ok(Box::new(PcscLink {
+            card,
+            direct: share == Share::Direct,
+        }))
     }
 }
 
@@ -186,6 +191,8 @@ fn pcsc_disposition(disp: Disp) -> pcsc::Disposition {
 
 struct PcscLink {
     card: pcsc::Card,
+    /// Connected in Direct mode, with no protocol: pcsc's transmit would panic.
+    direct: bool,
 }
 
 impl CardLink for PcscLink {
@@ -198,7 +205,15 @@ impl CardLink for PcscLink {
         })
     }
 
+    fn direct(&self) -> bool {
+        self.direct
+    }
+
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
+        if self.direct {
+            // card::transmit says why first; this only keeps pcsc from panicking.
+            return Err(Error::ProtoMismatch);
+        }
         let mut buf = vec![0u8; max_response];
         Ok(self.card.transmit(apdu, &mut buf)?.to_vec())
     }
@@ -218,12 +233,17 @@ impl CardLink for PcscLink {
     fn disconnect(self: Box<Self>, disp: Disp) -> Result<(), (Box<dyn CardLink>, Error)> {
         self.card
             .disconnect(pcsc_disposition(disp))
-            .map_err(|(card, e)| (Box::new(PcscLink { card }) as Box<dyn CardLink>, e))
+            .map_err(|(card, e)| {
+                let direct = self.direct;
+                (Box::new(PcscLink { card, direct }) as Box<dyn CardLink>, e)
+            })
     }
 
     fn reconnect(&mut self, share: Share, proto: Proto, disp: Disp) -> Result<(), Error> {
         let (mode, protos) = pcsc_modes(share, proto);
-        self.card.reconnect(mode, protos, pcsc_disposition(disp))
+        self.card.reconnect(mode, protos, pcsc_disposition(disp))?;
+        self.direct = share == Share::Direct;
+        Ok(())
     }
 }
 
@@ -534,16 +554,19 @@ pub mod fake {
                     share,
                     proto,
                 });
+            let direct = share == Share::Direct;
             match (card, share) {
                 (Some(card), _) => Ok(Box::new(FakeLink {
                     system: self.clone(),
                     reader: reader.to_string(),
                     card: Some(card),
+                    direct,
                 })),
                 (None, Share::Direct) => Ok(Box::new(FakeLink {
                     system: self.clone(),
                     reader: reader.to_string(),
                     card: None,
+                    direct,
                 })),
                 (None, _) => Err(Error::NoSmartcard),
             }
@@ -554,6 +577,7 @@ pub mod fake {
         system: FakeSystem,
         reader: String,
         card: Option<FakeCard>,
+        direct: bool,
     }
 
     impl FakeLink {
@@ -582,7 +606,15 @@ pub mod fake {
             }
         }
 
+        fn direct(&self) -> bool {
+            self.direct
+        }
+
         fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
+            if self.direct {
+                // As PcscLink: card::transmit refuses first.
+                return Err(Error::ProtoMismatch);
+            }
             if self.card.is_none() {
                 return Err(Error::NoSmartcard);
             }
@@ -673,7 +705,10 @@ pub mod fake {
             // The card as it is now: taken out, put back or changed since the connection.
             self.card = self.system.card_in(&self.reader)?;
             match (&self.card, share) {
-                (None, Share::Direct) | (Some(_), _) => Ok(()),
+                (None, Share::Direct) | (Some(_), _) => {
+                    self.direct = share == Share::Direct;
+                    Ok(())
+                }
                 (None, _) => Err(Error::NoSmartcard),
             }
         }
