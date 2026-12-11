@@ -190,6 +190,7 @@ dependencies = [
  "elliptic-curve",
  "getrandom 0.4.4",
  "image",
+ "libc",
  "p256",
  "p384",
  "p521",

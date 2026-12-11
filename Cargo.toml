@@ -54,6 +54,11 @@ winresource = "0.1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
+# Unix: the socket between the window and apdustudio-cli mcp, peeked without waiting to see a
+# client gone (src/mcp/channel.rs). Already built in, through the other crates.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Linux: a window on X11 and on Wayland (GLX and EGL), which eframe leaves out without its
 # default features.
 [target.'cfg(target_os = "linux")'.dependencies]

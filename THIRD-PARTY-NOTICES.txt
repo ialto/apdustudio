@@ -3,7 +3,7 @@ Third-party notices
 ApduStudio's programs are built with the crates below. Their licences follow, as their
 packages give them; each text is followed by the crates it comes with.
 
-Crates: 231
+Crates: 232
 
   accesskit 0.24.1: MIT OR Apache-2.0
   accesskit_consumer 0.35.0: MIT OR Apache-2.0
@@ -102,6 +102,7 @@ Crates: 231
   itertools 0.15.0: MIT OR Apache-2.0
   itoa 1.0.19: MIT OR Apache-2.0
   kurbo 0.13.1: Apache-2.0 OR MIT
+  libc 0.2.191: MIT OR Apache-2.0
   libloading 0.8.9: ISC
   libm 0.2.16: MIT
   linebender_resource_handle 0.1.1: Apache-2.0 OR MIT
@@ -985,7 +986,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-For: allocator-api2 0.2.22 (MIT OR Apache-2.0), glifo 0.2.0 (Apache-2.0 OR MIT), itoa 1.0.19 (MIT OR Apache-2.0), litrs 1.0.1 (MIT OR Apache-2.0), proc-macro2 1.0.107 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), rustc-hash 2.1.3 (Apache-2.0 OR MIT), serde 1.0.228 (MIT OR Apache-2.0), serde_core 1.0.228 (MIT OR Apache-2.0), serde_derive 1.0.228 (MIT OR Apache-2.0), serde_json 1.0.157 (MIT OR Apache-2.0), syn 2.0.119 (MIT OR Apache-2.0), syn 3.0.9 (MIT OR Apache-2.0), thiserror 2.0.21 (MIT OR Apache-2.0), thiserror-impl 2.0.21 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
+For: allocator-api2 0.2.22 (MIT OR Apache-2.0), glifo 0.2.0 (Apache-2.0 OR MIT), itoa 1.0.19 (MIT OR Apache-2.0), libc 0.2.191 (MIT OR Apache-2.0), litrs 1.0.1 (MIT OR Apache-2.0), proc-macro2 1.0.107 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), rustc-hash 2.1.3 (Apache-2.0 OR MIT), serde 1.0.228 (MIT OR Apache-2.0), serde_core 1.0.228 (MIT OR Apache-2.0), serde_derive 1.0.228 (MIT OR Apache-2.0), serde_json 1.0.157 (MIT OR Apache-2.0), syn 2.0.119 (MIT OR Apache-2.0), syn 3.0.9 (MIT OR Apache-2.0), thiserror 2.0.21 (MIT OR Apache-2.0), thiserror-impl 2.0.21 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
 
                               Apache License
                         Version 2.0, January 2004
@@ -5057,6 +5058,36 @@ For: inout 0.2.6 (MIT OR Apache-2.0)
 
 Copyright (c) 2022-2025 The RustCrypto Project Developers
 Copyright (c) 2022 Artyom Pavlov
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+
+For: libc 0.2.191 (MIT OR Apache-2.0)
+
+Copyright (c) The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

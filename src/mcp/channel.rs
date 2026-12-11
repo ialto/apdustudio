@@ -344,6 +344,7 @@ mod sys {
 #[cfg(unix)]
 mod sys {
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
@@ -383,18 +384,28 @@ mod sys {
     fn stream(s: UnixStream) -> io::Result<Stream> {
         let r = s.try_clone()?;
         let peek = s.try_clone()?;
-        // The end of the stream, seen without waiting: nothing else reads it meanwhile (the
-        // flag is the connection's, not this handle's).
+        // The end of the stream, seen without waiting and without taking a byte: recv with
+        // MSG_PEEK and MSG_DONTWAIT (UnixStream::peek isn't stable). Setting the stream
+        // non-blocking instead would change the connection for the thread that reads it.
         let closed = move || {
-            if peek.set_nonblocking(true).is_err() {
-                return false;
-            }
-            let r = peek.peek(&mut [0u8]);
-            let _ = peek.set_nonblocking(false);
-            match r {
-                Ok(0) => true,
-                Ok(_) => false,
-                Err(e) => e.kind() != io::ErrorKind::WouldBlock,
+            let mut byte = 0u8;
+            // SAFETY: the descriptor is open while `peek` lives, and the buffer is one byte
+            // that outlives the call.
+            let n = unsafe {
+                libc::recv(
+                    peek.as_raw_fd(),
+                    (&mut byte as *mut u8).cast(),
+                    1,
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            match n {
+                0 => true,
+                n if n > 0 => false,
+                _ => !matches!(
+                    io::Error::last_os_error().kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ),
             }
         };
         Ok(Stream::new(Box::new(r), Box::new(s), Box::new(closed)))
