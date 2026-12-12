@@ -452,31 +452,23 @@ pub(super) fn clock(d: Duration) -> String {
 }
 
 /// Bytes as "00 A4 04 00".
-pub(super) fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 3);
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 {
-            s.push(' ');
-        }
-        s.push_str(&format!("{b:02X}"));
-    }
-    s
-}
+pub(super) use crate::scenario::hex_spaced as hex;
 
 pub(super) fn channel_label(c: Channel) -> &'static str {
     match c {
         Channel::Card => "card",
-        Channel::Escape => "escape",
+        // Where it went, as a script's `reader:` line, the report and agents (`to`) say.
+        Channel::Escape => "reader",
     }
 }
 
-/// Where an exchange went, as the list shows it: "card", "escape", or a script's alias
-/// ("sam", "sam escape").
+/// Where an exchange went, as the list shows it: "card", "reader", or a script's alias
+/// ("sam", "sam reader").
 pub(super) fn exchange_label(c: Channel, via: Option<&Via>) -> String {
     match (via, c) {
         (None, c) => channel_label(c).to_string(),
         (Some(v), Channel::Card) => v.alias.clone(),
-        (Some(v), Channel::Escape) => format!("{} escape", v.alias),
+        (Some(v), Channel::Escape) => format!("{} reader", v.alias),
     }
 }
 

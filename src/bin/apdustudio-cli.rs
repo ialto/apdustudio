@@ -8,7 +8,20 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that isn't text (a file name on Linux, say) is said, not a panic.
+    let mut args = Vec::new();
+    for a in std::env::args_os().skip(1) {
+        match a.into_string() {
+            Ok(a) => args.push(a),
+            Err(a) => {
+                eprintln!(
+                    "apdustudio-cli: an argument isn't valid text: {}",
+                    a.to_string_lossy()
+                );
+                return ExitCode::from(apdu_studio::cli::USAGE_ERROR);
+            }
+        }
+    }
     let demo = args.iter().any(|a| a == "--demo");
     args.retain(|a| a != "--demo");
     // An agent on the simulated reader stays off the window's readers.
@@ -27,8 +40,9 @@ fn main() -> ExitCode {
         std::io::IsTerminal::is_terminal(&stdin) && args.first().map(String::as_str) != Some("mcp");
     let mut lock = terminal.then(|| stdin.lock());
     let input = lock.as_mut().map(|l| l as &mut dyn std::io::BufRead);
-    let code = apdu_studio::cli::main(
+    let code = apdu_studio::cli::main_with_settings(
         &args,
+        apdu_studio::settings::default_path(),
         opener,
         input,
         &mut std::io::stdout(),

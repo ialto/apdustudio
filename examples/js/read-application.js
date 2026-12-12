@@ -11,7 +11,7 @@ export const meta = {
 };
 
 export const params = {
-  aid: { label: "Application identifier (AID)", type: "hex", minBytes: 5, maxBytes: 16, default: "A0 00 00 00 04 10 10" },
+  aid: { label: "Application identifier (AID)", type: "hex", minBytes: 5, maxBytes: 16, default: "F0 41 50 44 55 01" },
 };
 
 /** @param {{ aid: Uint8Array }} params */

@@ -29,12 +29,31 @@ pub struct Settings {
     /// The registered decoders: JavaScript modules, files or paths in the library folders,
     /// that decode every exchange.
     pub decoders: Vec<String>,
+    /// The commands libraries declare as reading that the person trusts: an agent sends them
+    /// without asking. Their patterns, as `Declared::text` writes them ("8? B2").
+    pub trusted_reading: Vec<String>,
     /// The readers chosen for JavaScript scripts' aliases (`meta.readers`): script, alias,
     /// reader; the scripts run last first.
     pub script_readers: Vec<(PathBuf, String, String)>,
+    /// The commands typed in the command line, the latest last (Up goes back through them).
+    pub history: Vec<String>,
+    /// The CCID escape commands sent, the latest first.
+    pub escape_history: Vec<String>,
+    /// The reader chosen when the window closed: chosen again at start, when it is there.
+    pub last_reader: Option<String>,
+    /// Where Start log writes, when the person chose it (else beside the program).
+    pub log_file: Option<PathBuf>,
+    /// The scripts opened or saved last, the latest first.
+    pub recent: Vec<PathBuf>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
+
+/// The most commands of each history kept between runs.
+pub const KEPT_HISTORY: usize = 50;
+
+/// The most scripts the Recent list keeps.
+pub const KEPT_RECENT: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -44,7 +63,13 @@ impl Default for Settings {
             libraries: Vec::new(),
             editor: None,
             decoders: Vec::new(),
+            trusted_reading: Vec::new(),
             script_readers: Vec::new(),
+            history: Vec::new(),
+            escape_history: Vec::new(),
+            last_reader: None,
+            log_file: None,
+            recent: Vec::new(),
             version: VERSION,
         }
     }
@@ -131,7 +156,7 @@ pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
     let mut section = String::new();
     for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
+        let line = uncommented(line).trim();
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = name.trim().to_string();
             continue;
@@ -179,6 +204,12 @@ pub fn parse(text: &str) -> Settings {
             "libraries" => s.libraries = strings(raw).into_iter().map(PathBuf::from).collect(),
             "editor" => s.editor = strings(raw).into_iter().next().map(PathBuf::from),
             "decoders" => s.decoders = strings(raw),
+            "trusted_reading" => s.trusted_reading = strings(raw),
+            "history" => s.history = strings(raw),
+            "escape_history" => s.escape_history = strings(raw),
+            "last_reader" => s.last_reader = strings(raw).into_iter().next(),
+            "log_file" => s.log_file = strings(raw).into_iter().next().map(PathBuf::from),
+            "recent" => s.recent = strings(raw).into_iter().map(PathBuf::from).collect(),
             _ => {}
         }
     }
@@ -214,6 +245,54 @@ pub fn to_text(s: &Settings) -> String {
             list.join(", ")
         ));
     }
+    if !s.trusted_reading.is_empty() {
+        let list: Vec<String> = s
+            .trusted_reading
+            .iter()
+            .map(|t| quoted(Path::new(t)))
+            .collect();
+        text.push_str(&format!(
+            "# the commands libraries declare as reading that an agent sends without asking\n\
+             trusted_reading = [{}]\n",
+            list.join(", ")
+        ));
+    }
+    if !s.recent.is_empty() {
+        let list: Vec<String> = s.recent.iter().map(|p| quoted(p)).collect();
+        text.push_str(&format!(
+            "# the scripts opened last\nrecent = [{}]\n",
+            list.join(", ")
+        ));
+    }
+    if let Some(l) = &s.log_file {
+        text.push_str(&format!(
+            "# where Start log writes\nlog_file = {}\n",
+            quoted(l)
+        ));
+    }
+    if let Some(r) = &s.last_reader {
+        text.push_str(&format!(
+            "# the reader chosen when the window closed\nlast_reader = {}\n",
+            quoted(Path::new(r))
+        ));
+    }
+    for (key, what, list) in [
+        (
+            "history",
+            "the commands typed in the command line",
+            &s.history,
+        ),
+        (
+            "escape_history",
+            "the CCID escape commands sent",
+            &s.escape_history,
+        ),
+    ] {
+        if !list.is_empty() {
+            let list: Vec<String> = list.iter().map(|c| quoted(Path::new(c))).collect();
+            text.push_str(&format!("# {what}\n{key} = [{}]\n", list.join(", ")));
+        }
+    }
     // A table, last: the keys that follow its header are its own.
     if !s.script_readers.is_empty() {
         text.push_str("# the readers chosen for each JavaScript script's aliases\n[readers]\n");
@@ -247,6 +326,24 @@ fn quoted(p: &Path) -> String {
     }
 }
 
+/// The line without its comment: from a `#` outside quotes (a path may hold one).
+fn uncommented(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '#' => return &line[..i],
+            None => {}
+        }
+    }
+    line
+}
+
 /// The strings of a TOML array written on one line, in single or double quotes: `['a', "b"]`.
 /// In double quotes, `\\` and `\"` stand for `\` and `"`; another backslash stays as it is, so
 /// a hand-written "C:\cards" keeps its path.
@@ -273,12 +370,20 @@ fn strings(array: &str) -> Vec<String> {
     out
 }
 
-/// The settings in `path`; the defaults when there is no file. A file that can't be read gives
-/// the defaults too, with the reason.
+/// The settings in `path`; the defaults when there is no file (nor a folder where it could be:
+/// a file in its place gives NotFound on Windows, NotADirectory on Unix). A file that can't be
+/// read gives the defaults too, with the reason.
 pub fn load(path: &Path) -> (Settings, Option<io::Error>) {
     match std::fs::read(path) {
         Ok(bytes) => (parse(&String::from_utf8_lossy(&bytes)), None),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (Settings::default(), None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            (Settings::default(), None)
+        }
         Err(e) => (Settings::default(), Some(e)),
     }
 }
@@ -289,8 +394,16 @@ pub fn save(path: &Path, s: &Settings) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, to_text(s))?;
+    write_atomic(path, to_text(s).as_bytes())
+}
+
+/// Writes a file through a temporary one beside it, then renamed: a failed write (a full disk,
+/// a removed drive) leaves the file as it was, never half written.
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, data)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -319,9 +432,15 @@ pub mod tests {
                 let s = Settings {
                     theme,
                     follow_up,
-                    libraries: vec![PathBuf::from(r"C:\cards\lib"), PathBuf::from("/opt/cards")],
+                    libraries: vec![
+                        PathBuf::from(r"C:\cards\lib"),
+                        PathBuf::from("/opt/cards"),
+                        PathBuf::from(r"C:\dev\c#\lib"),
+                        PathBuf::from(r"C:\it's\#1"),
+                    ],
                     editor: Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe")),
-                    decoders: vec![r"C:\cards\calypso.js".into(), "calypso/decoder.js".into()],
+                    decoders: vec![r"C:\cards\mycards.js".into(), "mycards/decoder.js".into()],
+                    trusted_reading: vec!["84 B2".into(), "8? CA 01 ??".into()],
                     script_readers: vec![
                         (
                             PathBuf::from(r"C:\cards\sam.js"),
@@ -334,6 +453,14 @@ pub mod tests {
                             "Pad 1".into(),
                         ),
                         (PathBuf::from("/opt/x.js"), "sam".into(), "Reader C".into()),
+                    ],
+                    history: vec!["00 A4 04 00 <AID>".into(), "00 B0 00 00 00".into()],
+                    escape_history: vec!["01 02 03".into()],
+                    last_reader: Some("O'Neil Reader 0".into()),
+                    log_file: Some(PathBuf::from(r"D:\logs\card #2.log")),
+                    recent: vec![
+                        PathBuf::from(r"C:\cards\read.apdu"),
+                        PathBuf::from("/opt/x.js"),
                     ],
                     version: VERSION,
                 };
@@ -350,6 +477,10 @@ pub mod tests {
             Settings::default()
         );
         assert_eq!(parse("theme = dark # comment").theme, ThemePreference::Dark);
+        assert_eq!(
+            parse("libraries = ['C:\\dev\\c#\\lib'] # mine").libraries,
+            [PathBuf::from(r"C:\dev\c#\lib")]
+        );
         assert_eq!(parse("  theme=light  ").theme, ThemePreference::Light);
         assert!(parse("follow_up = true").follow_up);
         assert!(!parse("follow_up = yes").follow_up, "only true or false");
@@ -416,7 +547,13 @@ pub mod tests {
             libraries: Vec::new(),
             editor: None,
             decoders: Vec::new(),
+            trusted_reading: Vec::new(),
             script_readers: Vec::new(),
+            history: Vec::new(),
+            escape_history: Vec::new(),
+            last_reader: None,
+            log_file: None,
+            recent: Vec::new(),
             version: VERSION,
         };
         save(&path, &s).expect("save");

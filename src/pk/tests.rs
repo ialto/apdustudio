@@ -205,6 +205,17 @@ fn rsa_raw_takes_any_key_emv_uses() {
         vec![("n", b(&[0x0C, 0xA2])), ("e", b(&[3])), ("data", b(&[1]))],
     );
     assert!(even.unwrap_err().contains("odd"));
+    let huge = [vec![0xFF; 2049], vec![1]].concat();
+    let e = run(
+        "rsa.public",
+        vec![("n", b(&huge)), ("e", b(&[3])), ("data", b(&[1]))],
+    );
+    assert!(e.unwrap_err().contains("at most 16384 bits"));
+    let e = run(
+        "rsa.private",
+        vec![("n", b(&n)), ("d", b(&[1, 0, 0])), ("data", b(&[1]))],
+    );
+    assert!(e.unwrap_err().contains("longer than the modulus"));
 }
 
 struct Openssl {
@@ -461,6 +472,15 @@ fn rsa_makes_keys_that_sign_and_go_through_pkcs8() {
     );
     let e = run("rsa.generate", vec![("bits", Arg::Number(1000.0))]).unwrap_err();
     assert!(e.contains("multiple of 8"), "{e}");
+    // An exponent that isn't a whole odd number: the search for primes would never end.
+    for e in [f64::NAN, f64::INFINITY, 3.5, 4.0, 1.0] {
+        let why = run(
+            "rsa.generate",
+            vec![("bits", Arg::Number(1024.0)), ("e", Arg::Number(e))],
+        )
+        .unwrap_err();
+        assert!(why.contains("e is an odd number"), "{e}: {why}");
+    }
 }
 
 #[test]

@@ -9,12 +9,9 @@ use super::ApduStudio;
 use crate::scenario::{self, Command, Target};
 
 impl ApduStudio {
-    /// The selected row's command (its bytes or where it goes) was edited: keep its placeholder
-    /// flag, and the field it is sent from, up to date.
+    /// The selected row's command (its bytes or where it goes) was edited: keep the field it
+    /// is sent from up to date.
     pub(super) fn command_edited(&mut self, i: usize) {
-        if let Some(c) = self.scenario.commands.get_mut(i) {
-            c.incomplete = scenario::has_placeholder(&c.text);
-        }
         self.set_index(i);
         self.row_edited(i);
     }
@@ -27,8 +24,21 @@ impl ApduStudio {
         }
     }
 
+    /// A row's answer is on its way, and lands on the row by its number: rows can't move or
+    /// change number until it is in. Says so.
+    fn rows_in_use(&mut self) -> bool {
+        let busy = self.running || self.worker.busy();
+        if busy {
+            self.status = "Wait for the answer on its way: it goes to its row.".into();
+        }
+        busy
+    }
+
     /// Adds an empty row after the selected one (or first), and selects it.
     pub(super) fn add_row(&mut self) {
+        if self.rows_in_use() {
+            return;
+        }
         if self.scenario.commands.len() >= scenario::MAX_COMMANDS {
             self.message(format!(
                 "A script holds at most {} commands.",
@@ -52,7 +62,7 @@ impl ApduStudio {
 
     pub(super) fn delete_row(&mut self) {
         let i = self.index;
-        if i >= self.scenario.commands.len() {
+        if i >= self.scenario.commands.len() || self.rows_in_use() {
             return;
         }
         self.scenario.commands.remove(i);
@@ -71,6 +81,9 @@ impl ApduStudio {
 
     /// Moves the selected row up (`-1`) or down (`+1`); it stays selected.
     pub(super) fn move_row(&mut self, up: bool) {
+        if self.rows_in_use() {
+            return;
+        }
         let i = self.index;
         let n = self.scenario.commands.len();
         let j = if up {

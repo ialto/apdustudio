@@ -223,7 +223,10 @@ impl ApduStudio {
         let mut add = false;
         let mut reload = false;
         let mut remove = None;
+        let (mut add_folder, mut clear_folders) = (false, false);
+        let idle = self.idle();
         let modules = self.settings.decoders.clone();
+        let libraries = self.settings.libraries.clone();
         let status = self.decoders.status.clone();
         egui::Window::new("Decoders")
             .open(&mut open)
@@ -269,8 +272,40 @@ impl ApduStudio {
                             ui.end_row();
                         }
                     });
+                // Decoders, the console and scripts import from them: set here too, without a
+                // script open.
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Library folders").color(p.weak));
+                    add_folder = ui.add_enabled(idle, egui::Button::new("Add...").small()).clicked();
+                    clear_folders = ui
+                        .add_enabled(
+                            idle && !libraries.is_empty(),
+                            egui::Button::new("Clear").small(),
+                        )
+                        .clicked();
+                });
+                if libraries.is_empty() {
+                    ui.label(
+                        RichText::new("None: a decoder names its module by its path").color(p.weak),
+                    );
+                }
+                for l in &libraries {
+                    ui.label(RichText::new(l.display().to_string()).monospace());
+                }
             });
         self.decoders.open = open;
+        let folders = self.settings.libraries.clone();
+        if add_folder {
+            self.add_library();
+        }
+        if clear_folders {
+            self.clear_libraries();
+        }
+        // A decoder named by its place in a library folder is found there.
+        if self.settings.libraries != folders && !self.settings.decoders.is_empty() {
+            self.start_decoders();
+        }
         if add {
             self.add_decoder();
         }

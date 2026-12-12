@@ -1,0 +1,147 @@
+# Contributing to ApduStudio
+
+What the README leaves to those who change ApduStudio: how the code is laid out, the tests, the
+checks before pushing, the workflows, and how a release is published. Rust's version is the one
+in `rust-toolchain.toml`.
+
+## Code
+
+| Module | Role |
+|---|---|
+| `reader.rs` | The `CardSystem` / `CardLink` traits: real PC/SC (`pcsc` crate), plus a scriptable fake reader |
+| `worker.rs` | The thread that owns the PC/SC service and the card connection |
+| `card.rs` | Transmit (and following 61xx and 6Cxx), the standard control codes, Reader info (attributes, part 10 features) and the texts for their results and errors |
+| `lib.rs` | The library both programs use; `main.rs` starts the window, `bin/apdustudio-cli.rs` the terminal program |
+| `cli.rs` | `apdustudio-cli`: its entry point and exit codes; in `cli/`, the command line (`args.rs`), the runs (`run.rs`), the terminal as a script's host (`terminal.rs`), JSON lines (`json.rs`), `--watch` (`watch.rs`) and `init` (`init.rs`) |
+| `iso.rs` | ISO 7816-4: status word meanings, command fields, instruction names, hex dump |
+| `decode/` | The detail's decoding: fields and their text (`mod.rs`), the ATR (`atr.rs`: ISO/IEC 7816-3, historical bytes per 7816-4, PC/SC part 3 contactless), the command header and case and the status word category (`apdu.rs`) |
+| `tlv.rs` | Answer data read as BER-TLV, with the ISO/IEC 7816-4 tag names and codings |
+| `scenario.rs` | The `.apdu` format: reading (with the line of a mistake), writing, hex and answer comparison |
+| `fuzz.rs` | Tests with pseudo-random inputs, from a fixed seed, for what reads a card's, a file's or a person's bytes and text (the ATR, commands and answers, BER-TLV, `.apdu` scripts): nothing may panic |
+| `runner.rs` | A run, one command per step, to the card or the reader, with its report (also the log's layout); JavaScript runs use it to judge and count their commands |
+| `js/` | JavaScript scripts: the engine on its own thread (`engine.rs`), the requests it sends to its host (`host.rs`), the native functions (`native.rs`), the run's accounts (`session.rs`), file permissions (`fs.rs`), the API's modules written in JavaScript (`lib/`) and `apdustudio.d.ts` |
+| `crypto.rs` | DES, TDES, AES, CMAC, ISO/IEC 9797-1 MACs, SHA and HMAC, for `apdustudio/crypto` |
+| `journal.rs` | The log file |
+| `settings.rs` | The settings kept between runs (`ApduStudio.toml`) |
+| `stack.rs` | The version of the system's smart card stack, for About |
+| `demo.rs` | `--demo`: the fake reader with a scripted card |
+| `icon.rs` | The icon's and Ialto's logo's pixels, for the window, About and the help |
+| `pk.rs` | RSA and elliptic curves, for `rsa` and `ec` in `apdustudio/crypto` |
+| `mcp.rs` | The MCP server: JSON-RPC over standard input and output, the tools' and prompts' descriptions |
+| `mcp/` | The window's channel for agents (`channel.rs`: a named pipe on Windows, a Unix socket elsewhere), which commands only read (`guard.rs`), the prompts (`prompts.rs`) |
+| `cli/mcp.rs` | An agent's session: its connection, its tools, served by `apdustudio-cli mcp` or in the window |
+| `app/` | The window: state and frame loop (`mod.rs`), `actions/` (the connection, the readings, sending), `run` (`.apdu` runs), `script/` (JavaScript runs: opening, the run, its requests, its readers, the editor and library folders), `console` (the JavaScript console), `agent` (agents' calls and approvals), `decoders` (registered decoders), `editor` (the external editor), `editing`, `files`, `transcript` (the exchanges), `view/` (the panels: connection bar, Script panel of each kind, exchanges, command bar), `detail`, `dialogs`, `help/` (the help, its topics in `topics.rs`), `widgets` (theme) |
+
+The icon is "AP" over "DU", white and amber on a slate square, drawn with strokes rather than a
+font. Its source is `assets/icon.svg`, with `assets/icon-small.svg` (heavier strokes, less margin)
+for 16 to 32 pixels. `assets/icon-256.png` (the window, About, the help) and `assets/icon.ico`
+(16 to 32 px from the small drawing, 48 to 256 px from the other) are rendered from them, for
+example with [resvg](https://github.com/linebender/resvg); render them again when an SVG changes. On Windows,
+`build.rs` puts the `.ico` and the version details into the executable, which needs the Windows
+SDK's resource compiler (`rc.exe`, installed with Visual Studio's C++ tools).
+
+Ialto's logo, at the foot of About with the copyright and a link to ialto.com, is `assets/ialto-logo.svg`,
+rendered 160 px high as `assets/ialto-logo.png`. Its white letters have a black outline, so the
+same picture reads on both themes.
+
+The interface's font, `assets/fonts/Ubuntu-Regular.ttf`, comes from the Ubuntu font family
+(Google Fonts' copy), under the Ubuntu Font Licence (`assets/fonts/UFL.txt`), which allows
+distributing it with the program. egui's own fonts (Hack for monospace, Ubuntu Light, emoji) stay
+as fallbacks.
+
+## Tests
+
+```sh
+cargo test                                   # everything, with the fake reader: no hardware needed
+cargo test real -- --ignored --nocapture     # read only, against the real PC/SC service
+```
+
+The tests drive the window's state against the fake reader, and draw the whole window headless
+in both themes. The ignored live tests list readers, read their states, and connect in shared
+mode to read the card's state and the reader's info. They send no APDU and disconnect with
+Leave Card, so any card can stay in the reader. One opens a direct connection to the first
+reader, which holds it for a moment: not while another program works with that reader.
+
+`the_golden_runs_are_unchanged` compares the statuses, what was sent, the log and the exchanges
+of several script runs in the window with `tests/golden/runs.txt` (times and folders left out).
+A change of behaviour fails it; when the change is meant, write the file again and commit it
+with the change, so the review shows what changed:
+
+```sh
+GOLDEN_UPDATE=1 cargo test golden
+```
+
+`tests/cli.rs` starts `apdustudio-cli` itself on the demo readers, with a settings folder of
+its own: the arguments and exit codes, every example of `examples/js`, the MCP server over its
+standard input and output. The fake reader (`reader::fake`) scripts what a card does: answers
+once (`answer_once`) or computed (`respond`), an operation that fails once (`fail_next`), a card
+taken out (`set_card(None)`), after which the connection answers `SCARD_W_REMOVED_CARD` until it
+reconnects, as PC/SC does.
+
+To look at the window after a change, capture it with the demo reader (the capture runs the
+script and opens the first answer in detail; `--show help`, `--show about` or `--show approval`
+captures those):
+
+```sh
+target\release\ApduStudio.exe --demo examples\demo.apdu --theme dark --screenshot shot.png
+```
+
+The README's picture, `docs/screenshot.png`, is `examples/first-steps.apdu` captured this way,
+in the light theme. The window shows the script's path as it was given and the log's folder from
+the settings, so capture it from the `examples` folder, with settings of its own whose log goes
+to `C:\Tools\ApduStudio\ApduStudio.log`, as the Download section suggests; your settings would
+show your folders (Git Bash, the debug build; keep the mouse off the window, where a tooltip
+would show):
+
+```sh
+mkdir -p /tmp/shot/ApduStudio
+printf "version = 1\nlog_file = 'C:\\\\Tools\\\\ApduStudio\\\\ApduStudio.log'\n" > /tmp/shot/ApduStudio/ApduStudio.toml
+cd examples && APPDATA=/tmp/shot ../target/debug/ApduStudio.exe --demo first-steps.apdu --theme light --screenshot ../docs/screenshot.png
+```
+
+Checks are run locally, before pushing; GitHub's CI minutes are kept for releases:
+
+```sh
+scripts/check.sh                    # the version's notes, format, clippy and the tests, for this system
+scripts/check.sh --cross            # also clippy for the other systems' targets
+scripts/check.sh --cross --release  # and the release build
+```
+
+`--cross` checks the targets rustup has (`rustup target add x86_64-unknown-linux-gnu
+aarch64-apple-darwin x86_64-pc-windows-msvc`); clippy doesn't link, so no PC/SC library for the
+other system is needed.
+
+Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `main`:
+
+| Workflow | When | What |
+|---|---|---|
+| `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes |
+| `ci.yml` | By hand: Actions, CI, Run workflow | The checks on Windows and Linux; macOS and the builds if ticked |
+| `build.yml` | By hand: Actions, Build, Run workflow | The three builds, kept as the run's artifacts for 90 days |
+
+Linux is built in an AlmaLinux 8 container, so the executable needs glibc 2.28 at most;
+`.github/scripts/check-linux-abi.sh` refuses a build that needs a newer glibc or links a library
+not every system has. It can check any Linux build: `check-linux-abi.sh target/release/ApduStudio`
+(`MAX_GLIBC` sets another limit). Then the build is started on eleven distributions, in their
+containers, with only the packages the Download section lists: under Xvfb, with Mesa's software
+OpenGL, `ApduStudio --demo --screenshot` must draw its window and save it. The screenshots are
+the run's `screenshot-*` artifacts, kept for a week.
+
+## Publishing a release
+
+1. Set the version in `Cargo.toml` (the app reads it from there), then run `cargo build` once: it
+   writes the version into `Cargo.lock`, which goes in the same commit. The checks and the
+   workflows build with `--locked`, so they refuse a `Cargo.lock` that isn't up to date.
+2. Add the version's section to [CHANGELOG.md](CHANGELOG.md), dated the day of the tag: it
+   becomes the release's notes. `scripts/check.sh` and the Release workflow refuse a version
+   without one.
+3. Merge, then tag the merged `main` and push the tag with git:
+   `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`. The Release
+   workflow checks and builds, then creates the release, with the builds and the notes. It
+   refuses a tag that doesn't match `Cargo.toml`, or that already has a release: don't publish
+   one from GitHub's Releases page, which creates the tag along with an empty release.
+
+The release holds the three archives and `SHA256SUMS.txt`, their SHA-256.
+
+To move to a newer Rust: set its version in `rust-toolchain.toml`, run `scripts/check.sh
+--cross`, and fix what its lints find, before a tag rather than on its day.

@@ -1,269 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Ialto
 
-//! The help shown in the window (F1): what each part does, the script format, the options and
-//! keys. The text is data: topics made of paragraphs, lists, rows and examples.
+//! The help's text: its topics, in the order of its list.
 
-/// One piece of a topic.
-pub(super) enum Block {
-    /// A paragraph.
-    P(&'static str),
-    /// A subheading.
-    H(&'static str),
-    /// A bulleted list.
-    List(&'static [&'static str]),
-    /// Two columns: a name (shown in monospace) and what it means.
-    Rows(&'static [(&'static str, &'static str)]),
-    /// An example, in monospace, with a Copy button.
-    Code(&'static str),
-    /// The MCP server's task prompts, filled with their defaults, each with a Copy button.
-    Prompts,
-}
+use super::*;
 
-pub(super) struct Topic {
-    pub(super) title: &'static str,
-    pub(super) blocks: &'static [Block],
-}
-
-impl Topic {
-    /// The topic holds every word of `query` (case ignored); an empty query matches all.
-    pub(super) fn matches(&self, query: &str) -> bool {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        if words.is_empty() {
-            return true;
-        }
-        let text = self.text().to_lowercase();
-        words.iter().all(|w| text.contains(w.as_str()))
-    }
-
-    /// All the topic's text, for searching.
-    pub(super) fn text(&self) -> String {
-        let mut s = String::from(self.title);
-        for b in self.blocks {
-            s.push('\n');
-            match b {
-                Block::P(t) | Block::H(t) | Block::Code(t) => s.push_str(t),
-                Block::List(items) => {
-                    for i in *items {
-                        s.push_str(i);
-                        s.push('\n');
-                    }
-                }
-                Block::Rows(rows) => {
-                    for (a, b) in *rows {
-                        s.push_str(a);
-                        s.push(' ');
-                        s.push_str(b);
-                        s.push('\n');
-                    }
-                }
-                Block::Prompts => {
-                    for p in PROMPTS {
-                        s.push_str(p.title);
-                        s.push('\n');
-                        s.push_str(&p.shown());
-                        s.push('\n');
-                    }
-                }
-            }
-        }
-        s
-    }
-}
-
-use super::dialogs::Dialog;
-use super::widgets::{app_icon, copy_button, Palette};
-use super::{build_label, ApduStudio, APP_NAME, APP_VERSION};
-use crate::mcp::prompts::PROMPTS;
-use egui::{Align, Layout, RichText, Sense, Stroke, Ui, Vec2};
-use Block::{Code, List, Prompts, Rows, H, P};
-
-/// The help window's state: open on a topic, with the search text.
-#[derive(Default)]
-pub(super) struct HelpState {
-    pub(super) open: bool,
-    pub(super) topic: usize,
-    pub(super) query: String,
-}
-
-impl ApduStudio {
-    /// F1 or "?": opens the help, or closes it when it is open.
-    pub(super) fn toggle_help(&mut self) {
-        self.help.open = !self.help.open;
-    }
-
-    pub(super) fn help_window(&mut self, ctx: &egui::Context) {
-        if !self.help.open {
-            return;
-        }
-        let mut open = true;
-        let mut about = false;
-        let help = &mut self.help;
-        egui::Window::new(format!("{} help", APP_NAME))
-            .id(egui::Id::new("help"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([780.0, 540.0])
-            .min_size([520.0, 300.0])
-            .show(ctx, |ui| about = help_ui(ui, help));
-        self.help.open &= open;
-        if about && self.dialogs.is_empty() {
-            self.dialogs.push_back(Dialog::About);
-        }
-    }
-}
-
-/// Draws the help; true when About was clicked.
-fn help_ui(ui: &mut Ui, help: &mut HelpState) -> bool {
-    let mut about = false;
-    let p = Palette::of_ui(ui);
-    let found: Vec<usize> = TOPICS
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.matches(&help.query))
-        .map(|(i, _)| i)
-        .collect();
-    if !found.contains(&help.topic) {
-        if let Some(&first) = found.first() {
-            help.topic = first;
-        }
-    }
-    egui::Panel::left("help_topics")
-        .resizable(false)
-        .default_size(200.0)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(36.0, 36.0), Sense::hover());
-                app_icon(ui, r);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(format!("{} {}", APP_NAME, APP_VERSION)).strong());
-                    ui.label(RichText::new(build_label()).color(p.weak));
-                });
-            });
-            if ui
-                .button("About...")
-                .on_hover_text("Version, build, system, where settings and log are kept")
-                .clicked()
-            {
-                about = true;
-            }
-            ui.add_space(6.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut help.query)
-                    .hint_text("Search")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .id_salt("help_list")
-                .show(ui, |ui| {
-                    for &i in &found {
-                        if let Some(t) = TOPICS.get(i) {
-                            if ui.selectable_label(help.topic == i, t.title).clicked() {
-                                help.topic = i;
-                            }
-                        }
-                    }
-                    if found.is_empty() {
-                        ui.label(RichText::new("Nothing found").color(p.weak));
-                    }
-                });
-        });
-    egui::CentralPanel::default_margins().show(ui, |ui| {
-        let Some(t) = TOPICS.get(help.topic).filter(|_| !found.is_empty()) else {
-            return;
-        };
-        egui::ScrollArea::vertical()
-            .id_salt(("help_topic", help.topic))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.label(RichText::new(t.title).heading());
-                ui.add_space(4.0);
-                for b in t.blocks {
-                    block_ui(ui, b, &p);
-                }
-            });
-    });
-    about
-}
-
-pub(super) fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
-    match b {
-        P(text) => {
-            ui.add(egui::Label::new(*text).wrap());
-            ui.add_space(4.0);
-        }
-        H(text) => {
-            ui.add_space(6.0);
-            ui.label(RichText::new(*text).strong());
-        }
-        List(items) => {
-            for item in *items {
-                ui.horizontal_top(|ui| {
-                    ui.label(RichText::new("•").color(p.weak));
-                    ui.add(egui::Label::new(*item).wrap());
-                });
-            }
-            ui.add_space(4.0);
-        }
-        Rows(rows) => {
-            for (name, what) in *rows {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(150.0, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(150.0);
-                            ui.add(egui::Label::new(RichText::new(*name).monospace()).wrap());
-                        },
-                    );
-                    ui.add(egui::Label::new(*what).wrap());
-                });
-                ui.add_space(2.0);
-            }
-            ui.add_space(4.0);
-        }
-        Code(text) => {
-            copyable(ui, p, text, RichText::new(*text).monospace());
-            ui.add_space(4.0);
-        }
-        Prompts => {
-            for prompt in PROMPTS {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(prompt.title).strong());
-                    ui.label(RichText::new(prompt.description).color(p.weak));
-                });
-                let text = prompt.shown();
-                copyable(ui, p, &text, RichText::new(&text));
-                ui.add_space(4.0);
-            }
-        }
-    }
-}
-
-/// Text in a frame, selectable, with a Copy button at its right that copies `text`.
-fn copyable(ui: &mut Ui, p: &Palette, text: &str, shown: RichText) {
-    egui::Frame::new()
-        .fill(p.field)
-        .stroke(Stroke::new(1.0, p.border))
-        .inner_margin(egui::Margin::same(6))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                const BUTTON: f32 = 64.0;
-                let w = (ui.available_width() - BUTTON - ui.spacing().item_spacing.x).max(80.0);
-                ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(w);
-                    ui.add(egui::Label::new(shown).selectable(true).wrap());
-                });
-                copy_button(ui, text, egui::Id::new(("help_copy", text)));
-            });
-        });
-}
-
-pub(super) const TOPICS: &[Topic] = &[
+pub(in crate::app) const TOPICS: &[Topic] = &[
     Topic {
         title: "Overview",
         blocks: &[
@@ -306,7 +48,9 @@ pub(super) const TOPICS: &[Topic] = &[
                 "Taking out the connected card loses the connection: Reconnect appears beside Disconnect and connects again, the same way, once a card is back.",
             ]),
             H("Disconnect"),
-            P("The list beside Disconnect says what the reader does with the card:"),
+            P("The list beside Disconnect says what the reader does with the card. Power down \
+               by default, so the next connection starts from a fresh card; a terminal's \
+               --disconnect and scripts leave it by default (Leave), to let another program go on:"),
             Rows(&[
                 ("Power down", "Switches the card off."),
                 ("Reset", "Resets the card."),
@@ -319,7 +63,7 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Sending a command",
         blocks: &[
             P("Type an APDU in hex in the command line at the bottom; spaces are allowed."),
-            Code("00 A4 04 00 07 A0000000041010"),
+            Code("00 A4 04 00 06 F04150445501"),
             Rows(&[
                 ("Enter, Transmit", "Sends it to the card (SCardTransmit)."),
                 ("Up, Down", "Goes through the commands sent before."),
@@ -330,7 +74,7 @@ pub(super) const TOPICS: &[Topic] = &[
             P("JS, before the command line, turns it into a console, as in a browser's developer \
                tools: it evaluates JavaScript with the connected card. APDU brings back the APDU \
                line."),
-            Code("let r = reader().send(\"00 84 00 00 08\")\nr.data\nconst intercode = await import(\"calypso/intercode.js\")"),
+            Code("let r = reader().send(\"00 84 00 00 08\")\nr.data\nconst records = await import(\"mycards/records.js\")"),
             List(&[
                 "Enter evaluates; Shift+Enter starts a new line; Up and Down go through the entries.",
                 "The functions of apdustudio, apdustudio/crypto and apdustudio/ui are at hand (reader, bytes, hex, tlv, apdu, expect, aes, rsa, ec, prompt...), and the modules by name: crypto, decode, ui, fs.",
@@ -354,13 +98,13 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Scripts",
         blocks: &[
             List(&[
-                "Open... (Ctrl+O) reads an .apdu or .js script; Save (Ctrl+S) writes an .apdu script. A script given on the command line opens at start.",
+                "Open... (Ctrl+O) reads an .apdu or .js script, and the list beside it the last ones opened or saved; Save (Ctrl+S) writes an .apdu script. A script given on the command line opens at start.",
                 "Each row shows the command (\"reader\" before it when it goes to the reader), its step, the expected answer and the last result.",
                 "Run (F5) sends every command, the number of times in Iterations. Stop or Esc ends the run after the command on its way.",
                 "Step (F6) sends the selected command, to the card or the reader, and selects the next.",
                 "Before a run, the card's ATR is compared with the script's atr: line, if it has one. --expert skips this check.",
                 "A command holding a placeholder (<...>) is skipped and counts as failed.",
-                "A VERIFY (ISO 7816-4: class 0x, INS 20) that fails stops the run, so a wrong PIN isn't presented again: failing means not the expected answer when the script gives one (a wrong-PIN test expects 63Cx), else not 9000.",
+                "A VERIFY (ISO 7816-4: interindustry class, INS 20 or 21) that fails stops the run, so a wrong PIN isn't presented again: failing means not the expected answer when the script gives one (a wrong-PIN test expects 63Cx), else not 9000. Whatever the command (a proprietary VERIFY, an authentication), an answer that counts tries, 63Cx or 69 83, stops it too unless the script expects it.",
                 "At the end: the commands passed, with a warning and failed, and the time.",
             ]),
             H("Passed, warning, failed"),
@@ -409,7 +153,7 @@ pub(super) const TOPICS: &[Topic] = &[
             P("A mistake (an unknown keyword, a digit missing, an expect: with no command) stops \
                the opening and names its line."),
             H("Example"),
-            Code("apdustudio-script 1\n# Read the card's master file.\natr: 3B 88 80 01 00 00 00 00 77 81 80 00 7F\n\nstep: Select the master file\ncard: 00 A4 00 00 02 3F 00\nexpect: 90 00\n\nstep: Select the application\ncard: 00 A4 04 00 07\n      A0 00 00 00 04 10 10\nexpect: 6F *\n\nstep: Verify PIN (template)\ncard: 00 20 00 80 04 <PIN, 4 bytes>\nexpect: 90 00"),
+            Code("apdustudio-script 1\n# Read the card's master file.\natr: 3B 88 80 01 00 00 00 00 77 81 80 00 7F\n\nstep: Select the master file\ncard: 00 A4 00 00 02 3F 00\nexpect: 90 00\n\nstep: Select the application\ncard: 00 A4 04 00 06\n      F0 41 50 44 55 01\nexpect: 6F *\n\nstep: Verify PIN (template)\ncard: 00 20 00 80 04 <PIN, 4 bytes>\nexpect: 90 00"),
         ],
     },
     Topic {
@@ -431,7 +175,7 @@ pub(super) const TOPICS: &[Topic] = &[
                 "console.log and its kin, the steps, the checks and the files read or written appear in the exchanges and the report.",
                 "prompt, confirm and choose open a dialog during the run.",
                 "A script reads in its folder, the library folders and its output folder (out/ beside it), and writes in its output folder; elsewhere, it asks.",
-                "Libraries (import \"calypso/intercode.js\") come from the library folders, set in the Script panel.",
+                "Libraries (import \"mycards/records.js\") come from the library folders, set in the Script panel.",
                 "send(command, { decode }) attaches the tree a function decodes from the answer's data: the detail shows it, and r.values gives its values by name. Bits and BitWriter read and write bit fields.",
                 "show(value, title) shows bytes, a tree or a table in the detail; form(title, fields) asks several values in one dialog.",
                 "An error names its file, line and column; Open in goes there with Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the JetBrains IDEs.",
@@ -456,7 +200,8 @@ pub(super) const TOPICS: &[Topic] = &[
             ]),
             P("Without *, the lengths must be equal. A difference names the byte, counted from \
                1: \"byte 1 is 6A, expected 90\", or the lengths: \"the answer has 2 bytes, \
-               expected 3\". Without expect:, a card command is judged by its status word (see \
+               expected 3\"; then what the card's status word means, when it isn't a success \
+               (SW 6A83: Record not found). Without expect:, a card command is judged by its status word (see \
                Scripts)."),
         ],
     },
@@ -464,20 +209,21 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Exchanges",
         blocks: &[
             List(&[
-                "Each exchange shows its time since the session started, what was sent, the answer, how long it took, the channel (card or escape) and the verdict.",
+                "Each exchange shows its time since the session started, what was sent, the answer, how long it took, where it went (card, or reader for a CCID escape) and the verdict.",
                 "Click one to see it decoded, field by field (bytes, name, meaning; hover a name for the clause of the standard that defines it, and a field's bytes to see them whole with a Copy button):",
                 "The command by ISO/IEC 7816-4: CLA (chaining, secure messaging, logical channel, or proprietary), INS and its name, P1 and P2 for SELECT, READ/UPDATE BINARY, READ RECORD, VERIFY, GET DATA, AUTHENTICATE and MANAGE CHANNEL, the case (1 to 4, short or extended) with Lc, the data and Le. Class FF is read as a PC/SC part 3 command to the reader (GET DATA UID, LOAD KEYS, GENERAL AUTHENTICATE...).",
                 "The answer: its data length and the status word, with its ISO/IEC 7816-4 category (normal, warning, execution error, checking error) and meaning; 61xx and 6Cxx say which command to send next. Hex and ASCII dumps of both follow. A CCID escape is the reader maker's format, so it is only dumped.",
                 "A note that shows an ATR (Connected, Card state, Readers' state) opens the ATR decoded by ISO/IEC 7816-3: TS, T0, every interface byte for its protocol (Fi/Di, guard time, T=0 waiting time, T=1 IFSC, BWI/CWI and error code, T=15 clock stop and voltage classes), the historical bytes by ISO/IEC 7816-4 (COMPACT-TLV objects, card capabilities, status indicator) and the TCK, checked. A contactless card's ATR is also read as PC/SC part 3 builds it: a storage card's standard and name, or a type A card's ATS bytes or a type B card's ATQB.",
                 "Bytes that break the standard (a wrong TCK, a missing byte) are shown in red. Other notes have nothing more to show and can't be selected.",
                 "In the detail, Copy detail copies everything decoded there as text (an ATR's fields, or the command's and the answer's, one per line with their standard's clause), Copy answer copies the answer's hex, and To command line puts the command in the command line.",
+                "Add to script makes the exchange a row of the .apdu script, after the selected one: its command, and as expected answer its answer's length and status word (?? ?? 90 00), to edit to check the data too. An exploration by hand becomes a test.",
                 "The answer's data, when it reads wholly as BER-TLV (the FCI after SELECT, the FCP, the object GET DATA asked for, whatever its tag...), is shown object by object: its bytes (tag, length and value), its ISO/IEC 7816-4 name and what the value means, by the coding of the file descriptor, file identifier, short EF identifier, life cycle status, sizes and AIDs.",
                 "Hovering a field lights its bytes up in the dump. A bit field says where it lies (bits 12 to 25), and its bits on hover.",
             ]),
             H("Decoders"),
             List(&[
                 "A registered decoder is a JavaScript module that decodes every exchange: those typed by hand, and those sent by a .apdu or a JavaScript script. It exports decode(exchange, context) and returns a tree of fields, or null when the exchange isn't its own.",
-                "Decoders, above the exchanges, lists them: Add... a module, Remove one, Reload after editing them. Each change decodes the exchanges in the list again. They are kept in the settings.",
+                "Decoders, above the exchanges, lists them: Add... a module, Remove one, Reload after editing them. Each change decodes the exchanges in the list again. They are kept in the settings. The library folders are set there too, as in a JavaScript script's panel.",
                 "The context says what ISO/IEC 7816-4 tells of the card: the reader and its ATR, the application and the file last selected, the SFI, record or offset a command reads or writes. A decoder keeps its own state from one exchange to the next.",
                 "Their trees show in the detail: an answer's in place of the data's BER-TLV reading, a command's in a section of its own. An answer in parts (61xx, then GET RESPONSE) is decoded whole, under its last part.",
                 "They run apart from the window, 100 ms per exchange at most; one that fails says why in red, in the detail. They read files, never send commands.",
@@ -486,7 +232,7 @@ pub(super) const TOPICS: &[Topic] = &[
             List(&[
                 "Find shows the exchanges and notes holding a text: hex or words, with spaces and case not counting (6a82 finds 6A 82, 00b2 finds every READ RECORD).",
                 "Problems only keeps failed exchanges, unexpected answers, status words other than 9000 and 61xx, warnings and errors.",
-                "The count beside Exchanges then says how many of all are shown. Copy copies the exchanges shown, as text; Clear empties the list.",
+                "The count beside Exchanges then says how many of all are shown. Copy copies the exchanges shown, as text; Save... writes them in a file, as text or as JSON lines (.jsonl, the fields of the agents' exchanges tool); Clear empties the list.",
             ]),
         ],
     },
@@ -527,12 +273,12 @@ pub(super) const TOPICS: &[Topic] = &[
         title: "Log file",
         blocks: &[
             List(&[
-                "Start log writes ApduStudio.log: next to the program on Windows, in the folder ApduStudio was started from elsewhere. Stop log closes it.",
+                "Start log writes ApduStudio.log: next to the program on Windows, in the folder ApduStudio was started from elsewhere, unless ... beside it chose another file (kept in the settings). Stop log closes it.",
                 "If the file exists, ApduStudio asks: Yes adds to it, No starts it again.",
                 "Each command, its answer and its check are written as below; a run writes its report, laid out the same way. --no-times leaves out the durations.",
                 "Every line is written at once. If a write fails, the log is closed and ApduStudio says so.",
             ]),
-            Code("card    00 B2 01 0C 00\nanswer  6A 83  (3 ms)\nexpect  90 00\nfailed  byte 1 is 6A, expected 90"),
+            Code("card    00 B2 01 0C 00\nanswer  6A 83  (3 ms)\nexpect  90 00\nfailed  byte 1 is 6A, expected 90 (SW 6A83: Record not found)"),
         ],
     },
     Topic {
@@ -540,7 +286,10 @@ pub(super) const TOPICS: &[Topic] = &[
         blocks: &[
             P("The theme chosen in the top right (System, Light or Dark), the Follow 61xx / \
                6Cxx box, the JavaScript library folders, the editor scripts open in and the \
-               registered decoders are kept for the next runs, in ApduStudio.toml:"),
+               registered decoders are kept for the next runs, in ApduStudio.toml; so are, \
+               when the window closes, the last 50 commands of the command line and of the \
+               CCID escape field, the chosen reader, chosen again at start, and the recent \
+               scripts:"),
             Rows(&[
                 ("Windows", "%APPDATA%\\ApduStudio\\ApduStudio.toml"),
                 ("Linux", "$XDG_CONFIG_HOME/apdu-studio/ApduStudio.toml, else ~/.config/apdu-studio/"),
@@ -553,15 +302,21 @@ pub(super) const TOPICS: &[Topic] = &[
     Topic {
         title: "Command line options",
         blocks: &[
-            Code("ApduStudio [options] [script.apdu]"),
+            Code("ApduStudio [options] [script.apdu | script.js]"),
             Rows(&[
                 ("--expert", "A run doesn't check the card's ATR against the script's atr: line."),
                 ("--no-times", "No durations in the log."),
                 ("--command-buffer N", "The longest command, 1000 to 65536 bytes (65536)."),
                 ("--response-buffer N", "The longest answer, 1000 to 65536 bytes (65536)."),
-                ("--demo", "A simulated reader and card instead of PC/SC."),
+                ("--demo", "Simulated readers instead of PC/SC: a card's and a SAM's."),
                 ("--theme light|dark", "The theme for this run only."),
-                ("script.apdu", "Opens this script at start."),
+                (
+                    "--show help|about|approval",
+                    "Opens the help, or About, at start; with --demo, approval shows the \
+                     approval an agent's VERIFY asks (nothing is sent).",
+                ),
+                ("--help, --version", "Open the help, or About (the version), at start."),
+                ("script.apdu, script.js", "Opens this script at start."),
             ]),
         ],
     },
@@ -571,9 +326,12 @@ pub(super) const TOPICS: &[Topic] = &[
             P("apdustudio-cli, beside ApduStudio, runs scripts without a window, from a terminal \
                or another program, on a test bench. It uses the same runner: a script passes or \
                fails in both alike, and the log has the same layout."),
-            Code("apdustudio-cli run tests.apdu --reader \"Contactless\" --iterations 3 --log run.log\napdustudio-cli run read.js --param aid=A0000000041010 --lib ~/cards --json\napdustudio-cli readers\napdustudio-cli init"),
+            Code("apdustudio-cli run tests.apdu --reader \"Contactless\" --iterations 3 --log run.log\napdustudio-cli run read.js --param aid=F04150445501 --lib ~/cards --json\napdustudio-cli send \"00 A4 00 00 02 3F 00\" \"00 84 00 00 08\"\napdustudio-cli readers\napdustudio-cli init"),
+            P("send sends commands typed in hex, one per argument, as a script of their own \
+               would: the same report and options, but those for JavaScript and --watch."),
             Rows(&[
                 ("--reader R", "The reader: its name, part of it, or its number in the readers list (default: the first)."),
+                ("--reader ALIAS=R", "The reader of one of a JavaScript script's aliases (meta.readers)."),
                 ("--iterations N", "Run the script N times."),
                 ("--share, --protocol", "shared or exclusive; any, t0 or t1."),
                 ("--follow-up", "Follow 61xx and 6Cxx, as the box in the window does."),
@@ -588,17 +346,18 @@ pub(super) const TOPICS: &[Topic] = &[
                 ("--no-decoders", "Not the decoders set in the window."),
                 ("--out DIR", "A JavaScript script's output folder (default: out/ beside it)."),
                 ("--allow-read, --allow-write", "Let a JavaScript script read or write a path beyond its folders."),
-                ("--no-input", "Never ask: what isn't given stops the run."),
+                ("--no-input", "Never ask: what isn't given takes its default, else stops the run."),
                 ("--watch", "Run again each time the script, or a module it imports, is saved; Ctrl+C ends."),
-                ("--demo", "The simulated reader and card."),
+                ("--demo", "The simulated readers: a card's and a SAM's."),
             ]),
             P("It prints the report as it goes and ends with an exit code: 0 no command or check \
                failed (warnings don't fail a run), 1 a command or a check failed, 2 the run \
-               couldn't start (no service, reader or card, an unreadable script, another ATR, a \
-               parameter with no value), 3 a JavaScript script stopped on an error of its own \
-               (an exception, a question with no answer, the time limit), 64 a mistake in the \
-               command line. apdustudio-cli init writes apdustudio.d.ts and jsconfig.json, so an \
-               editor completes and checks scripts."),
+               couldn't start (no service, reader or card, a .apdu script unreadable or with a \
+               mistake, another ATR, a parameter with no value), 3 a JavaScript script stopped \
+               on an error of its own, while it loads as while it runs (a syntax error, an \
+               import not found, an exception, a question with no answer, the time limit), 64 \
+               a mistake in the command line. apdustudio-cli init writes apdustudio.d.ts and jsconfig.json, so an \
+               editor completes and checks scripts (with --lib DIR, the libraries' modules too)."),
         ],
     },
     Topic {
@@ -606,25 +365,31 @@ pub(super) const TOPICS: &[Topic] = &[
         blocks: &[
             P("An agent (Claude Code, Claude Desktop, any MCP client) works with the card \
                through apdustudio-cli mcp, which it starts: its tools list the readers, connect, \
-               send a command, run a script, evaluate JavaScript and read the exchanges, in a \
-               session that stays open between its calls."),
+               send a command, run a script, evaluate JavaScript, read the exchanges and the \
+               JavaScript API's declarations, in a session that stays open between its \
+               calls."),
             Code("claude mcp add -s user apdustudio -- C:\\Tools\\ApduStudio\\apdustudio-cli.exe mcp"),
             P("The README shows the setup of other clients: Gemini CLI, Antigravity CLI, Codex \
                CLI, VS Code, Claude Desktop."),
             P("While this window is open, the agent works here, with its connection, library \
                folders and decoders: its calls and their exchanges show in the exchanges, the \
                status bar names it, and Esc or Stop stops its call. A call waits while a run, a \
-               dialog or a command of yours is going on."),
+               dialog or a command of yours is going on. A window started with --demo doesn't \
+               serve agents, so that they stay on the card: apdustudio-cli mcp --demo serves an \
+               agent on the simulated readers."),
             P("Commands that read go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET \
                CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ \
-               BINARY, and those the libraries declare in apdustudio.json. Any other command \
+               BINARY, and those the libraries declare in apdustudio.json once you trust \
+               them (a box in the approval of one of them). Any other command \
                (one that writes, verifies a PIN or authenticates, of a proprietary class, a \
                CCID escape) waits for your answer: Send, Allow for the session (its CLA and \
-               INS, until ApduStudio closes), or Refuse. A .apdu script is asked once, before \
+               INS, to that card, until ApduStudio closes), or Refuse. A .apdu script is asked once, before \
                it runs."),
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
-               commands only, unless --allow-all-commands. Test cards only: the commands, the \
-               answers and what a script prints reach the agent's model."),
+               commands only, unless --allow \"80 60\" (the commands of a pattern) or \
+               --dangerously-allow-all-commands (every one: the agent is told that nothing \
+               stops a wrong PIN or key). Test cards only: the commands, the answers and what \
+               a script prints reach the agent's model."),
             H("Task prompts"),
             P("A prompt starts a task with its method. Copy one into the agent, changed as you \
                need. A client that lists a server's prompts also offers them as commands, and \
@@ -649,57 +414,3 @@ pub(super) const TOPICS: &[Topic] = &[
         ],
     },
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_topic_has_a_title_and_content() {
-        assert!(!TOPICS.is_empty());
-        for t in TOPICS {
-            assert!(!t.title.is_empty());
-            assert!(!t.blocks.is_empty(), "{}", t.title);
-        }
-    }
-
-    #[test]
-    fn search_needs_every_word_and_ignores_case() {
-        let format = TOPICS
-            .iter()
-            .find(|t| t.title.starts_with("Script files"))
-            .expect("the .apdu topic");
-        assert!(format.matches(""));
-        assert!(format.matches("  "));
-        assert!(format.matches("PLACEHOLDER escape"));
-        assert!(!format.matches("placeholder nonsense"));
-        let found: Vec<&str> = TOPICS
-            .iter()
-            .filter(|t| t.matches("EscapeCommandEnable"))
-            .map(|t| t.title)
-            .collect();
-        assert_eq!(found, vec!["CCID escape"]);
-    }
-
-    /// The help names the options and keys the program reads; a renamed one must be renamed here.
-    #[test]
-    fn the_options_and_keys_are_all_described() {
-        let all: String = TOPICS.iter().map(Topic::text).collect();
-        for word in [
-            "--expert",
-            "--no-times",
-            "--command-buffer",
-            "--response-buffer",
-            "--demo",
-            "--theme",
-            "F1",
-            "F5",
-            "F6",
-            "Esc",
-            "Ctrl+O",
-            "Ctrl+S",
-        ] {
-            assert!(all.contains(word), "{word} isn't described");
-        }
-    }
-}

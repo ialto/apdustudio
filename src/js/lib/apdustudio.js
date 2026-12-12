@@ -5,7 +5,7 @@
 
 import * as native from "apdustudio:native";
 
-/** ApduStudio's version, such as "1.3.0". */
+/** ApduStudio's version, such as "1.2.0". */
 export const version = native.version();
 /** The version of this API: a script's `meta.api` may not be higher. */
 export const api = native.api();
@@ -142,7 +142,7 @@ export function fromBase64(s) {
   return Uint8Array.from(out);
 }
 
-/** A text's bytes, in UTF-8: fromText("1PAY.SYS.DDF01"). */
+/** A text's bytes, in UTF-8: fromText("APDUSTUDIO"). */
 export function fromText(s) {
   if (typeof s !== "string") throw new TypeError(`fromText takes text, not ${format(s)}`);
   const out = [];
@@ -306,7 +306,7 @@ export function apdu(cla, ins, p1, p2, data, le) {
 
 /**
  * Reads a bit string field by field, from the first byte's most significant bit:
- * const b = new Bits(data); b.field("EnvVersionNumber", 6).
+ * const b = new Bits(data); b.field("Version", 4).
  */
 export class Bits {
   constructor(data, position = 0) {
@@ -679,11 +679,15 @@ const DISPOSITIONS = ["leave", "reset", "unpower"];
 const SHARES = ["shared", "exclusive", "direct"];
 const PROTOCOLS = ["T0", "T1", "any"];
 
+/** `value` among `allowed`, in any case (as the command line and agents write them): the
+ * allowed spelling. */
 function oneOf(what, value, allowed) {
-  if (!allowed.includes(value)) {
+  const found =
+    typeof value === "string" ? allowed.find((a) => a.toLowerCase() === value.toLowerCase()) : undefined;
+  if (found === undefined) {
     throw new TypeError(`${what} is ${allowed.map((a) => `"${a}"`).join(", ")}: not ${JSON.stringify(value)}`);
   }
-  return value;
+  return found;
 }
 
 /** The script's aliases (meta.readers) once it runs; null while it loads. */

@@ -69,7 +69,7 @@ function isField(v) {
  * Shows a value: bytes as a hex dump, a decoded tree (a field) with its bytes when given,
  * a list of objects as a table, another object as its names and values, the rest as text.
  * In the window it is an entry of the exchanges, shown in the detail.
- * show(r.decoded, { title: "Environment", bytes: r.data })
+ * show(r.decoded, { title: "Record", bytes: r.data })
  */
 export function show(value, options) {
   const o = typeof options === "string" ? { title: options } : (options ?? {});

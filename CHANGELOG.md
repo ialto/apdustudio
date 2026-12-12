@@ -7,136 +7,7 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
-## [1.6.0] - 2026-12-10
-
-### Added
-
-- An MCP server for agents (Claude Code, Claude Desktop, any MCP client): `apdustudio-cli mcp`
-  serves the tools `readers`, `connect`, `disconnect`, `send`, `describe`, `run`, `eval` and
-  `exchanges` on its standard input and output, in a session that keeps the connection and the
-  JavaScript engine's variables between calls (see the README's "Agents (MCP)").
-  - With the window open, the calls go to it through a local channel (a named pipe, a Unix
-    socket): the agent uses the window's connection, its calls and exchanges show in the
-    exchanges, the status bar names it, and Esc or **Stop** stops its call.
-  - Reading commands only, by default: SELECT, READ BINARY, READ RECORD, GET DATA, GET
-    CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ BINARY,
-    and those the libraries declare in `apdustudio.json`. The window asks the person for the
-    others: this command, its CLA and INS for the session, or none. Without the window,
-    `--allow-all-commands` lets every command go.
-  - `--no-window` serves the agent without the window, as `--demo` does.
-  - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
-    card, write a library, write a test script, explain an exchange. They give the agent the
-    task's method; the rules stay the server's.
-  - The README shows the setup of Claude Code, Gemini CLI, Antigravity CLI, Codex CLI, VS Code
-    and Claude Desktop.
-- The help's examples have a Copy button.
-
-### Fixed
-
-- A command for the card on a Direct connection stopped the reader thread ("The reader thread
-  failed": pcsc panics) and lost the connection. It is now refused, the connection kept, with
-  what to do: connect Shared or Exclusive, or send the reader a CCID escape command. The
-  window, scripts and agents alike.
-- An internal error (a bug) in an agent's call no longer ends `apdustudio-cli mcp`, which the
-  agent only saw as its connection closing: the call answers what failed, and where to report
-  it, and the server goes on, its connection closed to be safe. In the window, such a call no
-  longer leaves the window believing it is still connected.
-- While a Direct connection held the reader, the window noted "Card removed" (Windows can't
-  read the reader's state then), and `readers` said "no card": the state is now unavailable,
-  and nothing is noted. A Direct connection no longer gives the protocol the card was last used
-  with: it has none (`undefined`).
-- After Windows stopped its smart card service (it does when the last reader goes), Refresh
-  said "No smart card reader found" until ApduStudio was started again, and an agent's first
-  call failed: Refresh, Connect and agents' calls now open the service again, once.
-- `exchanges` gives `next` in its text too, for the clients that show the agent the text only.
-- When an agent cancelled its call (Codex does when its time limit runs out) while a command
-  waited for the person's approval, the window said the call "was stopped in ApduStudio's
-  window": it now says the agent cancelled it, and the person stopping it says so too.
-- An exchange's time (`ms`) given to agents is rounded to the microsecond: 20.085, not
-  20.084999999999997.
-
-## [1.5.0] - 2026-12-10
-
-### Added
-
-- RSA and elliptic curves in `apdustudio/crypto` (see `docs/js-api.md`):
-  - `rsa`: key generation, the raw operation (`rsa.public`, `rsa.private`, for EMV's
-    certificates), PKCS#1 v1.5 and PSS signatures, OAEP, and keys in SPKI and PKCS#8.
-  - `ec`, on NIST P-256, P-384, P-521, brainpoolP256r1 and brainpoolP384r1: key generation,
-    ECDH, ECDSA (raw or DER signatures), the points' arithmetic (`ec.mul`, `ec.add`, for PACE),
-    and keys in SPKI and PKCS#8.
-- A JavaScript console in the window: the command line's **JS** mode evaluates JavaScript with
-  the connected card, the API's functions as globals. Its entries, their values and their
-  `console` lines show in the exchanges between the commands they sent; its variables last
-  until **Reset**; `await` and `import(...)` work at the top level; Esc stops an entry.
-- `apdustudio-cli run --watch` runs the script again each time it, or a module it imports, is
-  saved; with `--json`, a `watch` line comes before each new run.
-
-## [1.4.0] - 2026-12-10
-
-### Added
-
-- Several readers in a JavaScript script (see `docs/js-api.md`): `meta.readers` names them by
-  alias (`["card", "sam"]`), the first being the connected card, and `reader("sam")` gives one.
-  - In the window, **Run** asks the reader of each alias with the parameters, the one chosen
-    last for the script first; the choice is kept in `ApduStudio.toml` (`[readers]`). The
-    Script panel lists the aliases.
-  - `apdustudio-cli run` takes `--reader ALIAS=R`; a missing one is asked in a terminal.
-  - Each reader is connected at the start and the others disconnected at the end. The report,
-    the exchanges, the detail and `--json` (`reader`) name each command's alias; the
-    registered decoders get its reader.
-- A reader's `reconnect({ disposition, share, protocol })` (SCardReconnect, the card reset by
-  default) and `disconnect(disposition)`, noted in the report.
-- `control(command, code)` chooses the control code of a CCID escape command;
-  `controlCode(n)` gives `SCARD_CTL_CODE(n)` on this system.
-- `--demo` has a second reader holding a SAM; `examples/js/card-and-sam.js` uses it.
-
-### Fixed
-
-- A JavaScript script's time (`Time:` in the report) counts from its first call: the time the
-  form of its parameters and readers stays open, or a question in a terminal waits, is no
-  longer in it.
-- In the window, a JavaScript script sends its commands at the card's pace: each one waited a
-  frame or more of the window (some 15 to 50 ms), so a script of a few hundred commands lost
-  seconds that `apdustudio-cli` didn't.
-
-## [1.3.0] - 2026-12-10
-
-### Added
-
-- Decoded structures, down to the bit, for JavaScript scripts and libraries (see
-  `docs/js-api.md`):
-  - `Bits` reads a bit string field by field and `BitWriter` writes one.
-  - `send(command, { decode })` attaches the tree a function decodes from the answer's data to
-    the exchange: the detail shows it, **Copy detail**, the report, the log and `--json` write
-    it, and `r.decoded` and `r.values` give it back.
-  - `send(command, { plain })` names the clear command that secure messaging wraps: the detail
-    decodes it beside the command sent.
-  - `apdustudio/decode` gives ApduStudio's own decoders (`atr`, `command`, `response`, `tlv`)
-    as the same trees. `tlv(bytes, { tags })` takes a library's own tag dictionary: names by
-    tag or by template and tag, meanings and fields of the values, a reference.
-- Registered decoders: JavaScript modules that decode every exchange, also those typed by hand
-  or sent by a `.apdu` script. `decode(exchange, context)` gets the application and the file
-  last selected, the SFI, record or offset a command reads, and a state of its own. They run on
-  a thread of their own, 100 ms per exchange at most. **Decoders**, above the exchanges, adds,
-  removes and reloads them; they are kept in `ApduStudio.toml` (`decoders = [...]`).
-  `apdustudio-cli run` takes `--decoder MODULE` and `--no-decoders`.
-- The detail: a decoded field's bit fields say where they lie ("bits 12 to 25"); hovering a
-  field's row lights its bytes up in the dump.
-- `apdustudio/ui`: `show()` shows bytes, a tree or a table in the detail (text in a terminal, a
-  `show` JSON line); `form()` asks several values in one dialog.
-- `expect(fn).toThrow()`.
-- `fromText()` and `toText()`: a text's bytes in UTF-8, and back (`fromText("1PAY.SYS.DDF01")`).
-- The detail reads the answer to GET DATA as BER-TLV when it is the object P1-P2 asked for,
-  even when ISO/IEC 7816-4 doesn't name its tag.
-- `--json`: `decoded` and `show` lines; an exchange's `plain`.
-- `--lib` applies to `.apdu` scripts too, whose decoders import libraries.
-
-### Fixed
-
-- The detail says "1 byte", not "1 bytes".
-
-## [1.2.0] - 2026-12-10
+## [1.2.0] - 2026-12-12
 
 ### Added
 
@@ -144,33 +15,198 @@ major number.
   messaging, loops, decisions on the card's answers. They run in QuickJS, on a thread of their
   own, with synchronous calls, in the window and in `apdustudio-cli` alike. The reference is
   `docs/js-api.md`; `examples/js/` holds examples that run with `--demo`.
-  - `apdustudio`: bytes (hex, numbers, base64, BigInt), BER-TLV, commands (`apdu()`, short or
-    extended), the connected card (`reader().send()`, `control()` for CCID escape commands),
-    steps, and checks in Jest's style (`expect`, `expect.soft`, `.expect()` and `.check()` on
-    an answer).
+  - `apdustudio`: bytes (hex, numbers, base64, BigInt, UTF-8 text), BER-TLV, commands (`apdu()`,
+    short or extended), the connected card (`reader().send()`, `control()` for CCID escape
+    commands), steps, and checks in Jest's style (`expect`, `expect.soft`, `expect(fn).toThrow()`,
+    `.expect()` and `.check()` on an answer). The report and the log count the checks ("Checks:
+    19, 19 passed, 0 failed"); a failed check fails the run.
   - `apdustudio/crypto`: random bytes, DES, TDES and AES (ECB, CBC), padding, CMAC, ISO/IEC
-    9797-1 MACs (algorithms 1 and 3), SHA-1 to SHA-512, HMAC.
-  - `apdustudio/ui`: parameters (`export const params`) asked in a form before the run, and
-    `prompt`, `confirm`, `choose` and `progress` during it.
+    9797-1 MACs (algorithms 1 and 3), SHA-1 to SHA-512, HMAC. RSA: key generation, the raw
+    operation (for EMV's certificates), PKCS#1 v1.5 and PSS signatures, OAEP. Elliptic curves
+    (NIST P-256, P-384, P-521, brainpoolP256r1 and brainpoolP384r1): key generation, ECDH, ECDSA,
+    the points' arithmetic (for PACE). Keys in SPKI and PKCS#8.
+  - `apdustudio/ui`: parameters (`export const params`) asked in a form before the run;
+    `prompt`, `confirm`, `choose`, `form` and `progress` during it; `show()` shows bytes, a tree
+    or a table in the detail.
   - `apdustudio/fs`: files, with permissions on Deno's model: a script reads in its folder, the
     library folders and its output folder (`out/` beside it), and writes in its output folder;
     elsewhere, the window asks, and `apdustudio-cli` needs `--allow-read` or `--allow-write`.
   - `console`: messages in the exchanges and the report, bytes in hex.
-  - Libraries imported from folders set in the Script panel (kept in the settings) or given
-    with `--lib`.
   - Errors name their file, line and column; **Open in** goes there, in the editor chosen in
     the Script panel, else Visual Studio Code, else Notepad (TextEdit on macOS); never in
-    Windows' own action for `.js` files, which runs them. Visual Studio Code, Cursor, Sublime
-    Text, Zed, Notepad++ and the JetBrains IDEs go to the line.
-- `apdustudio-cli run`: `--param`, `--lib`, `--out`, `--allow-read`, `--allow-write` and
-  `--no-input` for JavaScript scripts; `--json` (the run as JSON lines) and `--timeout` for
-  both kinds of scripts.
-- `apdustudio-cli init [DIR]` writes `apdustudio.d.ts` and `jsconfig.json`, so an editor
-  completes and checks scripts.
-- Exit code 3: a JavaScript script stopped on an error of its own (an exception, a question with
-  no answer, the time limit).
-- The report and the log count the checks: "Checks: 19, 19 passed, 0 failed". A failed check
-  fails the run (exit code 1).
+    Windows' own action for `.js` files, which runs them.
+- Libraries: modules imported from the folders set in the Script panel (kept in the settings,
+  which `apdustudio-cli` reads too) or given with `--lib`.
+  An example library, `examples/js/lib/demo/`, for the demo card: a module of its commands, a tag
+  dictionary, a registered decoder and a reading command declared in `apdustudio.json`;
+  `examples/js/use-library.js` imports it.
+- Several readers in a script: `meta.readers` names them by alias (`["card", "sam"]`), the first
+  being the connected card, and `reader("sam")` gives one. **Run** asks the reader of each alias
+  with the parameters (the choice is kept), `apdustudio-cli run` takes `--reader ALIAS=R`. A
+  reader's `reconnect()` and `disconnect()`; `control(command, code)` chooses the control code
+  of a CCID escape command. `--demo` has a second reader holding a SAM.
+- Decoded structures, down to the bit: `Bits` and `BitWriter` read and write bit strings field by
+  field; `send(command, { decode })` attaches the tree a function decodes from the answer to the
+  exchange (the detail shows it, **Copy detail**, the report, the log and `--json` write it);
+  `send(command, { plain })` names the clear command that secure messaging wraps;
+  `apdustudio/decode` gives ApduStudio's own decoders as the same trees, and `tlv()` takes a
+  library's tag dictionary.
+- Registered decoders: JavaScript modules that decode every exchange, also those typed by hand
+  or sent by a `.apdu` script, knowing the application and the file last selected. **Decoders**,
+  above the exchanges, adds, removes and reloads them, and sets the library folders.
+- A JavaScript console in the window: the command line's **JS** mode evaluates JavaScript with
+  the connected card, the API's functions as globals. Its entries, their values and their
+  `console` lines show in the exchanges between the commands they sent; its variables last
+  until **Reset**; `await` and `import(...)` work at the top level; Esc stops an entry.
+- An MCP server for agents (Claude Code, Claude Desktop, any MCP client): `apdustudio-cli mcp`
+  serves the tools `readers`, `connect`, `disconnect`, `send`, `describe`, `run`, `eval`,
+  `exchanges` and `reference` (the JavaScript API's declarations, for an agent with no web or
+  terminal) on its standard input and output, in a session that keeps the connection and the
+  JavaScript engine's variables between calls (see the README's "Agents (MCP)").
+  - With the window open, the calls go to it through a local channel (a named pipe, a Unix
+    socket): the agent uses the window's connection, its calls and exchanges show in the
+    exchanges, the status bar names it, and Esc or **Stop** stops its call.
+  - Reading commands only, by default: SELECT, READ BINARY, READ RECORD, GET DATA, GET
+    CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ BINARY,
+    and those the libraries declare in `apdustudio.json` once the person trusts them. The
+    window asks the person for the others: this command, its CLA and INS for the session, or
+    none. Without the window, `--allow "80 60"` lets the commands of a pattern go too (a
+    session no one watches, a test bench), `--dangerously-allow-all-commands` every command.
+    The server's instructions tell the agent what goes without the person's approval, as the
+    server was started: with `--dangerously-allow-all-commands`, that nothing stops a command
+    that writes, verifies a PIN or authenticates.
+  - `--no-window` serves the agent without the window, as `--demo` does. A window started with
+    `--demo` serves no agent: the person's agents stay on the card.
+  - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
+    card, write a library, write a test script, explain an exchange.
+  - `ApduStudio --demo --show approval` shows the approval an agent's VERIFY asks, to look at it
+    or capture it (nothing is sent).
+  - The README shows the setup of Claude Code, Gemini CLI, Antigravity CLI, Codex CLI, VS Code
+    and Claude Desktop.
+- `apdustudio-cli`:
+  - `run`: `--param`, `--out`, `--allow-read`, `--allow-write` and `--no-input` for JavaScript
+    scripts; `--json` (the run as JSON lines), `--timeout`, `--watch` (run again at each save),
+    `--lib`, `--decoder MODULE` and `--no-decoders` for both kinds of scripts.
+  - `send "00 A4 00 00 02 3F 00"`: commands typed in hex, one per argument, sent and judged as a
+    `.apdu` script's, with the options of `run`.
+  - `init [DIR] [--lib DIR]` writes `apdustudio.d.ts` and `jsconfig.json`, so an editor
+    completes and checks scripts and the libraries' modules they import.
+  - `readers --json` lists the readers as JSON lines.
+  - Exit code 3: a JavaScript script stopped on an error of its own (an exception, a question
+    with no answer, the time limit).
+- The window keeps, from one session to the next, the command line's history, the CCID escape
+  field's, the chosen reader and the recent scripts (a list beside **Open...**). **Save...**
+  beside **Copy** writes the exchanges shown in a file, as text or as JSON lines; **Add to
+  script**, in the detail, makes an exchange a row of the script; **...** beside the log file
+  chooses where Start log writes (kept).
+- The detail: a decoded field's bit fields say where they lie ("bits 12 to 25"); hovering a
+  field's row lights its bytes up in the dump.
+- The help's examples have a Copy button.
+- The README starts with "Try it": the demo in the window, then a JavaScript script in a
+  terminal, without a reader. What it leaves to contributors (the code, the tests, the checks,
+  publishing a release) is in `CONTRIBUTING.md`. The release archives hold the examples.
+- `examples/first-steps.apdu`, a run of the demo card where every command passes: the README's
+  picture. The README's CI job runs on the test bench's machine, whose runner reaches the
+  readers: a hosted runner has none.
+
+### Changed
+
+- `ApduStudio --help` and `--version` open the help and About, and an option the window doesn't
+  know is said in the exchanges, where the window opened without a word (and took `/?` for a
+  file to open).
+- When an answer isn't the expected one, the report and the log say what the card's status word
+  means if it isn't a success: "byte 1 is 6A, expected 90 (SW 6A83: Record not found)". **Step**
+  and **Transmit** in the window judge and word it as a run does (they wrote "expected 9000:
+  byte 1 is 6A, expected 90").
+- A `.apdu` run stops on any unexpected answer that counts tries (`63Cx`, `69 83`), whatever the
+  command, and on a failed VERIFY with INS `21`: it stopped on a failed VERIFY of class `0x` and
+  INS `20` only, so a proprietary VERIFY or an authentication could block a card over several
+  iterations. As before, the stop isn't a failure: the run can end with code 0, having sent
+  fewer commands.
+- A reader that no name or number matches lists the readers with their numbers; several that
+  match are listed too.
+- The demo card answers SELECT with Le, GET RESPONSE after its `61 05`, and VERIFY with any PIN
+  (`63 C2`, two tries left, never fewer), where they got `6D 00` (one PIN only was answered).
+  The README says what it knows, and `demo.apdu` which steps fail on purpose.
+- The exchanges and their copy name a CCID escape command's channel `reader`, as `.apdu`
+  scripts, the report and the log do (it was `escape`). The window's log gives the protocol the
+  connection got ("Connected to R (Shared, protocol T1)"), not the one asked for ("Shared,
+  Any"). The help says why the window powers the card down on disconnect.
+- A `.apdu` run in the window sends as many commands a frame as fit in 8 ms, where it sent one
+  (about 60 a second, whatever the card); the window no longer keeps a run's whole report,
+  which it writes as it goes.
+- The detail reads the answer to GET DATA as BER-TLV when it is the object P1-P2 asked for,
+  even when ISO/IEC 7816-4 doesn't name its tag.
+- Windows' release is an archive, `ApduStudio-windows-x64.zip`, with `ApduStudio.exe` and
+  `apdustudio-cli.exe` under the names the README uses (they were `ApduStudio-windows-x64.exe`
+  and `apdustudio-cli-windows-x64.exe`). Every archive holds the licences: `LICENSE`, `NOTICE`,
+  the font's, and those of the crates built in (`THIRD-PARTY-NOTICES.txt`, which
+  `scripts/check.sh` and CI keep up to date with `Cargo.lock`).
+- A release publishes its files' SHA-256 in `SHA256SUMS.txt`. Rust's version is pinned
+  (`rust-toolchain.toml`, which CI reads), so a new Rust's lints can't fail a release on the
+  day of its tag. `url` 2.5.9 (RUSTSEC-2026-0592, not reachable from ApduStudio, which opens
+  only its own address), and `serde` 1.0.228 in place of the yanked 1.0.229.
+- The demo card, the examples, the tests and the documentation use made-up values, of no
+  real card: the demo application's AID is a proprietary one (`F0 41 50 44 55 01`), its
+  counter and its records' template are objects of the private class (`DF 20`, `E1`), and the
+  demo SAM answers INTERNAL AUTHENTICATE. The demo card also answers VERIFY without a PIN with
+  the tries left. An AID of category F (ISO/IEC 7816-5) reads as proprietary, not registered.
+
+### Fixed
+
+- Unplugging the connected reader, then **Refresh**: the connection stayed, shown under the
+  reader that took its place in the list, and a script got that reader. The connection now
+  goes with its reader, and so does a wait for a card, at once, without Refresh. **Reconnect**
+  with the card still out showed a connection and a wait at once. Moving, adding or deleting a
+  row while the answer of **Step** or **Transmit** was on its way put the answer on another
+  row: rows stay in place until it is in.
+- A command sent after the card was taken out or reset by another program gave only PC/SC's
+  error; it now says to connect again, as **Card state** did.
+- Closing the window during a run asked nothing, and the card was reset as the program ended,
+  which lost what was selected and the security state: the window asks, stops the run, and
+  disconnects the card as its connection bar says. Closing it while About was open lost the
+  script's changes without asking. An internal error of the window leaves a report
+  (`ApduStudio-crash.txt`, beside the settings) and a message box, where it vanished without a
+  trace.
+- A `.apdu` value followed by a blank line or a comment wasn't checked when read: its mistake
+  showed when it ran (a command skipped, an `expect:` failed, a wrong `atr:` blaming the card).
+  The script is refused when read, with the line to fix (exit code 2).
+- **Save** wrote a `.apdu` without its comments, over the file (a failed write left it empty), and
+  could write a script it can't read back. It keeps the comments with the command they precede,
+  writes through a temporary file, and says what to fix first; a file that isn't UTF-8 is read as
+  Latin-1, not with replacement characters.
+- A settings file that couldn't be read at the start was written over with the defaults at the
+  next change of theme or of 61xx: it is left alone.
+- A command for the card on a Direct connection stopped the reader thread ("The reader thread
+  failed": pcsc panics) and lost the connection. It is now refused, the connection kept, with
+  what to do: connect Shared or Exclusive, or send the reader a CCID escape command.
+- While a Direct connection held the reader, the window noted "Card removed" (Windows can't
+  read the reader's state then), and `apdustudio-cli readers` said "no card": the state is now
+  unavailable, and nothing is noted.
+- After Windows stopped its smart card service (it does when the last reader goes), Refresh
+  said "No smart card reader found" until ApduStudio was started again: Refresh and Connect now
+  open the service again, once.
+- A reader whose name has an accent couldn't be connected on Windows, and showed with `�`.
+- `SCARD_F_UNKNOWN_ERROR` says it may be a code ApduStudio doesn't know (a Windows error).
+- The ATR a reader builds for a type B or storage contactless card (PC/SC part 3; the demo
+  card's is one) showed "Malformed": its historical bytes were read by ISO/IEC 7816-4 too. They
+  are now read only as PC/SC part 3 lays them out, unless 7816-4 reads them without a problem (a
+  type A card's ATS can have 8 historical bytes too).
+- `apdustudio-cli`: `run --help` was an unknown option; a log that failed to write went on
+  silently (it stops, and says so); an argument that isn't text (a Linux file name) ended the
+  program on an internal error.
+- Small faults: the window numbered a run's GET RESPONSE note from 0 ("Command 0: ..."); a card
+  asking again for the Le it was sent (6Cxx) was asked 32 times; Esc closing an open list also
+  stopped the run; a run that the reader thread's failure stopped left no note; the detail said
+  "1 bytes".
+- `examples/js/verify-pin.js` said it stopped before the card blocked the PIN, and presented it
+  even with one try left: it now asks for the tries left first, and presents nothing with fewer
+  than two. A JavaScript script isn't stopped by a failed VERIFY, as a `.apdu` one is: the
+  documentation says so. A `.apdu` run stopped by a failed VERIFY no longer says the PIN can't
+  be blocked: it uses no more of its tries.
+- `THIRD-PARTY-NOTICES.txt` lacked the licences of QuickJS and of the fonts egui embeds, which
+  their packages keep in a folder of their own, and MIT's text for the crates whose packages
+  hold no licence file. `NOTICE` names the interface font's copyright.
 
 ## [1.1.0] - 2026-11-16
 
@@ -197,9 +233,6 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
-[1.5.0]: https://github.com/ialto/apdustudio/compare/v1.4.0...v1.5.0
-[1.4.0]: https://github.com/ialto/apdustudio/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/ialto/apdustudio/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/ialto/apdustudio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ialto/apdustudio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ialto/apdustudio/releases/tag/v1.0.0

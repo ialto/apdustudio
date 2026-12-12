@@ -6,24 +6,26 @@
 //! `src/bin/apdustudio-cli.rs`).
 
 pub mod app;
-pub mod card;
+pub(crate) mod card;
 pub mod cli;
-pub mod crypto;
-pub mod decode;
+pub(crate) mod crypto;
+pub(crate) mod decode;
 pub mod demo;
+#[cfg(test)]
+mod fuzz;
 pub mod icon;
-pub mod iso;
-pub mod journal;
-pub mod js;
-pub mod mcp;
-pub mod pk;
+pub(crate) mod iso;
+pub(crate) mod journal;
+pub(crate) mod js;
+pub(crate) mod mcp;
+pub(crate) mod pk;
 pub mod reader;
-pub mod runner;
-pub mod scenario;
+pub(crate) mod runner;
+pub(crate) mod scenario;
 pub mod settings;
-pub mod stack;
-pub mod tlv;
-pub mod worker;
+pub(crate) mod stack;
+pub(crate) mod tlv;
+pub(crate) mod worker;
 
 use std::path::PathBuf;
 
@@ -39,6 +41,8 @@ pub const IALTO_URL: &str = "https://ialto.com";
 pub enum Show {
     Help,
     About,
+    /// With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it.
+    Approval,
 }
 
 /// Command line options of the window.
@@ -60,9 +64,17 @@ pub struct Options {
     pub theme: Option<egui::Theme>,
     /// A script given on the command line, opened at start.
     pub open_file: Option<PathBuf>,
-    /// `--show help|about`: opens the help or About at start (with `--screenshot`, to capture
-    /// them).
+    /// `--show help|about|approval`: opens the help, About or (with `--demo`) a sample of an
+    /// agent's approval at start (with `--screenshot`, to capture them).
     pub show: Option<Show>,
     /// The settings file (`settings::default_path`); None keeps nothing, as in the tests.
     pub settings: Option<PathBuf>,
+    /// Looks up the smart card service's version for About (`stack`); not in the tests, as on
+    /// Linux that starts pcscd.
+    pub stack: bool,
+    /// Options the window doesn't know: it says so at start, having no console.
+    pub unknown: Vec<String>,
+    /// How long a frame gives a `.apdu` run: as many commands as fit, one at least. Zero: one
+    /// command a frame (the tests that follow a run step by step).
+    pub run_share: std::time::Duration,
 }

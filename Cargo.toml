@@ -1,6 +1,6 @@
 [package]
 name = "apdu-studio"
-version = "1.6.0"
+version = "1.2.0"
 edition = "2021"
 description = "ApduStudio - PC/SC smart card test utility"
 authors = ["Ialto"]
@@ -27,6 +27,7 @@ rfd = "0.17"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rquickjs = { version = "0.15", features = ["loader", "array-buffer", "classes", "properties"] }
 # The MCP server's messages (JSON-RPC) and the libraries' apdustudio.json.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 des = "0.9.0"
 aes = "0.9.4"
@@ -51,14 +52,19 @@ winresource = "0.1"
 
 # Windows: the named pipe between the window and apdustudio-cli mcp (src/mcp/channel.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+# Unix: the socket between the window and apdustudio-cli mcp, peeked without waiting to see a
+# client gone (src/mcp/channel.rs). Already built in, through the other crates.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Linux: a window on X11 and on Wayland (GLX and EGL), which eframe leaves out without its
 # default features.
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36", default-features = false, features = ["x11", "wayland"] }
 
-# Tuned for a small executable (about 5.7 MB instead of 14.7 MB).
+# Tuned for a small executable (the window's, about 10 MB on Windows).
 [profile.release]
 opt-level = "z"
 lto = "fat"
@@ -66,3 +72,9 @@ codegen-units = 1
 strip = true
 # Unwind (not abort): a job that fails on the reader thread is reported and the window stays open.
 panic = "unwind"
+
+# With debug assertions, pcsc panics on an error code it doesn't know (a reader's Windows error,
+# such as 0x32 for an attribute it doesn't support), where a release build gives UnknownError:
+# the tests and debug builds behave as the release does.
+[profile.dev.package.pcsc]
+debug-assertions = false

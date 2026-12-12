@@ -1,11 +1,8 @@
 # JavaScript scripts: design
 
-Design of 2026-12-10, for versions 1.2.0 to 1.6.0. ApduStudio 1.6.0 implements all of it:
-[js-api.md](js-api.md), `apdustudio.d.ts` and the README's "Agents (MCP)" are the reference of
-what exists, and [What 1.2.0 implements](#what-120-implements),
-[What 1.3.0 implements](#what-130-implements), [What 1.4.0 implements](#what-140-implements),
-[What 1.5.0 implements](#what-150-implements) and [What 1.6.0 implements](#what-160-implements)
-say where they depart from this design.
+Design of 2026-12-10. ApduStudio 1.2.0 implements all of it: [js-api.md](js-api.md),
+`apdustudio.d.ts` and the README's "Agents (MCP)" are the reference of what exists, and
+[What 1.2.0 implements](#what-120-implements) says where it departs from this design.
 
 ## Why
 
@@ -51,16 +48,15 @@ repository.
 | ISO/IEC 7816 and PC/SC part 3 decoding, already there | |
 
 ISO/IEC 7816 stays in Rust: every card shares it, and it decodes the exchanges typed by hand
-when no library is loaded. Today the Rust code knows nothing else: its only mention of Calypso
-is a SAM's ATR among `decode.rs`'s test data.
+when no library is loaded. Today the Rust code knows nothing else.
 
 A library lives in a repository of its own.
 
 ## Overview
 
 - Two kinds of scripts. `.apdu` stays as it is (format 1), for fixed sequences. `.js`, an ES
-  module, covers the rest. Both open, run, step and stop the same way, in the window and in
-  `apdustudio-cli`.
+  module, covers the rest. Both open, run and stop the same way, in the window and in
+  `apdustudio-cli`; Step (F6) is for `.apdu` (see What 1.2.0 implements).
 - A JavaScript run has a thread and an engine of its own. Its calls are synchronous: `send`
   returns the answer, `prompt` the value typed. Exchanges with a card are sequential by nature,
   and a forgotten `await`, a classic mistake of people and agents alike, would send commands
@@ -78,9 +74,9 @@ QuickJS, through the [`rquickjs`](https://crates.io/crates/rquickjs) crate (0.15
 - Its cost, estimated: 1 to 2 MB more with the cryptography, on today's 5.7 MB executable.
   QuickJS is written in C: the three builds already have a C compiler, which Rust uses to link
   on Linux and macOS; on Windows, MSVC's.
-- Weighed and left: Boa (pure Rust, larger and slower), Rhai (Rust's own language, which agents
-  write poorly), Lua (light, less familiar), Python (its interpreter would have to ship beside
-  the program), V8 through Deno (tens of MB).
+- Weighed and left, for our needs: Boa (pure Rust; QuickJS, older, was preferred), Rhai (a
+  scripting language for Rust programs, less known than JavaScript), Lua (light, less familiar),
+  Python (its interpreter would have to ship beside the program), V8 through Deno (tens of MB).
 - No timers (`setTimeout`): `sleep(ms)` waits.
 - Limits: 256 MB of memory for a run's engine; 64 MB for the registered decoders' engine, and
   100 ms for each exchange they decode. They are constants; settings may adjust them later. A run has no time
@@ -89,29 +85,29 @@ QuickJS, through the [`rquickjs`](https://crates.io/crates/rquickjs) crate (0.15
 ## A script
 
 ```js
-// read-environment.js: reads a transport card's environment record and saves it.
+// read-record.js: reads a card's record and saves it (a made-up record).
 import { reader, apdu, step, expect } from "apdustudio";
 import { writeJson, output } from "apdustudio/fs";
-import { environment } from "calypso/intercode.js"; // a library, not part of ApduStudio
+import { record } from "mycards/records.js"; // a library, not part of ApduStudio
 
 export const meta = {
-  description: "Reads the environment record",
+  description: "Reads a record",
   api: 1, // the version of the API it was written for
 };
 
 export const params = {
-  aid: { label: "Application", type: "hex", default: "31 54 49 43 2E 49 43 41" },
+  aid: { label: "Application", type: "hex", default: "F0 41 50 44 55 01" },
 };
 
 export default function ({ aid }) {
   const card = reader();
   step("Select the application");
   card.send(apdu(0x00, 0xA4, 0x04, 0x00, aid)).expect("90 00");
-  step("Read the environment");
-  const r = card.send(apdu(0x00, 0xB2, 0x01, 0x3C, null, 0x1D), { decode: environment });
+  step("Read the record");
+  const r = card.send(apdu(0x00, 0xB2, 0x01, 0x1C, null, 0x04), { decode: record });
   r.expect("90 00");
-  expect(r.values.EnvVersionNumber).toBe(1);
-  writeJson(output("environment.json"), r.values);
+  expect(r.values.Version).toBe(1);
+  writeJson(output("record.json"), r.values);
 }
 ```
 
@@ -134,7 +130,7 @@ scripts), numbers, arrays and other bytes; `hex()` writes them back.
 
 ```js
 const select = bytes("00 A4 04 00", aid.length, aid);
-hex(select); // "00 A4 04 00 07 A0 00 00 00 04 10 10"
+hex(select); // "00 A4 04 00 06 F0 41 50 44 55 01"
 ```
 
 - `concat`, `xor`, `equal`, `zeros(n)`; numbers to and from bytes, big-endian or little-endian;
@@ -170,7 +166,7 @@ r.check("90 00");  // counts a mismatch as a failure and goes on: true or false
 ### Checks
 
 ```js
-expect(r.values.EnvVersionNumber).toBe(1);
+expect(r.values.Version).toBe(1);
 expect(r.data).toEqual(bytes("6F 1A 84 08"));
 expect.soft(counter).toBeGreaterThan(0);
 ```
@@ -203,10 +199,9 @@ const mac = cmac.aes(key, data);
 const encrypted = aes.cbc.encrypt(key, iv, padded);
 ```
 
-They come from RustCrypto's crates. Found on crates.io on 2026-12-10: `des`, `aes`, `cmac`,
-`rsa`, `p256`, `p384`, `bp256` and `bp384` (with arithmetic and ECDSA); the others are to be
-checked. Brainpool is less used than NIST's curves in RustCrypto: its tests will have to cover
-it well.
+They come from RustCrypto's crates: `des`, `aes`, `sha1`, `sha2`, `rsa`, and for the curves
+`p256`, `p384`, `p521`, `bp256` and `bp384` (with arithmetic and ECDSA). The tests cover the
+Brainpool curves as well as NIST's.
 
 ### Decoded structures (`apdustudio/decode`)
 
@@ -228,13 +223,13 @@ interface Field {
 
 - A decoder is a function from bytes to a `Field`. A library writes it with `Bits`:
   ```js
-  export function environment(data) {
+  export function record(data) {
     const b = new Bits(data);
-    return { name: "Environment", children: [b.field("EnvVersionNumber", 6), ...] };
+    return { name: "Record", children: [b.field("Version", 4), ...] };
   }
   ```
 - `send(command, { decode })` attaches the tree to the exchange: `r.decoded` is the tree,
-  `r.values` the same values as a plain object by name (`r.values.EnvVersionNumber`). The
+  `r.values` the same values as a plain object by name (`r.values.Version`). The
   detail shows the tree.
 - The built-in decoders are exposed in the same form: `atr(bytes)`, `command(bytes)`,
   `response(bytes)`, `tlv(bytes)`. A library extends `tlv` with its own tag dictionary rather
@@ -285,7 +280,7 @@ wrong path mustn't be able to overwrite anything.
   `appendText`, `exists`, `list`. A relative path is taken from the script's folder;
   `output(name)` gives a path in the output folder.
 - Each access is noted in the exchanges and the log: "read keys.pem (1.2 KB)", "wrote
-  environment.json (2 KB)".
+  record.json (2 KB)".
 
 ### Several readers
 
@@ -296,7 +291,7 @@ export default function () {
   const card = reader("card");
   const sam = reader("sam");
   const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
-  const cryptogram = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00").data;
+  const cryptogram = sam.send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00").data;
   card.send(apdu(0x00, 0x82, 0x00, 0x00, cryptogram)).expect("90 00");
 }
 ```
@@ -316,7 +311,7 @@ export default function () {
   description, its parameters and its steps as they run, instead of the list of commands.
   The script is edited in the developer's editor: ApduStudio reloads it when it is saved, and
   **Open in editor** opens it.
-- Run (F5) asks the parameters, then the readers (from 1.4.0), and runs. Step (F6) runs up to
+- Run (F5) asks the parameters, then the readers, and runs. Step (F6) runs up to
   the next command and shows it before sending it; Step again sends it. Stop (Esc) interrupts
   at once; a command already sent finishes first. Iterations call the default function again.
 - An error shows its message and the stack; each `file:line` opens the editor at that line.
@@ -324,13 +319,13 @@ export default function () {
 ### In a terminal
 
 ```sh
-apdustudio-cli run read-environment.js --param aid=315449432E494341 --lib ~/cards --json
+apdustudio-cli run read-record.js --param aid=F04150445501 --lib ~/cards --json
 ```
 
 | New option of `run` | Does |
 |---|---|
 | `--param NAME=VALUE` | A parameter's value, or a question's answer |
-| `--reader ALIAS=R` | The reader of an alias (from 1.4.0); `--reader R` keeps its meaning |
+| `--reader ALIAS=R` | The reader of an alias; `--reader R` keeps its meaning |
 | `--lib DIR` | A library folder, before those of the settings |
 | `--out DIR` | The output folder |
 | `--allow-read PATH`, `--allow-write PATH` | Files allowed beyond the defaults |
@@ -351,7 +346,8 @@ schema in the reference.
 ## For developers and their agents
 
 - `apdustudio.d.ts`: the whole API, typed, with doc comments. `apdustudio-cli init [DIR]` writes
-  it with a `jsconfig.json`, so VS Code completes and checks scripts (`// @ts-check`).
+  it with a `jsconfig.json`, so VS Code completes and checks scripts (`// @ts-check`), and with
+  `--lib DIR` the libraries' modules they import.
   TypeScript isn't run: QuickJS doesn't read it, and JSDoc types with the `.d.ts` give the checks.
 - `docs/js-api.md`, the reference, with an example for each function; `examples/js/`, generic
   examples (ISO/IEC 7816-4 only) that run with `--demo`.
@@ -359,11 +355,10 @@ schema in the reference.
   what was expected.
 - `--json`, the exit codes and `--no-input` for agents running scripts; `--watch` while writing one.
 - An interactive console in the window, connected to the readers, beside the APDU command line,
-  as in a browser's developer tools (1.5.0).
-- An MCP server, for agents working with a card in a session that stays open (1.6.0): see
-  below.
+  as in a browser's developer tools.
+- An MCP server, for agents working with a card in a session that stays open: see below.
 
-## Agents over MCP (1.6.0)
+## Agents over MCP
 
 An agent (Claude Code, Claude Desktop, any MCP client) works with the card in a reader through
 ApduStudio's tools, in a session that stays open between its calls, under the person's eyes.
@@ -381,7 +376,7 @@ need a session that stays open; an assistant without a terminal needs tools.
 | `send` | One command: the answer, its status word and its ISO/IEC 7816 decoding |
 | `describe` | A script's description and parameters |
 | `run` | A `.apdu` or `.js` script with its parameters: the summary, and the exchanges as `--json` writes them |
-| `eval` | JavaScript in the session's engine, with the libraries: the interactive console's engine (1.5.0) |
+| `eval` | JavaScript in the session's engine, with the libraries, as the interactive console has |
 | `exchanges` | The session's exchanges, from a given one |
 
 The tools stay generic, as the rest of ApduStudio: cards live in the libraries, which the agent
@@ -403,7 +398,8 @@ Safety, on the files' model:
   GET CHALLENGE and GET RESPONSE in the interindustry class. Any other command (one that writes,
   verifies a PIN or authenticates, whose counters can block a card, or of a proprietary class)
   waits for the person's approval in the window, for this command or for the session. Without
-  the window, only reading commands go, unless `--allow-all-commands` says otherwise.
+  the window, only reading commands go, unless `--allow "80 60"` (those of a pattern) or
+  `--dangerously-allow-all-commands` says otherwise.
 - A script the agent runs keeps its permissions: the files it reads or writes beyond the
   defaults are asked in the window, as for the person's own runs.
 - What goes through the tools reaches the agent's model: commands, answers, and the keys a
@@ -415,8 +411,8 @@ its cost, with `tokio`, is acceptable: to be measured, as the engine's cost was.
 
 ## In the code
 
-- New modules: `js/` (the engine, the module loader, the API's bindings), `crypto.rs`,
-  `bits.rs`.
+- New modules: `js/` (the engine, the module loader, the API's bindings), `crypto.rs`; `Bits`
+  is JavaScript, in `js/lib/apdustudio.js`.
 - The script's thread sends requests (a command, a question, a message, a file) to a host and
   waits for the answer. The window's host serves them in the frame loop, as `step_run` serves a
   `.apdu` run today: commands go to the reader thread through `worker.call`, exchanges are
@@ -429,43 +425,45 @@ its cost, with `tokio`, is acceptable: to be measured, as the engine's cost was.
   and its decoded tree.
 - The reader thread holds one connection today (`Devices::card`); it will hold one per alias.
 
-## Versions
+## Steps
 
-Each version adds and breaks nothing: a minor number, with its section in `CHANGELOG.md`, its
-headless tests (the fake reader) and its part of the reference.
+The design was built in five steps, each adding and breaking nothing, with its headless tests
+(the fake reader) and its part of the reference. None was published on its own: 1.2.0 releases
+them together.
 
-| Version | Content |
+| Step | Content |
 |---|---|
-| 1.2.0 | The engine and its modules; one reader; bytes, TLV; random, symmetric ciphers, MACs, hashes; checks; `console`, `params`, `prompt`, `confirm`, `choose`, `progress`; files; `--json`, `--no-input`, `--timeout`, exit code 3; `apdustudio.d.ts`, the reference, the examples |
-| 1.3.0 | Decoded structures: the tree with its bits, `Bits` and `BitWriter`, `decode`, `show`, `form`, registered decoders, the detail's tree |
-| 1.4.0 | Several readers |
-| 1.5.0 | RSA and elliptic curves; the interactive console; `--watch` |
-| 1.6.0 | The MCP server: `apdustudio-cli mcp`, attached to the window when it is open; reading only by default, the person approving the rest |
+| 1 | The engine and its modules; one reader; bytes, TLV; random, symmetric ciphers, MACs, hashes; checks; `console`, `params`, `prompt`, `confirm`, `choose`, `progress`; files; `--json`, `--no-input`, `--timeout`, exit code 3; `apdustudio.d.ts`, the reference, the examples |
+| 2 | Decoded structures: the tree with its bits, `Bits` and `BitWriter`, `decode`, `show`, `form`, registered decoders, the detail's tree |
+| 3 | Several readers |
+| 4 | RSA and elliptic curves; the interactive console; `--watch` |
+| 5 | The MCP server: `apdustudio-cli mcp`, attached to the window when it is open; reading only by default, the person approving the rest |
 
-Libraries (GlobalPlatform, Calypso, DESFire, IAS-ECC, EMV...) follow in their own repositories,
-from 1.2.0 for those that need only one reader and symmetric cryptography.
+Libraries for card families live in their own folders and repositories, outside
+ApduStudio.
 
 The API has its own version (`meta.api`). A change that breaks it raises ApduStudio's major
 number, as `CHANGELOG.md` already says of what breaks scripts.
 
 ## What 1.2.0 implements
 
-The 1.2.0 row of the table above, with these differences from the design:
+The whole design, with these differences.
+
+### The engine, its modules and files
 
 - An expected answer of 2 bytes (`"90 00"`, `"63 C?"`) checks the status word only, whatever the
   data before it: `.expect("90 00")` would otherwise fail every answer with data. Longer
   patterns compare the whole answer, as in `.apdu` scripts, which keep their rule.
-- `send` takes `step`, `expect` and `followUp`; `plain` and `decode` come with 1.3.0. An unknown
-  option is an error, so a script written for a later version says what it lacks.
+- `send` takes `step`, `expect`, `followUp`, `plain` and `decode`. An unknown option is an
+  error, so a script written for a later version says what it lacks.
 - `control(command)` sends a CCID escape command with the control code the window's **CCID
-  escape** uses; choosing the code, `reconnect` and `disconnect` are left for 1.4.0, with
-  several readers.
+  escape** uses, unless the script chooses one (see Readers below).
 - Step (F6) runs `.apdu` scripts only: a JavaScript script runs whole, and Stop ends it.
 - `openFile` and `saveFile` (the system's dialogs) are left for later; a `file` parameter or
   question gives a path the script may read.
 - The limits are constants (256 MB of memory, an 8 MB stack), not settings.
-- Its cost, measured on Windows: the window's executable grew from 5.7 to 8.8 MB, more than the
-  1 to 2 MB estimated; `apdustudio-cli` is 1.6 MB.
+- The engine's cost, measured on Windows when it came: the window's executable grew from 5.7 to
+  8.8 MB, more than the 1 to 2 MB estimated; `apdustudio-cli` was 1.6 MB.
 - A question cancelled in the window stops the run.
 - The library folders set in the window are kept in `ApduStudio.toml` (`libraries = [...]`) and
   read by `apdustudio-cli` after those of `--lib`.
@@ -474,9 +472,7 @@ The 1.2.0 row of the table above, with these differences from the design:
   TextEdit or the desktop's application. Never the system's own action for the file: on Windows
   it runs `.js` files. Known editors go to the line and column.
 
-## What 1.3.0 implements
-
-The 1.3.0 row of the table above, with these differences from the design:
+### Decoded structures
 
 - Positions count in the bytes decoded: the answer's data for `send`'s `decode` and for a
   registered decoder's answer tree, the whole command for its command tree. A tree is checked
@@ -501,7 +497,7 @@ The 1.3.0 row of the table above, with these differences from the design:
 - `apdustudio/decode` re-exports `Bits`, `BitWriter`, `checkTree` and `values`, which
   `apdustudio` exports too.
 - `tlv(bytes, { tags, reference })` lets a library name the tags of its sector without
-  rewriting the BER-TLV reading: by tag (`"9F36"`) or by template and tag (`"A5/88"`), with a
+  rewriting the BER-TLV reading: by tag (`"DF20"`) or by template and tag (`"A5/88"`), with a
   meaning (a function, or the texts of known values) and fields (positions counted in the
   value). Each primitive object gets its value bytes as `value`, so `values()` reads a TLV
   tree by the dictionary's names. A tag the dictionary doesn't name keeps ApduStudio's
@@ -511,12 +507,9 @@ The 1.3.0 row of the table above, with these differences from the design:
   name; it also reads the answer to GET DATA (INS `CA`) as BER-TLV when its first tag is the
   one P1-P2 asked for. `response(bytes, command)` reads an answer the same way.
 - `fromText(text)` and `toText(bytes)` convert UTF-8 text, for application names written in
-  ASCII (`"1PAY.SYS.DDF01"`); `bytes()` takes hex only.
+  ASCII (`"APDUSTUDIO"`); `bytes()` takes hex only.
 
-## What 1.4.0 implements
-
-The 1.4.0 row of the table above, and what 1.2.0 left for it, with these differences from the
-design:
+### Readers
 
 - The first alias of `meta.readers` is the connected card: `reader()` gives it too. The window
   asks the readers of the others in the run's form, before the parameters, the connected card's
@@ -531,19 +524,15 @@ design:
   error. A reader not given is asked in a terminal, else the run doesn't start (exit code 2).
 - The report names each command's alias in place of `card` (`sam reader` for a CCID escape
   command), and says first which reader each alias is, with its ATR. The exchanges show the
-  alias (`sam`, `sam escape`), the detail its reader, `--json` a `reader` field.
+  alias (`sam`, `sam reader`), the detail its reader, `--json` a `reader` field.
 - `reconnect({ disposition, share, protocol })` resets the card by default, keeps the
   connection's share mode and protocol unless given, connects a disconnected reader anew, and
   returns the reader. `disconnect(disposition)` leaves the card by default. Both are noted in
   the report; a reset starts the registered decoders' state of that reader again.
 - `control(command, code)` or `control(command, { code })` chooses the control code;
   `controlCode(n)` gives the system's `SCARD_CTL_CODE(n)`.
-- The API stays version 1: 1.4.0 only adds. A script that uses several readers, run by an older
-  ApduStudio, stops at `reader("sam")` with an error that says this version has one reader.
 
-## What 1.5.0 implements
-
-The 1.5.0 row of the table above, with these differences from the design:
+### RSA, elliptic curves and the console
 
 - RSA and the curves are two objects of `apdustudio/crypto`, `rsa` and `ec`, with keys as
   objects of bytes (`{ n, e, d, p, q, dp, dq, qinv }`, `{ curve, d, Q }`), read from and written
@@ -561,25 +550,25 @@ The 1.5.0 row of the table above, with these differences from the design:
   entries, their values and their `console` lines go to the exchanges, between the commands
   they sent. `apdustudio`, `apdustudio/crypto` and `apdustudio/ui` give globals; `decode` and
   `fs` stay modules by name, their names hiding others (`tlv`, `resolve`). Its engine lasts for
-  the window's session, until **Reset**; it is the one `eval` will use (1.6.0). An entry uses the
-  connected card only: `meta.readers` is for scripts.
+  the window's session, until **Reset**. An entry uses the connected card only: `meta.readers`
+  is for scripts.
 - `--watch` looks at the script and the modules it imported every 250 ms rather than asking the
   system to tell it: no dependency, and editors that save by replacing the file are seen alike.
   It waits for the files to stay still for 150 ms, so a save in several writes runs once.
-- The API stays version 1: 1.5.0 only adds.
 
-## What 1.6.0 implements
-
-The 1.6.0 row of the table above, with these differences from the design:
+### The MCP server
 
 - MCP is served by hand: JSON-RPC lines with `serde_json`, a thread that reads the messages
   (`ping` and cancels are answered while a tool runs), the calls served one at a time. Neither
   `rmcp` nor `tokio`.
 - The reading commands are the interindustry class's (SELECT, READ BINARY, READ RECORD, GET
   DATA, GET CHALLENGE, GET RESPONSE), PC/SC's GET DATA and READ BINARY (class `FF`), and those
-  the libraries declare in `apdustudio.json` (`reading`), the person having chosen to trust
-  them. `eval` is served without the window too, with the same filter.
-- The person's approval is for the command, or for its CLA and INS until ApduStudio closes. A
+  the libraries declare in `apdustudio.json` (`reading`), once the person trusts them: an agent
+  can write the file, so the approval of a declared command has a box that trusts the
+  declaration, kept in the settings (`trusted_reading`). A declaration can't cover the
+  interindustry classes or class `FF`, and `out/` isn't read. `eval` is served without the window too, with the same filter.
+- The person's approval is for the command, or for its CLA and INS to that card until
+  ApduStudio closes. A
   `.apdu` script is approved as a whole before it runs, its commands that don't only read
   listed; a JavaScript script's are asked one at a time, as they go.
 - In the window, the agent has a session of its own, whose engine isn't the console's: the
@@ -590,16 +579,32 @@ The 1.6.0 row of the table above, with these differences from the design:
   (`--lib`, `--allow-read`...) apply without the window only.
 - The agent's scripts ask no question, in the window either: `params` gives the values and the
   defaults the rest; files beyond the defaults are refused, not asked. To be weighed with use.
-- `exchanges`, in the window, lists the window's exchanges, the person's too, each with its
-  source, numbered by its entry in the window's list; `next` says where to go on from.
+- `exchanges`, in the window, lists the window's exchanges, the person's too, numbered by
+  their entry in the window's list; `next` says where to go on from. Each has the fields it has
+  without the window (`--json`'s, `null` without a value) and its source: the call that made it
+  (`send`, `run x.js`, `eval`), or `window` for the person's.
 - `run` stops after 300 seconds and `eval` after 60, unless their `timeout` says otherwise; a
   stop says so to the agent.
+- The end of the standard input cancels nothing: the calls already read are served, then the
+  server exits. A client may write its requests and close its input (`printf ... |
+  apdustudio-cli mcp`, a test bench), and MCP's own shutdown closes the input first, then stops
+  the server if it doesn't exit. Cancelling the call in progress there would break the first
+  use, to cover a client that dies during a long `run`: its script then goes on until it ends
+  or its time limit. That costs little: without the window it sends only reading commands (or
+  `--allow`'s), and in the window an approval whose client is gone is dropped.
 - The channel is the named pipe `\\.\pipe\ApduStudio-mcp-USER` on Windows, remote clients
   refused, and `apdustudio-cli` attaches only to a window of its own user; elsewhere, a Unix
   socket in `$XDG_RUNTIME_DIR`, else in a folder of the user's only. One window serves it; the
   terminal program connects for each call, so the window can open or close between calls.
 - `--no-window` serves the agent without the window even when it is open; `--demo` implies it,
-  so that an agent on the simulated reader stays off the window's readers.
+  so that an agent on the simulated reader stays off the window's readers. The other way round,
+  a window started with `--demo` serves no agent, so that the person's agents stay on the card.
+- A `reference` tool, added to the design: the API's declarations (`apdustudio.d.ts`, the file
+  `init` writes), all of them or one module's, served by `apdustudio-cli` itself even when
+  the window is open. An agent without the web or a terminal would otherwise guess the API.
+  A tool rather than an MCP resource, as every client calls tools and few read resources.
+- `connect` is declared non-destructive (it writes nothing to the card); `disconnect`, whose
+  reset and unpower end what the card holds for the session, stays destructive.
 - Four task prompts, added to the design: explore a card, write a library, write a test script,
   explain an exchange. MCP serves them (`prompts/list`, `prompts/get`, their arguments
   optional, each with a default), and the help's Agents (MCP) topic shows them filled with

@@ -7,21 +7,26 @@ card: 00 A4 00 00 02 3F 00
 expect: 90 00
 
 step: Select the application
-card: 00 A4 04 00 07 A0 00 00 00 04 10 10
-expect: 6F ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 90 00
+card: 00 A4 04 00 06 F0 41 50 44 55 01
+expect: 6F ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 90 00
 
-step: Get challenge (8 random bytes)
+step: Get challenge (8 bytes; always the same ones on the demo card)
 card: 00 84 00 00 08
 expect: ?? ?? ?? ?? ?? ?? ?? ?? 90 00
 
+# Fails on purpose: the demo card has no record (6A 83), to show a step that fails.
 step: Read record 1, SFI 1
 card: 00 B2 01 0C 00
 expect: 90 00
 
-step: Get data: ATC
-card: 80 CA 9F 36 00
+# 61 05: five bytes wait, which GET RESPONSE (00 C0 00 00 05) brings. With "Follow 61xx /
+# 6Cxx" on, ApduStudio sends it itself and the step judges its answer (90 00): it fails then.
+step: Get data: counter
+card: 80 CA DF 20 00
 expect: 61 *
 
+# A template: skipped (and failed) until 4 bytes of PIN replace <PIN, 4 bytes>; the demo card
+# then answers 63 C2, a wrong PIN with two tries left.
 step: Verify PIN (template: fill in the PIN)
 card: 00 20 00 80 04 <PIN, 4 bytes>
 expect: 90 00

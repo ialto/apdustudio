@@ -26,6 +26,10 @@ function blockCipher(name) {
 function run(name, mode, encrypt, key, rest) {
   let iv = null;
   let data;
+  const most = mode === "cbc" ? 2 : 1;
+  if (rest.length > most) {
+    throw new TypeError(`${name}.${mode} takes ${mode === "cbc" ? "(key, iv, data) or (key, data)" : "(key, data)"}: ${rest.length + 1} arguments given`);
+  }
   if (mode === "cbc" && rest.length >= 2) [iv, data] = rest;
   else [data] = rest;
   if (data === undefined) throw new TypeError(`${name}.${mode}: data is missing`);

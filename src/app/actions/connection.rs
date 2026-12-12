@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ialto
+
+//! The readers and the connection: listing, choosing, connecting, waiting for a card, disconnecting.
+
+use super::*;
+
+impl ApduStudio {
+    pub(in crate::app) fn start_resource_manager(&mut self) {
+        self.worker.call(list_readers, |app: &mut ApduStudio, r| {
+            let l = match r {
+                Ok(l) => l,
+                Err(e) => {
+                    app.status = e.to_string();
+                    return;
+                }
+            };
+            if let Some(e) = l.open_error {
+                app.status = format!(
+                    "Can't reach the smart card service: {}",
+                    card::error_text(e)
+                );
+                app.transcript.note(Level::Error, app.status.clone());
+                return;
+            }
+            if !app.apply_listing(l.readers) {
+                return;
+            }
+            if app.readers.is_empty() {
+                app.status = NO_READER.to_string();
+            } else {
+                // The reader of the last session, when it is there.
+                let last = app.settings.last_reader.as_ref();
+                let i = last.and_then(|r| app.readers.iter().position(|n| n == r));
+                app.reader = Some(i.unwrap_or(0));
+                app.status = format!("Reader: {}", app.reader_name());
+                if app.opts.demo {
+                    // The simulated card is always there: connect at once.
+                    app.do_connect(app.share, app.proto);
+                }
+            }
+        });
+    }
+
+    /// Lists the readers again; the chosen one stays chosen if it is still there.
+    pub(in crate::app) fn refresh_readers(&mut self) {
+        let before = self.reader_name();
+        self.worker
+            .call(list_readers, move |app: &mut ApduStudio, r| match r {
+                Ok(l) => {
+                    if let Some(e) = l.open_error {
+                        app.status = format!(
+                            "Can't reach the smart card service: {}",
+                            card::error_text(e)
+                        );
+                        app.transcript.note(Level::Error, app.status.clone());
+                        return;
+                    }
+                    let listed = app.apply_listing(l.readers);
+                    let kept = app.readers.iter().position(|n| *n == before);
+                    // The reader in use went (unplugged): its connection, or the wait for a
+                    // card in it, goes with it, not to another reader.
+                    if kept.is_none() && (app.card_open || app.waiting.is_some()) {
+                        app.let_go();
+                        app.transcript.note(
+                            Level::Warning,
+                            format!("{before} is no longer listed: its connection is closed."),
+                        );
+                    }
+                    if app.readers.is_empty() {
+                        app.reader = None;
+                        if listed {
+                            app.message(NO_READER);
+                        }
+                    } else {
+                        app.reader = Some(kept.unwrap_or(0));
+                        app.status = format!("{} reader(s) found.", app.readers.len());
+                    }
+                }
+                Err(e) => app.reader_failed(&e),
+            });
+    }
+
+    /// Closes the connection, or stops waiting for a card: the card is left as it is.
+    pub(in crate::app) fn let_go(&mut self) {
+        let open = self.card_open;
+        self.closed();
+        self.waiting = None;
+        if open {
+            self.worker.call(
+                |d| {
+                    if let Some(c) = d.card.take() {
+                        let _ = c.disconnect(Disp::Leave);
+                    }
+                },
+                |_: &mut ApduStudio, _| {},
+            );
+        }
+    }
+
+    /// Uses reader `choice`. A connection to another reader is closed first, and waiting for
+    /// a card in it stops.
+    pub(in crate::app) fn choose_reader(&mut self, choice: usize) {
+        if self.reader != Some(choice) && (self.card_open || self.waiting.is_some()) {
+            self.let_go();
+        }
+        self.reader = Some(choice);
+        self.status = format!("Reader: {}", self.reader_name());
+        let l = format!("{}\n", self.status);
+        self.log(&l);
+    }
+
+    /// Takes a new reader list. False when the readers couldn't be listed (said, and noted).
+    pub(in crate::app) fn apply_listing(
+        &mut self,
+        readers: Result<Vec<String>, Option<reader::Error>>,
+    ) -> bool {
+        self.readers.clear();
+        self.service = !matches!(readers, Err(None));
+        match readers {
+            Ok(list) => {
+                if list.len() > card::MAX_READERS {
+                    // A message: the status is replaced by the selected reader right after.
+                    self.message(format!(
+                        "{} readers are connected: only the first {} are listed.",
+                        list.len(),
+                        card::MAX_READERS
+                    ));
+                }
+                self.readers = list.into_iter().take(card::MAX_READERS).collect();
+            }
+            Err(None) | Err(Some(reader::Error::NoReadersAvailable)) => {}
+            Err(Some(e)) => {
+                self.message(format!("Can't list the readers: {}", card::error_text(e)));
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(in crate::app) fn need_card(&mut self) -> bool {
+        if !self.card_open {
+            self.message(card::NO_CONNECTION);
+            return false;
+        }
+        true
+    }
+
+    pub(in crate::app) fn do_connect(&mut self, share: Share, proto: Proto) {
+        let Some(name) = self.reader.and_then(|i| self.readers.get(i)).cloned() else {
+            if self.service {
+                self.message("Choose a reader first.");
+            } else {
+                self.message(NO_SERVICE);
+            }
+            return;
+        };
+        if !self.service {
+            self.message(NO_SERVICE);
+            return;
+        }
+        self.waiting = None;
+        let reader = name.clone();
+        self.worker.call(
+            move |d| connect(d, &reader, share, proto),
+            move |app: &mut ApduStudio, r| app.connected(r, &name, share, proto),
+        );
+    }
+
+    pub(super) fn connected(
+        &mut self,
+        r: Result<Connect, WorkerError>,
+        name: &str,
+        share: Share,
+        proto: Proto,
+    ) {
+        match r {
+            Err(e) => self.reader_failed(&e),
+            Ok(Connect::NoService) => self.message(NO_SERVICE),
+            // Reconnect, the card taken out again: the connection stays as it was, lost.
+            Ok(Connect::Waiting) if self.card_open => {
+                self.status = format!("The card isn't back in {name}: Reconnect once it is.");
+            }
+            Ok(Connect::Waiting) => {
+                self.card_seen = false;
+                self.last_presence_check = None;
+                self.waiting = Some((share, proto));
+                self.status = format!("Waiting for a card in {name}...");
+            }
+            Ok(Connect::Connected { elapsed, status }) => {
+                self.card_removed = false;
+                let atr = status.as_ref().map(|s| s.atr.clone()).unwrap_or_default();
+                let protocol = card::protocol_name(status.and_then(|s| s.protocol));
+                self.card_open = true;
+                self.transcript.note_connected(
+                    format!(
+                        "{}\nATR {}",
+                        card::connection_text(name, share, &protocol),
+                        hex(&atr)
+                    ),
+                    name,
+                    atr.clone(),
+                );
+                self.card_info = Some(CardInfo {
+                    share,
+                    proto,
+                    protocol,
+                    atr,
+                });
+                self.status = format!("Connected ({})", time_taken(elapsed));
+                let l = format!(
+                    "{}, ATR {}{}\n",
+                    card::connection_text(
+                        name,
+                        share,
+                        self.card_info
+                            .as_ref()
+                            .map_or("undefined", |c| c.protocol.as_str())
+                    ),
+                    scenario::hex_spaced(
+                        &self
+                            .card_info
+                            .as_ref()
+                            .map(|c| c.atr.clone())
+                            .unwrap_or_default()
+                    ),
+                    self.timed(elapsed)
+                );
+                self.log(&l);
+            }
+            Ok(Connect::Failed(e)) => {
+                // The previous connection, if any, was closed before connecting.
+                self.closed();
+                self.status = card::error_text(e);
+                self.transcript
+                    .note(Level::Error, format!("Connect failed: {}", self.status));
+            }
+        }
+    }
+
+    /// Stops waiting for a card.
+    pub(in crate::app) fn cancel_waiting(&mut self) {
+        if self.waiting.take().is_some() {
+            self.status = "Stopped waiting for a card.".into();
+        }
+    }
+
+    pub(in crate::app) fn do_disconnect(&mut self, mode: Disp) {
+        if !self.card_open {
+            self.message(card::NO_CONNECTION);
+            return;
+        }
+        self.worker.call(
+            move |d| {
+                let Some(c) = d.card.take() else {
+                    return Err(None);
+                };
+                let t = Instant::now();
+                match c.disconnect(mode) {
+                    Ok(()) => Ok(t.elapsed()),
+                    Err((c, e)) => {
+                        d.card = Some(c);
+                        Err(Some(e))
+                    }
+                }
+            },
+            move |app: &mut ApduStudio, r| match r {
+                Ok(Ok(elapsed)) => {
+                    app.closed();
+                    app.transcript
+                        .note(Level::Info, format!("Disconnected ({mode:?})"));
+                    app.status = format!("Disconnected ({})", time_taken(elapsed));
+                    let l = format!("Disconnected ({mode:?}){}\n", app.timed(elapsed));
+                    app.log(&l);
+                }
+                Ok(Err(Some(e))) => {
+                    app.status = card::error_text(e);
+                    app.transcript
+                        .note(Level::Error, format!("Disconnect failed: {}", app.status));
+                }
+                Ok(Err(None)) => {
+                    app.closed();
+                    app.message(card::NO_CONNECTION);
+                }
+                Err(e) => app.reader_failed(&e),
+            },
+        );
+    }
+
+    /// Says what to do when `e` means the card was taken out or reset since the connection:
+    /// every command fails until it connects again.
+    pub(in crate::app) fn card_gone(&mut self, e: reader::Error) {
+        if matches!(e, reader::Error::RemovedCard | reader::Error::ResetCard) {
+            self.message("The card was removed or reset since the connection: connect again.");
+        }
+    }
+
+    /// Watches the selected reader: asks the reader thread for its state every 250 ms while
+    /// waiting for a card, else every 500 ms, and never while another job is out. A card put in
+    /// or taken out is noted (`observed`); a state that can't be read (Windows' while a Direct
+    /// connection holds the reader) tells nothing. Returns true, while waiting, once a card was
+    /// found.
+    pub(in crate::app) fn watch_reader(&mut self) -> bool {
+        if std::mem::take(&mut self.card_seen) {
+            return true;
+        }
+        let every = if self.waiting.is_some() {
+            WAIT_POLL
+        } else {
+            WATCH_POLL
+        };
+        let due = self
+            .last_presence_check
+            .is_none_or(|t| t.elapsed() >= every);
+        let Some(name) = self.reader.and_then(|i| self.readers.get(i)).cloned() else {
+            return false;
+        };
+        // Quiet: polling must not grey the controls each time. Only one poll is out at a time,
+        // and none while an action of the person's is running.
+        if due && self.service && !self.running && !self.worker.has_pending() {
+            self.last_presence_check = Some(Instant::now());
+            let reader = name.clone();
+            self.worker.call_quiet(
+                move |d| {
+                    let st = d
+                        .system
+                        .as_mut()
+                        .map(|s| s.reader_states(std::slice::from_ref(&reader)));
+                    match st {
+                        Some(Err(e)) => Err(e),
+                        st => Ok(st
+                            .and_then(Result::ok)
+                            .and_then(|st| st.into_iter().next())
+                            .and_then(|r| reader::card_present(r.state).map(|p| (p, r.atr)))),
+                    }
+                },
+                move |app: &mut ApduStudio, r| match r {
+                    Ok(Ok(Some((present, atr)))) => app.observed(&name, present, atr),
+                    // Unplugged while the window waits for a card in it: the wait ends, else
+                    // it would last until the person stops it, and the agent's calls with it.
+                    Ok(Err(reader::Error::UnknownReader | reader::Error::ReaderUnavailable))
+                        if app.waiting.is_some() && app.reader_name() == name =>
+                    {
+                        app.let_go();
+                        app.status = format!("{name} is no longer there: no more waiting.");
+                        app.transcript.note(Level::Warning, app.status.clone());
+                    }
+                    _ => {}
+                },
+            );
+        }
+        false
+    }
+
+    /// What a look at the reader found. A change since the last look in the same reader is
+    /// noted: a card put in (with its ATR, decoded in the detail) or taken out; taking out the
+    /// connected card loses the connection, and Reconnect is offered.
+    pub(in crate::app) fn observed(&mut self, name: &str, present: bool, atr: Vec<u8>) {
+        let before = self.seen.replace((name.to_string(), present));
+        self.card_seen = present && self.waiting.is_some();
+        let changed = before.is_some_and(|(r, p)| r == name && p != present);
+        if !changed {
+            return;
+        }
+        if present {
+            let text = if atr.is_empty() {
+                format!("Card inserted in {name}")
+            } else {
+                format!("Card inserted in {name}\nATR {}", hex(&atr))
+            };
+            let atrs = if atr.is_empty() {
+                Vec::new()
+            } else {
+                vec![(name.to_string(), atr)]
+            };
+            self.transcript.note_atrs(Level::Info, text, atrs);
+            if self.card_open && self.card_removed {
+                self.status = format!("A card is in {name} again: Reconnect to use it.");
+            }
+        } else {
+            self.transcript
+                .note(Level::Info, format!("Card removed from {name}"));
+            if self.card_open {
+                self.card_removed = true;
+                self.status =
+                    "The card was removed: the connection is lost. Reconnect once a card is back."
+                        .into();
+            }
+        }
+    }
+
+    /// Connects again, the same way, after the connected card was taken out and put back.
+    pub(in crate::app) fn do_reconnect(&mut self) {
+        self.card_removed = false;
+        self.do_connect(self.share, self.proto);
+    }
+
+    /// Waiting for a card: connects once one is in the reader.
+    pub(in crate::app) fn wait_for_card(&mut self) {
+        let Some((share, proto)) = self.waiting else {
+            return;
+        };
+        if self.watch_reader() {
+            self.do_connect(share, proto);
+        }
+    }
+}

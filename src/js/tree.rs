@@ -29,6 +29,9 @@ fn text(o: &Object, key: &str) -> Result<Option<String>, String> {
         .map_err(|_| format!("{key} is text"))
 }
 
+/// The largest first byte or bit, or length, a field may give.
+const MAX_PLACE: f64 = 4_294_967_296.0;
+
 fn pair(o: &Object, key: &str) -> Result<Option<(usize, usize)>, String> {
     let v: Value = o.get(key).map_err(|e| e.to_string())?;
     if v.is_undefined() || v.is_null() {
@@ -36,11 +39,17 @@ fn pair(o: &Object, key: &str) -> Result<Option<(usize, usize)>, String> {
     }
     let a: Vec<f64> = v.get().map_err(|_| format!("{key} is [first, length]"))?;
     match a[..] {
-        [f, n] if f >= 0.0 && n >= 0.0 && f.fract() == 0.0 && n.fract() == 0.0 => {
+        // Past 2^32, no answer has such a place: a mistake, not a field.
+        [f, n]
+            if (0.0..=MAX_PLACE).contains(&f)
+                && (0.0..=MAX_PLACE).contains(&n)
+                && f.fract() == 0.0
+                && n.fract() == 0.0 =>
+        {
             Ok(Some((f as usize, n as usize)))
         }
         _ => Err(format!(
-            "{key} is [first, length], two whole numbers from 0"
+            "{key} is [first, length], two whole numbers from 0 to 2^32"
         )),
     }
 }
@@ -122,9 +131,7 @@ pub fn to_js<'js>(ctx: &Ctx<'js>, f: &decode::Field) -> rquickjs::Result<Object<
         },
         Some(decode::Value::Text(t)) => o.set("value", t.as_str())?,
         Some(decode::Value::Bool(b)) => o.set("value", *b)?,
-        Some(decode::Value::Bytes(b)) => {
-            o.set("value", TypedArray::new(ctx.clone(), b.clone())?)?
-        }
+        Some(decode::Value::Bytes(b)) => o.set("value", TypedArray::new_copy(ctx.clone(), b)?)?,
     }
     if !f.meaning.is_empty() {
         o.set("meaning", f.meaning.as_str())?;

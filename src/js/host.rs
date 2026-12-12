@@ -186,7 +186,21 @@ pub enum Value {
     Bool(bool),
     /// The index of the choice, and its label.
     Choice(usize, String),
+    /// A file the person chose: the script may read it.
     File(PathBuf),
+    /// A file no person chose: the script's default with no one to ask, or an agent's
+    /// parameter. The script reads it only where it reads without asking.
+    UnchosenFile(PathBuf),
+}
+
+impl Value {
+    /// The value, a file in it not chosen by the person.
+    pub fn unchosen(self) -> Value {
+        match self {
+            Value::File(p) => Value::UnchosenFile(p),
+            v => v,
+        }
+    }
 }
 
 /// A parameter of a script, or a question it asks during the run.
@@ -590,12 +604,9 @@ mod tests {
         let b = field(Kind::Boolean);
         assert_eq!(b.parse("Yes"), Ok(Value::Bool(true)));
         assert_eq!(b.parse("0"), Ok(Value::Bool(false)));
-        let c = field(Kind::Choice(vec!["Visa".into(), "Mastercard".into()]));
-        assert_eq!(
-            c.parse("mastercard"),
-            Ok(Value::Choice(1, "Mastercard".into()))
-        );
-        assert_eq!(c.parse("1"), Ok(Value::Choice(0, "Visa".into())));
-        assert!(c.parse("3").unwrap_err().contains("Visa, Mastercard"));
+        let c = field(Kind::Choice(vec!["Alpha".into(), "Beta".into()]));
+        assert_eq!(c.parse("beta"), Ok(Value::Choice(1, "Beta".into())));
+        assert_eq!(c.parse("1"), Ok(Value::Choice(0, "Alpha".into())));
+        assert!(c.parse("3").unwrap_err().contains("Alpha, Beta"));
     }
 }

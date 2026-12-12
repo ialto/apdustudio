@@ -33,7 +33,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust's version, from rust-toolchain.toml
+        id: rust
+        shell: bash
+        run: echo "version=$(grep '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
       - uses: Swatinem/rust-cache@v2
       - name: Release build
         run: cargo build --release --locked
@@ -58,7 +64,13 @@ jobs:
           dnf config-manager --set-enabled powertools
           dnf install -y gcc make pkgconf-pkg-config pcsc-lite-devel git binutils tar gzip
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust's version, from rust-toolchain.toml
+        id: rust
+        shell: bash
+        run: echo "version=$(grep '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
       - uses: Swatinem/rust-cache@v2
       - name: Release build
         run: cargo build --release --locked

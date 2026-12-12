@@ -25,8 +25,15 @@ use serde_json::{json, Map, Value};
 /// one gets the latest.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// What the agent's model reads first: what ApduStudio is, and its rules.
-pub const INSTRUCTIONS: &str = "\
+/// What the agent's model reads first: what ApduStudio is, and its rules, with `guard` (what
+/// becomes of a command that doesn't only read, as the server was started: `Tools::guard`)
+/// after the reading commands.
+pub fn instructions(guard: &str) -> String {
+    format!("{ABOUT} {guard}{LIBRARIES}")
+}
+
+/// The instructions up to the rule of the commands that don't only read.
+const ABOUT: &str = "\
 ApduStudio sends commands (APDUs) to smart cards through PC/SC, in a session that stays open \
 between your calls: connect to a reader, send commands, run scripts (.apdu, .js), evaluate \
 JavaScript with its API.
@@ -36,15 +43,22 @@ your model.
 
 Reading commands go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET CHALLENGE and \
 GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET DATA and READ BINARY \
-(class FF), and the commands the person's libraries declare as reading (apdustudio.json). Any \
-other command (one that writes, verifies a PIN or authenticates, whose counters can block a \
-card, or a CCID escape command) waits for the person's approval in ApduStudio's window, and \
-is refused when the window isn't open.
+(class FF), and the commands the person's libraries declare as reading (apdustudio.json) once \
+the person trusts them.";
+
+/// What becomes of a command that doesn't only read, by default.
+pub const ASKED: &str = "\
+Any other command (one that writes, verifies a PIN or authenticates, whose counters can block a \
+card, or a CCID escape command) waits for the person's approval in ApduStudio's window, and is \
+refused when the window isn't open.";
+
+/// The instructions after the rule of the commands that don't only read.
+const LIBRARIES: &str = "
 
 ApduStudio stays generic: what a family of cards needs (GlobalPlatform, Calypso, EMV...) lives \
 in JavaScript libraries, in the person's library folders. Use them with import() in eval, or \
-in scripts you run. The API's reference: docs/js-api.md in \
-https://github.com/ialto/apdustudio.";
+in scripts you run. The API's declarations, with a word on each function: the reference tool; \
+the reference with examples: docs/js-api.md in https://github.com/ialto/apdustudio.";
 
 /// A tool's answer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,13 +150,14 @@ impl Cancel {
     }
 
     /// Calls `hook` on a cancel (at once if the call is cancelled already), until
-    /// `clear_hook`.
+    /// `clear_hook`. The flag is read once the hook is set: a cancel in between calls it.
     pub fn on_cancel(&self, hook: impl Fn() + Send + 'static) {
+        let Ok(mut h) = self.0.hook.lock() else {
+            return hook();
+        };
+        let h = h.insert(Box::new(hook));
         if self.cancelled() {
-            hook();
-        }
-        if let Ok(mut h) = self.0.hook.lock() {
-            *h = Some(Box::new(hook));
+            h();
         }
     }
 
@@ -173,6 +188,11 @@ pub struct Watchdog(#[allow(dead_code)] Option<mpsc::Sender<()>>);
 pub trait Tools {
     /// The client said who it is (`initialize`'s `clientInfo`).
     fn client(&mut self, _name: &str) {}
+    /// What becomes of a command that doesn't only read, for the agent's instructions: by
+    /// default the window asks the person, and without it the command is refused.
+    fn guard(&self) -> String {
+        ASKED.to_string()
+    }
     /// Calls the tool `name` with `args`; `cancel` says when the client gives up.
     fn call(&mut self, name: &str, args: &Map<String, Value>, cancel: &Cancel) -> Reply;
     /// A call panicked (a bug): drops what it may have left half done, and says what for
@@ -186,8 +206,54 @@ pub trait Tools {
 pub const ISSUES: &str = "https://github.com/ialto/apdustudio/issues";
 
 /// An exchange's time in milliseconds, to the microsecond (20.085, not 20.084999999999997).
-pub fn millis(d: std::time::Duration) -> f64 {
-    (d.as_secs_f64() * 1_000_000.0).round() / 1000.0
+pub use crate::runner::millis;
+
+/// One exchange of the `exchanges` tool, the same with the window open or not: its number, the
+/// call that made it ("send", "run x.js", "eval") or "window" for the person's, and what it
+/// did.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ExchangeEntry {
+    pub number: u64,
+    pub source: String,
+    #[serde(flatten)]
+    pub record: crate::runner::ExchangeRecord,
+}
+
+/// Where a tool call's exchanges came from, as the `exchanges` tool says it: the tool, and
+/// for `run` the script's file name.
+pub fn exchange_source(tool: &str, args: &serde_json::Map<String, serde_json::Value>) -> String {
+    match args.get("script").and_then(serde_json::Value::as_str) {
+        Some(p) if tool == "run" => format!(
+            "run {}",
+            std::path::Path::new(p)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        ),
+        _ => tool.to_string(),
+    }
+}
+
+/// The `exchanges` tool's `from`: a whole number, written as a number or as text.
+pub fn from_number(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<u64>, String> {
+    use serde_json::Value;
+    let n = match args.get("from") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        Some(_) => None,
+    };
+    match n {
+        Some(n) if n >= 0.0 && n.fract() == 0.0 => Ok(Some(n as u64)),
+        _ => Err(format!(
+            "from is a whole number: {}",
+            args.get("from")
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        )),
+    }
 }
 
 /// The exchanges reply's last line: the `next` of its data, for the clients that show the
@@ -281,17 +347,34 @@ pub fn serve(input: Box<dyn BufRead + Send>, output: Output, tools: &mut dyn Too
 /// Reads `input`'s messages: answers pings and cancels the current call at once, and hands
 /// the others to the loop that serves them.
 fn read_messages(
-    input: Box<dyn BufRead + Send>,
+    mut input: Box<dyn BufRead + Send>,
     out: &Output,
     current: &Current,
     tx: &mpsc::Sender<Value>,
 ) {
-    for line in input.lines() {
-        let Ok(line) = line else { break };
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match input.read_until(b'\n', &mut raw) {
+            // The end of the input cancels nothing: the calls already read are served, as a
+            // client that writes its requests then closes its input expects (see "Agents over
+            // MCP" under "What 1.2.0 implements" in docs/js-scripts.md).
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // A line that isn't UTF-8 is a message to refuse, not the end of the session.
+        let Ok(line) = std::str::from_utf8(&raw) else {
+            failure(out, &Value::Null, PARSE_ERROR, "not UTF-8 text");
+            continue;
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let msgs = match serde_json::from_str::<Value>(&line) {
+        let msgs = match serde_json::from_str::<Value>(line) {
+            Ok(Value::Array(items)) if items.is_empty() => {
+                failure(out, &Value::Null, INVALID_REQUEST, "an empty batch");
+                continue;
+            }
             Ok(Value::Array(items)) => items,
             Ok(m) => vec![m],
             Err(e) => {
@@ -300,13 +383,28 @@ fn read_messages(
             }
         };
         for m in msgs {
+            if !m.is_object() {
+                failure(
+                    out,
+                    &Value::Null,
+                    INVALID_REQUEST,
+                    "a message is a JSON object",
+                );
+                continue;
+            }
             match m["method"].as_str() {
                 Some("notifications/cancelled") => {
                     let id = &m["params"]["requestId"];
                     if let Ok(mut c) = current.lock() {
                         match &c.current {
                             Some((cur, cancel)) if cur == id => cancel.cancel(),
-                            _ => c.cancelled.push(id.clone()),
+                            _ => {
+                                // Those that came after their call ended stay: the last only.
+                                if c.cancelled.len() >= 100 {
+                                    c.cancelled.remove(0);
+                                }
+                                c.cancelled.push(id.clone());
+                            }
                         }
                     }
                 }
@@ -364,7 +462,7 @@ fn handle(msg: &Value, out: &Output, current: &Current, tools: &mut dyn Tools) {
                         "title": "ApduStudio",
                         "version": crate::app::APP_VERSION,
                     },
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions(&tools.guard()),
                 }),
             );
         }
@@ -403,7 +501,6 @@ fn handle(msg: &Value, out: &Output, current: &Current, tools: &mut dyn Tools) {
             Ok(r) => answer(out, id, r),
             Err(e) => failure(out, id, INVALID_PARAMS, &e),
         },
-        "ping" => answer(out, id, json!({})),
         _ => failure(
             out,
             id,
@@ -423,6 +520,8 @@ pub struct Tool {
     pub required: &'static [&'static str],
     /// It changes nothing (MCP's readOnlyHint).
     pub read_only: bool,
+    /// It may undo what was done (MCP's destructiveHint), for a tool that changes something.
+    pub destructive: bool,
 }
 
 /// The tools. Their arguments are checked by whoever serves them.
@@ -435,6 +534,7 @@ pub const TOOLS: &[Tool] = &[
         properties: "{}",
         required: &[],
         read_only: true,
+        destructive: false,
     },
     Tool {
         name: "connect",
@@ -449,6 +549,8 @@ pub const TOOLS: &[Tool] = &[
         }"#,
         required: &[],
         read_only: false,
+        // It writes nothing to the card.
+        destructive: false,
     },
     Tool {
         name: "disconnect",
@@ -459,6 +561,8 @@ pub const TOOLS: &[Tool] = &[
         }"#,
         required: &[],
         read_only: false,
+        // reset and unpower end what the card holds for the session (a secure channel, say).
+        destructive: true,
     },
     Tool {
         name: "send",
@@ -470,13 +574,14 @@ pub const TOOLS: &[Tool] = &[
             person's approval in ApduStudio's window, and is refused without the window. \
             With no connection, connects to the first reader.",
         properties: r#"{
-            "command": { "type": "string", "description": "The command in hex, spaces allowed: 00 A4 04 00 07 A0000000041010 00" },
+            "command": { "type": "string", "description": "The command in hex, spaces allowed: 00 A4 04 00 06 F04150445501 00" },
             "to": { "type": "string", "enum": ["card", "reader"], "description": "Default card." },
             "code": { "type": "integer", "description": "An escape command's control code. Default: the one the reader lists." },
-            "follow_up": { "type": "boolean", "description": "Send GET RESPONSE after 61xx, and the command again with the right Le after 6Cxx, giving the whole answer. Default true." }
+            "follow_up": { "type": "boolean", "description": "Send GET RESPONSE after 61xx, and the command again with the right Le after 6Cxx, giving the whole answer. Default true; in ApduStudio's window, as its \"Follow 61xx / 6Cxx\" box says." }
         }"#,
         required: &["command"],
         read_only: false,
+        destructive: true,
     },
     Tool {
         name: "describe",
@@ -484,10 +589,11 @@ pub const TOOLS: &[Tool] = &[
         description: "Describes a script (.apdu or .js) without running it: its description, \
             its parameters and their kinds, its readers, its commands.",
         properties: r#"{
-            "script": { "type": "string", "description": "The script's path." }
+            "script": { "type": "string", "description": "The script's path, best absolute: a relative one is read from the folder ApduStudio was started in." }
         }"#,
         required: &["script"],
         read_only: true,
+        destructive: false,
     },
     Tool {
         name: "run",
@@ -499,14 +605,15 @@ pub const TOOLS: &[Tool] = &[
             takes its default, else stops the run. Its commands are filtered as send's. \
             With no connection, connects to the first reader.",
         properties: r#"{
-            "script": { "type": "string", "description": "The script's path." },
-            "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Parameters and answers to questions, by name, as text: { \"aid\": \"A0000000041010\" }" },
-            "readers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The reader of each alias of a script's meta.readers but the first: { \"sam\": \"Identive\" }" },
+            "script": { "type": "string", "description": "The script's path, best absolute: a relative one is read from the folder ApduStudio was started in." },
+            "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Parameters and answers to questions, by name, as text: { \"aid\": \"F04150445501\" }" },
+            "readers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The reader of each alias of a script's meta.readers but the first: { \"sam\": \"SAM\" }" },
             "iterations": { "type": "integer", "minimum": 1, "description": "Default 1." },
             "timeout": { "type": "number", "description": "Seconds before the run stops. Default 300." }
         }"#,
         required: &["script"],
         read_only: false,
+        destructive: true,
     },
     Tool {
         name: "eval",
@@ -525,6 +632,7 @@ pub const TOOLS: &[Tool] = &[
         }"#,
         required: &["code"],
         read_only: false,
+        destructive: true,
     },
     Tool {
         name: "exchanges",
@@ -538,6 +646,21 @@ pub const TOOLS: &[Tool] = &[
         }"#,
         required: &[],
         read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "reference",
+        title: "The JavaScript API",
+        description: "The JavaScript API's declarations (TypeScript, with a word on each \
+            function and its options): what eval and scripts can call. The file \
+            apdustudio-cli init writes as apdustudio.d.ts, for this version of ApduStudio. \
+            Read it before writing code for eval or a script.",
+        properties: r#"{
+            "module": { "type": "string", "enum": ["apdustudio", "apdustudio/crypto", "apdustudio/decode", "apdustudio/ui", "apdustudio/fs"], "description": "One module only. Default: all of them." }
+        }"#,
+        required: &[],
+        read_only: true,
+        destructive: false,
     },
 ];
 
@@ -561,7 +684,7 @@ pub fn list() -> Vec<Value> {
                 "annotations": {
                     "title": t.title,
                     "readOnlyHint": t.read_only,
-                    "destructiveHint": !t.read_only,
+                    "destructiveHint": t.destructive,
                     "openWorldHint": false,
                 },
             })

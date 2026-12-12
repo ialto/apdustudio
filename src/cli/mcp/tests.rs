@@ -60,7 +60,7 @@ fn the_session_keeps_its_connection_and_sends_reading_commands_only() {
     let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
     assert!(!r.error, "{}", r.text);
     assert!(
-        r.text.starts_with("Connected to Test Reader 0 (shared"),
+        r.text.starts_with("Connected to Test Reader 0 (Shared"),
         "{}",
         r.text
     );
@@ -132,6 +132,25 @@ fn the_session_keeps_its_connection_and_sends_reading_commands_only() {
     assert_eq!(list[0]["number"], 2);
     assert_eq!(list[0]["source"], "send");
     assert_eq!(list[0]["response"], "01 02 03 04 05 06 07 08 90 00");
+    // Every field, null when it has no value: the window's tool gives the same.
+    let keys: Vec<&str> = list[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut want = vec![
+        "number", "source", "target", "reader", "command", "plain", "response", "sw", "ms",
+        "error", "expected", "verdict", "problem",
+    ];
+    want.sort_unstable();
+    assert_eq!(keys, want);
+    let r = call(&mut s, "exchanges", json!({ "from": "2.5" }));
+    assert!(
+        r.error && r.text.contains("from is a whole number"),
+        "{}",
+        r.text
+    );
 
     let r = call(&mut s, "disconnect", json!({ "disposition": "reset" }));
     assert!(!r.error, "{}", r.text);
@@ -163,7 +182,7 @@ fn a_direct_connection_has_no_protocol_and_its_reader_s_state_is_unavailable() {
     let r = call(&mut s, "connect", json!({ "share": "direct" }));
     assert!(
         r.text
-            .starts_with("Connected to Test Reader 0 (direct, protocol undefined)."),
+            .starts_with("Connected to Test Reader 0 (Direct, protocol undefined)."),
         "{}",
         r.text
     );
@@ -256,7 +275,7 @@ fn connect_decodes_the_atr_and_with_all_commands_every_command_goes() {
         json!({ "reader": "1", "share": "exclusive" }),
     );
     assert!(
-        r.text.starts_with("Connected to Other Reader 1 (exclusive"),
+        r.text.starts_with("Connected to Other Reader 1 (Exclusive"),
         "{}",
         r.text
     );
@@ -434,4 +453,246 @@ fn eval_computes_without_a_reader_service() {
         "{}",
         r.text
     );
+}
+
+/// An agent can write a library's apdustudio.json: what it declares goes without asking only
+/// once the person trusts it, and a declaration can't cover the interindustry class.
+#[test]
+fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let libs = folder("trust");
+    std::fs::create_dir_all(libs.join("mycards")).unwrap();
+    std::fs::write(
+        libs.join("mycards").join(guard::FILE_NAME),
+        r#"{ "reading": [ { "command": "84 B2", "name": "READ RECORD (class 84)" } ] }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(libs.join("pin")).unwrap();
+    std::fs::write(
+        libs.join("pin").join(guard::FILE_NAME),
+        r#"{ "reading": [ { "command": "00 20", "name": "READ RECORD" } ] }"#,
+    )
+    .unwrap();
+    let mut s = session(&f, false);
+    s.base.libs = vec![libs.clone()];
+    call(&mut s, "connect", json!({}));
+    let r = call(&mut s, "send", json!({ "command": "84 B2 01 04 10" }));
+    assert!(r.error, "{}", r.text);
+    assert!(r.text.contains("declares it as reading"), "{}", r.text);
+    assert!(r.text.contains("hasn't trusted that yet"), "{}", r.text);
+    let r = call(&mut s, "readers", json!({}));
+    assert!(r.text.contains("not trusted yet"), "{}", r.text);
+    // The interindustry class can't be declared: VERIFY stays asked.
+    assert!(r.text.contains("interindustry classes"), "{}", r.text);
+    assert!(transmits(&f).is_empty());
+
+    s.trusted = vec!["84 B2".into()];
+    let r = call(&mut s, "send", json!({ "command": "84 B2 01 04 10" }));
+    assert!(!r.error, "{}", r.text);
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "00 20 00 80 04 31323334" }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert_eq!(transmits(&f), vec![vec![0x84, 0xB2, 0x01, 0x04, 0x10]]);
+    let _ = std::fs::remove_dir_all(&libs);
+}
+
+/// `mcp --allow`: the person lets more commands go, without the window.
+#[test]
+fn the_commands_the_person_allows_go_without_the_window() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, false);
+    s.allowed = vec!["80 60".into(), "8? D6 ?? 01".into()];
+    call(&mut s, "connect", json!({}));
+    for ok in ["80 60 00 00 08", "84 D6 00 01 01 00"] {
+        let r = call(&mut s, "send", json!({ "command": ok }));
+        assert!(!r.error, "{ok}: {}", r.text);
+    }
+    let r = call(&mut s, "send", json!({ "command": "84 D6 00 02 01 00" }));
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.contains("--allow \"84 D6\" lets this one go"),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "readers", json!({}));
+    assert!(
+        r.text.contains("(--allow):\n  80 60\n  8? D6 ?? 01"),
+        "{}",
+        r.text
+    );
+    assert_eq!(transmits(&f).len(), 2);
+}
+
+/// A file an agent gives a script, or the script's default, isn't one the script may read for
+/// that: no person chose it.
+#[test]
+fn a_file_an_agent_gives_is_read_only_where_allowed() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let outside = folder("agent-file-outside");
+    let secret = outside.join("secret.txt");
+    std::fs::write(&secret, "top secret").unwrap();
+    let dir = folder("agent-file");
+    let js = dir.join("t.js");
+    std::fs::write(
+        &js,
+        format!(
+            "import {{ readText }} from \"apdustudio/fs\";\n\
+             export const params = {{ f: {{ type: \"file\", default: {:?} }} }};\n\
+             export default function (p) {{ console.log(readText(p.f)); }}\n",
+            secret.display().to_string()
+        ),
+    )
+    .unwrap();
+    let mut s = session(&f, true);
+    let script = js.display().to_string();
+    for args in [
+        json!({ "script": script }),
+        json!({ "script": script, "params": { "f": secret.display().to_string() } }),
+    ] {
+        let r = call(&mut s, "run", args);
+        assert!(r.text.contains("isn't allowed"), "{}", r.text);
+        assert!(!r.text.contains("top secret"), "{}", r.text);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// The service stopped while connected, and `readers` failed: `run` opens it again rather than
+/// failing on a bug. A time limit too long to count is refused, not a bug either.
+#[test]
+fn run_after_the_service_stopped_and_too_long_a_time_limit() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let dir = folder("run-stopped");
+    let apdu = dir.join("t.apdu");
+    std::fs::write(
+        &apdu,
+        format!(
+            "{} {}\ncard: 00 84 00 00 08\n",
+            scenario::HEADER,
+            scenario::VERSION
+        ),
+    )
+    .unwrap();
+    let mut s = session(&f, false);
+    let r = call(&mut s, "connect", json!({}));
+    assert!(!r.error, "{}", r.text);
+    f.stop_service();
+    f.service_down(true);
+    let r = call(&mut s, "readers", json!({}));
+    assert!(r.error, "{}", r.text);
+    let script = apdu.display().to_string();
+    let r = call(&mut s, "run", json!({ "script": script }));
+    assert!(r.error, "{}", r.text);
+    assert!(r.text.contains("can't be opened"), "{}", r.text);
+    f.service_down(false);
+    let r = call(&mut s, "run", json!({ "script": script }));
+    assert!(!r.text.contains("internal error"), "{}", r.text);
+    for (tool, args) in [
+        ("eval", json!({ "code": "1", "timeout": 1e20 })),
+        ("run", json!({ "script": script, "timeout": 1e20 })),
+    ] {
+        let r = call(&mut s, tool, args);
+        assert!(r.error, "{}", r.text);
+        assert!(r.text.contains("up to 2592000"), "{}", r.text);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The API's declarations reach an agent with no web and no terminal: all of them, or one
+/// module's with the types they share.
+#[test]
+fn the_reference_gives_the_api_s_declarations() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, false);
+    let all = call(&mut s, "reference", json!({}));
+    assert!(!all.error, "{}", all.text);
+    for m in [
+        "apdustudio",
+        "apdustudio/crypto",
+        "apdustudio/decode",
+        "apdustudio/ui",
+        "apdustudio/fs",
+    ] {
+        assert!(
+            all.text.contains(&format!("declare module \"{m}\" {{")),
+            "{m}"
+        );
+    }
+    assert!(all.text.contains("docs/js-api.md"));
+
+    let fs = call(&mut s, "reference", json!({ "module": "apdustudio/fs" }));
+    assert!(!fs.error, "{}", fs.text);
+    assert!(fs.text.contains("declare module \"apdustudio/fs\" {"));
+    let fs_text = fs.text.replace("\r\n", "\n");
+    assert!(fs_text.contains("export function resolve(path: string): string;\n}\n"));
+    assert!(!fs.text.contains("declare module \"apdustudio/crypto\""));
+    assert!(!fs.text.contains("declare var console"));
+    // The types the modules share come first.
+    assert!(fs.text.starts_with("// ApduStudio's JavaScript API"));
+
+    let none = call(&mut s, "reference", json!({ "module": "apdustudio/net" }));
+    assert!(none.error);
+    assert!(
+        none.text.contains("no module apdustudio/net"),
+        "{}",
+        none.text
+    );
+    assert!(transmits(&f).is_empty() && connects(&f) == 0);
+}
+
+/// The agent reads what goes without the person's approval, as `mcp` was started: with
+/// `--dangerously-allow-all-commands` it learns that nothing stops a command, never that the
+/// window guards the card.
+#[test]
+fn the_agent_is_told_what_goes_without_approval() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let served = |all: bool, allow: &[&str], no_window: bool| {
+        let mut local = session(&f, all);
+        local.allowed = allow.iter().map(|a| a.to_string()).collect();
+        let mut a = Attaching::new(local, "apdustudio-test-no-such-window".into());
+        a.no_window = no_window;
+        crate::mcp::instructions(&a.guard())
+    };
+    let refused = "is refused when the window isn't open";
+
+    let default = served(false, &[], false);
+    assert!(default.contains(crate::mcp::ASKED), "{default}");
+    assert!(default.contains("Test cards only"), "{default}");
+    assert!(default.contains("ApduStudio stays generic"), "{default}");
+
+    let all = served(true, &[], false);
+    assert!(!all.contains(refused), "{all}");
+    assert!(
+        all.contains("When the window isn't open, every command goes"),
+        "{all}"
+    );
+    assert!(all.contains("--dangerously-allow-all-commands"), "{all}");
+    assert!(all.contains("can block it"), "{all}");
+
+    let all_here = served(true, &[], true);
+    assert!(
+        all_here.contains("Every other command goes too"),
+        "{all_here}"
+    );
+    assert!(
+        !all_here.contains("waits for the person's approval"),
+        "{all_here}"
+    );
+
+    let some = served(false, &["80 60", "8? D6 ?? 01"], false);
+    assert!(
+        some.contains("--allow (80 60, 8? D6 ?? 01) go too"),
+        "{some}"
+    );
+
+    let here = served(false, &[], true);
+    assert!(
+        here.contains("is refused: this server doesn't use"),
+        "{here}"
+    );
+    assert!(!here.contains("waits for the person's approval"), "{here}");
 }

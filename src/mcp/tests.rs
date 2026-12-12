@@ -142,7 +142,8 @@ fn initialize_lists_and_calls_the_tools() {
             "describe",
             "run",
             "eval",
-            "exchanges"
+            "exchanges",
+            "reference"
         ]
     );
     for t in tools {
@@ -159,7 +160,11 @@ fn initialize_lists_and_calls_the_tools() {
     let send = &tools[3];
     assert_eq!(send["inputSchema"]["required"], json!(["command"]));
     assert_eq!(send["annotations"]["readOnlyHint"], false);
+    assert_eq!(send["annotations"]["destructiveHint"], true);
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    // Connecting writes nothing to the card: a client needn't warn of it.
+    assert_eq!(tools[1]["name"], "connect");
+    assert_eq!(tools[1]["annotations"]["destructiveHint"], false);
 
     assert_eq!(m[2]["id"], "three");
     let r = &m[2]["result"];
@@ -328,6 +333,38 @@ fn mistakes_get_json_rpc_errors() {
     assert_eq!(m.len(), 7);
 }
 
+/// A line that isn't text, an empty batch and a message that isn't an object get errors, and
+/// the server goes on.
+#[test]
+fn lines_that_are_no_messages_are_refused_and_the_server_goes_on() {
+    let (tx, out, t) = start(Echo::default());
+    for l in [
+        &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\xff\"}\n"[..],
+        b"[]\n",
+        b"[1, {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}]\n",
+        b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n",
+    ] {
+        tx.send(l.to_vec()).unwrap();
+    }
+    drop(tx);
+    t.join().unwrap();
+    let m = messages(&out);
+    let codes: Vec<Option<i64>> = m.iter().map(|x| x["error"]["code"].as_i64()).collect();
+    assert_eq!(
+        codes,
+        [
+            Some(PARSE_ERROR),
+            Some(INVALID_REQUEST),
+            Some(INVALID_REQUEST),
+            None,
+            None
+        ],
+        "{m:?}"
+    );
+    assert_eq!(m[3]["id"], 2);
+    assert_eq!(m[4]["id"], 3);
+}
+
 #[test]
 fn a_cancel_stops_the_running_tool_and_a_ping_is_answered_meanwhile() {
     let (started, wait) = mpsc::channel();
@@ -385,4 +422,21 @@ fn a_time_limit_cancels_and_says_so() {
 
     let r = Reply::from_json(&Reply::error("no card").to_json());
     assert_eq!(r, Reply::error("no card"));
+}
+
+/// The example library's declaration reads: GET DATA of its DFxx objects reads once trusted.
+#[test]
+fn the_example_library_declares_its_reading_command() {
+    let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/js/lib");
+    let g = guard::Guard::load(std::slice::from_ref(&lib), &[]);
+    assert!(g.problems.is_empty(), "{:?}", g.problems);
+    assert_eq!(g.declared.len(), 1, "{:?}", g.declared);
+    let pattern = g.declared[0].text();
+    let g = guard::Guard::load(&[lib], &[pattern]);
+    assert!(g
+        .reading(
+            crate::scenario::Target::Card,
+            &[0x80, 0xCA, 0xDF, 0x20, 0x00]
+        )
+        .is_some());
 }
