@@ -277,6 +277,14 @@ fn call_text(tool: &str, args: &Map<String, Value>) -> String {
 type Done = (Local, Reply, Option<(String, CardInfo)>);
 
 impl ApduStudio {
+    /// Whether this window serves the person's agents. Not one that only takes a screenshot:
+    /// it closes at once. Not one with `--demo` either: every `apdustudio-cli mcp` of the
+    /// person attaches to the window that listens, so their agents would reach the simulated
+    /// readers in place of the card (`apdustudio-cli mcp --demo` serves such an agent itself).
+    pub(super) fn serves_agents(&self) -> bool {
+        self.opts.screenshot.is_none() && !self.opts.demo
+    }
+
     /// Serves the agents of the channel `name`; `ctx` wakes the window when a call comes.
     /// Another window serving it already is told in the status bar's hint.
     pub(super) fn listen_for_agents(&mut self, name: &str, ctx: Option<egui::Context>) {

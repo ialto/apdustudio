@@ -72,7 +72,8 @@ major number.
     window asks the person for the others: this command, its CLA and INS for the session, or
     none. Without the window, `--allow "80 50"` lets the commands of a pattern go too (a
     session no one watches, a test bench), `--allow-all-commands` every command.
-  - `--no-window` serves the agent without the window, as `--demo` does.
+  - `--no-window` serves the agent without the window, as `--demo` does. A window started with
+    `--demo` serves no agent: the person's agents stay on the card.
   - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
     card, write a library, write a test script, explain an exchange.
   - `ApduStudio --demo --show approval` shows the approval an agent's VERIFY asks, to look at it

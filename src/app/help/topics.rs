@@ -374,7 +374,9 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             P("While this window is open, the agent works here, with its connection, library \
                folders and decoders: its calls and their exchanges show in the exchanges, the \
                status bar names it, and Esc or Stop stops its call. A call waits while a run, a \
-               dialog or a command of yours is going on."),
+               dialog or a command of yours is going on. A window started with --demo doesn't \
+               serve agents, so that they stay on the card: apdustudio-cli mcp --demo serves an \
+               agent on the simulated readers."),
             P("Commands that read go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET \
                CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ \
                BINARY, and those the libraries declare in apdustudio.json once you trust \

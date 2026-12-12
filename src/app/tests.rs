@@ -3103,6 +3103,25 @@ fn apdustudio_cli_mcp_attaches_to_the_window_through_the_channel() {
     assert!(a.agent_busy().is_none());
 }
 
+/// `apdustudio-cli mcp` attaches to the window that listens: one on the simulated readers
+/// leaves the person's agents to the card.
+#[test]
+fn a_demo_window_does_not_serve_agents() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    assert!(ApduStudio::create(opts(), f.opener()).serves_agents());
+    let demo = Options {
+        demo: true,
+        ..opts()
+    };
+    assert!(!ApduStudio::create(demo, f.opener()).serves_agents());
+    // Nor one that takes a screenshot and closes.
+    let shot = Options {
+        screenshot: Some("shot.png".into()),
+        ..opts()
+    };
+    assert!(!ApduStudio::create(shot, f.opener()).serves_agents());
+}
+
 /// The window's agent sends as the window does (its Follow box), and numbers its exchanges as
 /// the exchanges tool lists them.
 #[test]

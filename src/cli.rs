@@ -126,7 +126,8 @@ Options of mcp:
                        As for run
 When ApduStudio's window is open, the agent works there, with its connection,
 library folders and decoders: the person sees its exchanges and approves the
-commands that don't only read; the options above don't apply.
+commands that don't only read; the options above don't apply. A window started
+with --demo doesn't serve agents.
 
 With no expected answer, a command fails on an error status word (64xx to 6Fxx)
 and has a warning on 62xx, 63xx or a status word outside ISO/IEC 7816-4.

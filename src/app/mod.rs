@@ -235,9 +235,7 @@ impl ApduStudio {
         widgets::apply_style(&cc.egui_ctx);
         let mut app = Self::create(opts, open_system);
         app.apply_theme(&cc.egui_ctx);
-        // Not for a screenshot: the window it takes closes at once. Nor with the simulated
-        // reader: the agents of the person's other sessions would work on it unawares.
-        if app.opts.screenshot.is_none() && !app.opts.demo {
+        if app.serves_agents() {
             let name = crate::mcp::channel::default_name();
             app.listen_for_agents(&name, Some(cc.egui_ctx.clone()));
         }

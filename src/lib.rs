@@ -64,8 +64,8 @@ pub struct Options {
     pub theme: Option<egui::Theme>,
     /// A script given on the command line, opened at start.
     pub open_file: Option<PathBuf>,
-    /// `--show help|about`: opens the help or About at start (with `--screenshot`, to capture
-    /// them).
+    /// `--show help|about|approval`: opens the help, About or (with `--demo`) a sample of an
+    /// agent's approval at start (with `--screenshot`, to capture them).
     pub show: Option<Show>,
     /// The settings file (`settings::default_path`); None keeps nothing, as in the tests.
     pub settings: Option<PathBuf>,

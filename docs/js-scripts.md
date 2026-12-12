@@ -599,7 +599,8 @@ The whole design, with these differences.
   socket in `$XDG_RUNTIME_DIR`, else in a folder of the user's only. One window serves it; the
   terminal program connects for each call, so the window can open or close between calls.
 - `--no-window` serves the agent without the window even when it is open; `--demo` implies it,
-  so that an agent on the simulated reader stays off the window's readers.
+  so that an agent on the simulated reader stays off the window's readers. The other way round,
+  a window started with `--demo` serves no agent, so that the person's agents stay on the card.
 - A `reference` tool, added to the design: the API's declarations (`apdustudio.d.ts`, the file
   `init` writes), all of them or one module's, served by `apdustudio-cli` itself even when
   the window is open. An agent without the web or a terminal would otherwise guess the API.
