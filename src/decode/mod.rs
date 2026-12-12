@@ -312,11 +312,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sam_atr_with_compact_tlv() {
-        // Calypso SAM: TA1 96, TB1 00, 15 historical bytes in COMPACT-TLV, no TCK (T=0 only).
+    fn an_atr_with_compact_tlv() {
+        // Made up: TA1 96, TB1 00, 15 historical bytes in COMPACT-TLV (the card issuer's data,
+        // 01 to 0A, then a status indicator), no TCK (T=0 only).
         let a = [
-            0x3B, 0x3F, 0x96, 0x00, 0x80, 0x5A, 0x48, 0x80, 0xC1, 0x20, 0x50, 0x17, 0xAE, 0xC1,
-            0x1A, 0x5C, 0x82, 0x90, 0x00,
+            0x3B, 0x3F, 0x96, 0x00, 0x80, 0x5A, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+            0x09, 0x0A, 0x82, 0x90, 0x00,
         ];
         let f = atr(&a);
         assert_eq!(find(&f, "TS").meaning, "Direct convention");
@@ -337,7 +338,7 @@ mod tests {
         // Its bytes, placed in the whole ATR.
         assert_eq!(
             find(h, "Card issuer's data").at.text(&a),
-            "5A 48 80 C1 20 50 17 AE C1 1A 5C"
+            "5A 01 02 03 04 05 06 07 08 09 0A"
         );
         assert_eq!(find(h, "Status indicator").meaning, "SW 9000");
         assert_eq!(find(h, "Status indicator").at.text(&a), "82 90 00");
