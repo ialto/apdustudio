@@ -120,6 +120,7 @@ What changes from one system to another:
 | `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/demo.apdu` and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `A0 00 00 00 04 10 10`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN (`63 C2`, two tries left, never fewer), GET DATA `80 CA 9F 36` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. A demo window takes no agent's calls |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
+| `--show approval` | With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it; nothing is sent |
 | `--help`, `--version` | Open the help, or About with the version, at start: the window has no console. An option it doesn't know is said in the exchanges |
 | `script.apdu`, `script.js` | Opens this script at start |
 

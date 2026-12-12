@@ -66,6 +66,7 @@ fn parse_args() -> Options {
                 o.show = match value.map(String::as_str) {
                     Some("help") => Some(Show::Help),
                     Some("about") => Some(Show::About),
+                    Some("approval") => Some(Show::Approval),
                     _ => None,
                 };
                 i += 1;

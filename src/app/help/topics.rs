@@ -310,7 +310,11 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("--response-buffer N", "The longest answer, 1000 to 65536 bytes (65536)."),
                 ("--demo", "Simulated readers instead of PC/SC: a card's and a SAM's."),
                 ("--theme light|dark", "The theme for this run only."),
-                ("--show help|about", "Opens the help, or About, at start."),
+                (
+                    "--show help|about|approval",
+                    "Opens the help, or About, at start; with --demo, approval shows the \
+                     approval an agent's VERIFY asks (nothing is sent).",
+                ),
                 ("--help, --version", "Open the help, or About (the version), at start."),
                 ("script.apdu, script.js", "Opens this script at start."),
             ]),

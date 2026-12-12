@@ -41,6 +41,8 @@ pub const IALTO_URL: &str = "https://ialto.com";
 pub enum Show {
     Help,
     About,
+    /// With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it.
+    Approval,
 }
 
 /// Command line options of the window.

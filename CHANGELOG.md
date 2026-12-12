@@ -75,6 +75,8 @@ major number.
   - `--no-window` serves the agent without the window, as `--demo` does.
   - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
     card, write a library, write a test script, explain an exchange.
+  - `ApduStudio --demo --show approval` shows the approval an agent's VERIFY asks, to look at it
+    or capture it (nothing is sent).
   - The README shows the setup of Claude Code, Gemini CLI, Antigravity CLI, Codex CLI, VS Code
     and Claude Desktop.
 - `apdustudio-cli`:

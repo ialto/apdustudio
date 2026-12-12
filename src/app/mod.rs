@@ -403,6 +403,11 @@ impl ApduStudio {
         match app.opts.show {
             Some(crate::Show::Help) => app.help.open = true,
             Some(crate::Show::About) => app.dialogs.push_back(Dialog::About),
+            Some(crate::Show::Approval) if app.opts.demo => app.show_sample_approval(),
+            Some(crate::Show::Approval) => app.message(
+                "--show approval shows a sample of an agent's approval with --demo only: it was \
+                 left aside.",
+            ),
             None => {}
         }
         app

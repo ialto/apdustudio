@@ -844,6 +844,26 @@ impl ApduStudio {
         self.dialogs.push_back(super::dialogs::Dialog::Agent(ap));
     }
 
+    /// `--show approval` with `--demo`: the approval an agent's VERIFY asks, to look at it or
+    /// capture it. No agent asked for it: the answer goes nowhere, and nothing is sent.
+    pub(super) fn show_sample_approval(&mut self) {
+        let (reply, _) = mpsc::channel();
+        self.dialogs
+            .push_back(super::dialogs::Dialog::Agent(Approval {
+                client: "An agent".into(),
+                script: None,
+                times: 1,
+                commands: vec![Outgoing {
+                    target: Target::Card,
+                    apdu: vec![0x00, 0x20, 0x00, 0x80, 0x04, 0x31, 0x32, 0x33, 0x34],
+                    ..Outgoing::default()
+                }],
+                declared: Vec::new(),
+                trust: false,
+                reply,
+            }));
+    }
+
     /// The person's answer: `ok` sends (or runs), `session` allows the command's CLA and INS
     /// for the rest of the session.
     pub(super) fn agent_answered(&mut self, ap: Approval, ok: bool, session: bool) {

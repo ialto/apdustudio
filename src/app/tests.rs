@@ -2690,6 +2690,46 @@ fn agent(a: &mut ApduStudio, tool: &str, args: serde_json::Value) -> crate::mcp:
     agent_reply(a, &rx)
 }
 
+/// `--demo --show approval` opens the approval an agent's VERIFY asks, over the connected demo
+/// card, with no agent behind it: approving it sends nothing. Without `--demo`, the option is
+/// said and left aside.
+#[test]
+fn a_sample_approval_shows_with_the_demo_only() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut o = opts();
+    o.demo = true;
+    o.show = Some(crate::Show::Approval);
+    let mut a = ApduStudio::create(o, f.opener());
+    a.settle();
+    assert!(a.card_open, "not connected: {}", a.status);
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        panic!("no approval shown: {}", a.status)
+    };
+    assert_eq!(ap.client, "An agent");
+    assert_eq!(
+        ap.commands
+            .iter()
+            .map(|c| c.apdu.clone())
+            .collect::<Vec<_>>(),
+        [vec![0x00, 0x20, 0x00, 0x80, 0x04, 0x31, 0x32, 0x33, 0x34]]
+    );
+    let before = f.sent().len();
+    a.agent_answered(ap, true, false);
+    a.settle();
+    assert_eq!(f.sent().len(), before, "nothing is sent: {:?}", f.sent());
+
+    let mut o = opts();
+    o.show = Some(crate::Show::Approval);
+    let a = ApduStudio::create(o, f.opener());
+    assert!(a.dialogs.is_empty());
+    assert!(
+        a.transcript
+            .entries()
+            .any(|e| matches!(&e.body, Body::Note { text, .. } if text.contains("--demo only"))),
+        "the option isn't said"
+    );
+}
+
 /// Waits for the approval the agent's call asks, and answers it; returns its commands.
 fn approve(a: &mut ApduStudio, ok: bool, session: bool) -> Vec<Vec<u8>> {
     let end = Instant::now() + Duration::from_secs(10);

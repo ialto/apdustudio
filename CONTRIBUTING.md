@@ -78,7 +78,8 @@ taken out (`set_card(None)`), after which the connection answers `SCARD_W_REMOVE
 reconnects, as PC/SC does.
 
 To look at the window after a change, capture it with the demo reader (the capture runs the
-script and opens the first answer in detail; `--show help` or `--show about` captures those):
+script and opens the first answer in detail; `--show help`, `--show about` or `--show approval`
+captures those):
 
 ```sh
 target\release\ApduStudio.exe --demo examples\demo.apdu --theme dark --screenshot shot.png
