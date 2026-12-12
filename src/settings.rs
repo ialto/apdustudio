@@ -370,12 +370,20 @@ fn strings(array: &str) -> Vec<String> {
     out
 }
 
-/// The settings in `path`; the defaults when there is no file. A file that can't be read gives
-/// the defaults too, with the reason.
+/// The settings in `path`; the defaults when there is no file (nor a folder where it could be:
+/// a file in its place gives NotFound on Windows, NotADirectory on Unix). A file that can't be
+/// read gives the defaults too, with the reason.
 pub fn load(path: &Path) -> (Settings, Option<io::Error>) {
     match std::fs::read(path) {
         Ok(bytes) => (parse(&String::from_utf8_lossy(&bytes)), None),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (Settings::default(), None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            (Settings::default(), None)
+        }
         Err(e) => (Settings::default(), Some(e)),
     }
 }

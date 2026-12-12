@@ -1548,10 +1548,19 @@ fn golden_runs() -> String {
         let _ = std::fs::remove_file(&logp);
     }
     // The version changes at each release, the times and the log's folder from one machine
-    // to another; the runs don't.
+    // to another, the control codes from one system to another (SCARD_CTL_CODE); the runs
+    // don't.
     let dump = dump
         .replace(crate::app::APP_VERSION, "<version>")
-        .replace(&log_path().display().to_string(), "<log>");
+        .replace(&log_path().display().to_string(), "<log>")
+        .replace(
+            &format!("Control({}, ", card::IOCTL_GET_FEATURE_REQUEST),
+            "Control(IOCTL_GET_FEATURE_REQUEST, ",
+        )
+        .replace(
+            &format!("Control({}, ", card::IOCTL_CCID_ESCAPE),
+            "Control(IOCTL_CCID_ESCAPE, ",
+        );
     without_times(&dump)
 }
 

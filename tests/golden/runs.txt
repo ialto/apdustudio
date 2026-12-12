@@ -149,7 +149,7 @@ ATR 3B 02 14 50
 Info: Run: 1 command, 1 iteration
 Escape [00, 84, 00, 00, 08] -> Err("The service refused a parameter of the call (SCARD_E_INVALID_PARAMETER, 0x80100004)") Unchecked
 Info: Result: 1 command, 0 passed, 1 failed
-[sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Control(3224864, []), Control(3225264, [0, 132, 0, 0, 8])]
+[sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Control(IOCTL_GET_FEATURE_REQUEST, []), Control(IOCTL_CCID_ESCAPE, [0, 132, 0, 0, 8])]
 [log]
 Run of , 1 iteration
 
