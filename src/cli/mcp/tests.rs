@@ -461,10 +461,10 @@ fn eval_computes_without_a_reader_service() {
 fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
     let f = FakeSystem::with_card(READER, &ATR);
     let libs = folder("trust");
-    std::fs::create_dir_all(libs.join("calypso")).unwrap();
+    std::fs::create_dir_all(libs.join("mycards")).unwrap();
     std::fs::write(
-        libs.join("calypso").join(guard::FILE_NAME),
-        r#"{ "reading": [ { "command": "94 B2", "name": "READ RECORD (Calypso, revision 1)" } ] }"#,
+        libs.join("mycards").join(guard::FILE_NAME),
+        r#"{ "reading": [ { "command": "84 B2", "name": "READ RECORD (class 84)" } ] }"#,
     )
     .unwrap();
     std::fs::create_dir_all(libs.join("pin")).unwrap();
@@ -476,7 +476,7 @@ fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
     let mut s = session(&f, false);
     s.base.libs = vec![libs.clone()];
     call(&mut s, "connect", json!({}));
-    let r = call(&mut s, "send", json!({ "command": "94 B2 01 04 1D" }));
+    let r = call(&mut s, "send", json!({ "command": "84 B2 01 04 10" }));
     assert!(r.error, "{}", r.text);
     assert!(r.text.contains("declares it as reading"), "{}", r.text);
     assert!(r.text.contains("hasn't trusted that yet"), "{}", r.text);
@@ -486,8 +486,8 @@ fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
     assert!(r.text.contains("interindustry classes"), "{}", r.text);
     assert!(transmits(&f).is_empty());
 
-    s.trusted = vec!["94 B2".into()];
-    let r = call(&mut s, "send", json!({ "command": "94 B2 01 04 1D" }));
+    s.trusted = vec!["84 B2".into()];
+    let r = call(&mut s, "send", json!({ "command": "84 B2 01 04 10" }));
     assert!(!r.error, "{}", r.text);
     let r = call(
         &mut s,
@@ -495,7 +495,7 @@ fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
         json!({ "command": "00 20 00 80 04 31323334" }),
     );
     assert!(r.error, "{}", r.text);
-    assert_eq!(transmits(&f), vec![vec![0x94, 0xB2, 0x01, 0x04, 0x1D]]);
+    assert_eq!(transmits(&f), vec![vec![0x84, 0xB2, 0x01, 0x04, 0x10]]);
     let _ = std::fs::remove_dir_all(&libs);
 }
 
@@ -504,9 +504,9 @@ fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
 fn the_commands_the_person_allows_go_without_the_window() {
     let f = FakeSystem::with_card(READER, &ATR);
     let mut s = session(&f, false);
-    s.allowed = vec!["80 50".into(), "8? D6 ?? 01".into()];
+    s.allowed = vec!["80 60".into(), "8? D6 ?? 01".into()];
     call(&mut s, "connect", json!({}));
-    for ok in ["80 50 00 00 08", "84 D6 00 01 01 00"] {
+    for ok in ["80 60 00 00 08", "84 D6 00 01 01 00"] {
         let r = call(&mut s, "send", json!({ "command": ok }));
         assert!(!r.error, "{ok}: {}", r.text);
     }
@@ -519,7 +519,7 @@ fn the_commands_the_person_allows_go_without_the_window() {
     );
     let r = call(&mut s, "readers", json!({}));
     assert!(
-        r.text.contains("(--allow):\n  80 50\n  8? D6 ?? 01"),
+        r.text.contains("(--allow):\n  80 60\n  8? D6 ?? 01"),
         "{}",
         r.text
     );
@@ -642,4 +642,57 @@ fn the_reference_gives_the_api_s_declarations() {
         none.text
     );
     assert!(transmits(&f).is_empty() && connects(&f) == 0);
+}
+
+/// The agent reads what goes without the person's approval, as `mcp` was started: with
+/// `--dangerously-allow-all-commands` it learns that nothing stops a command, never that the
+/// window guards the card.
+#[test]
+fn the_agent_is_told_what_goes_without_approval() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let served = |all: bool, allow: &[&str], no_window: bool| {
+        let mut local = session(&f, all);
+        local.allowed = allow.iter().map(|a| a.to_string()).collect();
+        let mut a = Attaching::new(local, "apdustudio-test-no-such-window".into());
+        a.no_window = no_window;
+        crate::mcp::instructions(&a.guard())
+    };
+    let refused = "is refused when the window isn't open";
+
+    let default = served(false, &[], false);
+    assert!(default.contains(crate::mcp::ASKED), "{default}");
+    assert!(default.contains("Test cards only"), "{default}");
+    assert!(default.contains("ApduStudio stays generic"), "{default}");
+
+    let all = served(true, &[], false);
+    assert!(!all.contains(refused), "{all}");
+    assert!(
+        all.contains("When the window isn't open, every command goes"),
+        "{all}"
+    );
+    assert!(all.contains("--dangerously-allow-all-commands"), "{all}");
+    assert!(all.contains("can block it"), "{all}");
+
+    let all_here = served(true, &[], true);
+    assert!(
+        all_here.contains("Every other command goes too"),
+        "{all_here}"
+    );
+    assert!(
+        !all_here.contains("waits for the person's approval"),
+        "{all_here}"
+    );
+
+    let some = served(false, &["80 60", "8? D6 ?? 01"], false);
+    assert!(
+        some.contains("--allow (80 60, 8? D6 ?? 01) go too"),
+        "{some}"
+    );
+
+    let here = served(false, &[], true);
+    assert!(
+        here.contains("is refused: this server doesn't use"),
+        "{here}"
+    );
+    assert!(!here.contains("waits for the person's approval"), "{here}");
 }

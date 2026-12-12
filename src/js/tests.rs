@@ -441,11 +441,11 @@ fn errors_name_the_file_and_line() {
     let r = run(
         &f,
         &dir,
-        "import { x } from \"calypso\";\nexport default function () {}\n",
+        "import { x } from \"mycards\";\nexport default function () {}\n",
     );
     let (_, message) = failed_message(&r.end);
     assert!(
-        message.contains("calypso") && message.contains("--lib"),
+        message.contains("mycards") && message.contains("--lib"),
         "{message}"
     );
     let r = run(
@@ -493,7 +493,7 @@ fn parameters_and_questions_reach_the_script() {
 import { hex } from "apdustudio";
 import { prompt, confirm, choose, progress } from "apdustudio/ui";
 export const params = {
-  aid: { label: "Application", type: "hex", minBytes: 5, maxBytes: 16, default: "A0 00 00 00 04" },
+  aid: { label: "Application", type: "hex", minBytes: 5, maxBytes: 16, default: "F0 41 50 44 55" },
   count: { label: "Count", default: 2 },
   verbose: { default: false },
 };
@@ -501,7 +501,7 @@ export default function ({ aid, count, verbose }) {
   console.log(hex(aid), count + 1, verbose);
   const pin = prompt("PIN", { name: "pin", type: "hex", bytes: 4 });
   const go = confirm("Go on?", { name: "go" });
-  const app = choose("Application", ["Visa", "Mastercard"], { name: "app" });
+  const app = choose("Application", ["Alpha", "Beta"], { name: "app" });
   progress(1, 3, "first");
   console.log(hex(pin), go, app);
 }
@@ -516,12 +516,12 @@ export default function ({ aid, count, verbose }) {
     });
     assert_eq!(r.end, End::Done, "{}", r.report);
     assert!(
-        r.report.contains("log     A0 00 00 00 04 42 false"),
+        r.report.contains("log     F0 41 50 44 55 42 false"),
         "{}",
         r.report
     );
     assert!(
-        r.report.contains("log     31 32 33 34 true Mastercard"),
+        r.report.contains("log     31 32 33 34 true Beta"),
         "{}",
         r.report
     );
@@ -838,9 +838,9 @@ fn bytes_and_tlv_are_built_and_read() {
         r#"
 import { bytes, hex, concat, xor, equal, toNumber, fromNumber, toBigInt, toBase64, fromBase64, tlv, apdu, expect } from "apdustudio";
 export default function () {
-  const aid = bytes("A0 00 00 00 04 10 10");
-  expect(hex(bytes("00 A4 04 00", aid.length, aid))).toBe("00 A4 04 00 07 A0 00 00 00 04 10 10");
-  expect(hex(apdu(0x00, 0xA4, 0x04, 0x00, aid, 0))).toBe("00 A4 04 00 07 A0 00 00 00 04 10 10 00");
+  const aid = bytes("F0 41 50 44 55 01");
+  expect(hex(bytes("00 A4 04 00", aid.length, aid))).toBe("00 A4 04 00 06 F0 41 50 44 55 01");
+  expect(hex(apdu(0x00, 0xA4, 0x04, 0x00, aid, 0))).toBe("00 A4 04 00 06 F0 41 50 44 55 01 00");
   expect(hex(apdu(0x00, 0xB0, 0x00, 0x00, null, 256))).toBe("00 B0 00 00 00");
   expect(hex(apdu(0x00, 0xB0, 0x00, 0x00, null, 512))).toBe("00 B0 00 00 00 02 00");
   expect(apdu(0x00, 0xD6, 0x00, 0x00, new Uint8Array(300)).length).toBe(4 + 3 + 300);
@@ -852,13 +852,13 @@ export default function () {
   expect(toBigInt("FFFFFFFFFFFFFFFF")).toBe(18446744073709551615n);
   expect(toBase64("616263")).toBe("YWJj");
   expect(fromBase64("YWJjZA==")).toEqual(bytes("61626364"));
-  const fci = bytes("6F 0F 84 07 A0000000041010 A5 04 50 02 4D 43");
+  const fci = bytes("6F 0E 84 06 F04150445501 A5 04 50 02 44 4D");
   const t = tlv.parse(fci);
   expect(t[0].tag).toBe(0x6F);
   expect(tlv.find(fci, 0x84).value).toEqual(aid);
-  expect(tlv.find(fci, "50").value).toEqual(bytes("4D43"));
-  expect(hex(tlv.build(0x6F, tlv.build(0x84, aid)), "")).toBe("6F098407A0000000041010");
-  expect(hex(tlv.build(0x9F38, "01"), "")).toBe("9F380101");
+  expect(tlv.find(fci, "50").value).toEqual(bytes("444D"));
+  expect(hex(tlv.build(0x6F, tlv.build(0x84, aid)), "")).toBe("6F088406F04150445501");
+  expect(hex(tlv.build(0xDF21, "01"), "")).toBe("DF210101");
   expect(tlv.build(0x53, new Uint8Array(200)).subarray(0, 3)).toEqual(bytes("53 81 C8"));
   expect(() => bytes("0G")).toBeDefined();
 }
@@ -1037,14 +1037,14 @@ export default function () {
   expect(t.children[0].children[0].bytes).toEqual([2, 4]);
   expect(() => decode.tlv("84 05 A0")).toThrow("aren't wholly BER-TLV");
   // Asked for, BER-TLV is read whatever its first tag: here a primitive one ISO/IEC 7816-4 doesn't name.
-  const atc = decode.tlv("9F 36 02 10 8A");
-  expect(atc.children[0].bytes).toEqual([0, 5]);
-  expect(atc.children[0].value).toEqual(bytes("10 8A"));
+  const counter = decode.tlv("DF 20 02 10 8A");
+  expect(counter.children[0].bytes).toEqual([0, 5]);
+  expect(counter.children[0].value).toEqual(bytes("10 8A"));
   // An answer alone is only guessed at; GET DATA's command says it is the object asked for.
-  expect(decode.response("9F 36 02 10 8A 90 00").children[0].children).toBe(undefined);
-  const got = decode.response("9F 36 02 10 8A 90 00", "80 CA 9F 36 00");
+  expect(decode.response("DF 20 02 10 8A 90 00").children[0].children).toBe(undefined);
+  const got = decode.response("DF 20 02 10 8A 90 00", "80 CA DF 20 00");
   expect(got.children[0].meaning).toBe("5 bytes, read as BER-TLV");
-  expect(decode.response("9F 36 02 10 8A 90 00", "80 CA 9F 13 00").children[0].children).toBe(undefined);
+  expect(decode.response("DF 20 02 10 8A 90 00", "80 CA DF 21 00").children[0].children).toBe(undefined);
   expect(decode.response("90 00").children.at(-1).bytes).toEqual([0, 2]);
   expect(decode.values({ name: "R", children: [{ name: "A", value: 1 }, { name: "A", value: 2 }] })).toEqual({ A: [1, 2] });
 }
@@ -1063,36 +1063,36 @@ fn tag_dictionaries_name_and_read_tlv_objects() {
 import { bytes, expect, Bits } from "apdustudio";
 import { tlv, values, checkTree } from "apdustudio/decode";
 export default function () {
-  // A record (70) holding a counter, an AIP-like bit set and a known value; A5/88 differs from 88.
-  const data = bytes("70 0B 9F 36 02 10 8A 82 01 40 88 01 02 A5 03 88 01 01");
+  // A record (E1, private class) holding a counter, a bit set and a known value; A5/88 differs from 88.
+  const data = bytes("E1 0B DF 20 02 10 8A 82 01 40 88 01 02 A5 03 88 01 01");
   const t = tlv(data, {
     tags: {
-      "9F36": { name: "Counter", meaning: (v) => String(v[0] * 256 + v[1]) },
+      "DF20": { name: "Counter", meaning: (v) => String(v[0] * 256 + v[1]) },
       "82": { name: "Profile", fields: (v) => { const b = new Bits(v); b.skip(1); return [b.field("Signed", 1, { 0: "No", 1: "Yes" })]; } },
       "88": { name: "Mode", meaning: { "02": "Two" } },
       "a5/88": "Inner",
       "A5": "Template",
     },
-    reference: "Book 3",
+    reference: "My spec",
   });
   expect(checkTree(t, data).name).toBe("BER-TLV");
   const [rec, tmpl] = t.children;
   const [counter, profile, mode] = rec.children;
-  expect([counter.name, counter.meaning, counter.reference]).toEqual(["Counter", "4234", "Book 3"]);
+  expect([counter.name, counter.meaning, counter.reference]).toEqual(["Counter", "4234", "My spec"]);
   expect(counter.value).toEqual(bytes("10 8A"));
   expect(profile.children[0].bits).toEqual([73, 1]);
   expect(profile.children[0].meaning).toBe("Yes");
   expect([mode.name, mode.meaning]).toEqual(["Mode", "Two"]);
   expect([tmpl.name, tmpl.children[0].name]).toEqual(["Template", "Inner"]);
-  expect(rec.name).toBe("Tag 70, application class");
-  expect(values(t)["Tag 70, application class"].Counter).toEqual(bytes("10 8A"));
+  expect(rec.name).toBe("Tag E1, private class");
+  expect(values(t)["Tag E1, private class"].Counter).toEqual(bytes("10 8A"));
   // Mistakes say where they are.
   expect(() => tlv(data, { tag: {} })).toThrow('unknown option "tag"');
-  expect(() => tlv(data, { tags: { "9F3": "X" } })).toThrow('tags["9F3"]: a key is a tag in hex');
+  expect(() => tlv(data, { tags: { "DF2": "X" } })).toThrow('tags["DF2"]: a key is a tag in hex');
   expect(() => tlv(data, { tags: { "82": { label: "X" } } })).toThrow('unknown key "label"');
   expect(() => tlv(data, { tags: { "82": { meaning: 3 } } })).toThrow("meaning is 3");
   expect(() => tlv(data, { tags: { "82": { fields: (v) => [{ name: "Far", bytes: [0, 2] }] } } })).toThrow("tlv: 82 > Far: bytes [0, 2] go past the value's 1 byte");
-  expect(() => tlv(data, { tags: { "9F36": { meaning: (v) => v.nope.x } } })).toThrow("tlv: 9F36: ");
+  expect(() => tlv(data, { tags: { "DF20": { meaning: (v) => v.nope.x } } })).toThrow("tlv: DF20: ");
 }
 "#,
     );
@@ -1108,12 +1108,12 @@ fn text_reads_and_writes_as_utf8() {
         r#"
 import { bytes, expect, fromText, toText } from "apdustudio";
 export default function () {
-  expect(fromText("1PAY.SYS.DDF01")).toEqual(bytes("31 50 41 59 2E 53 59 53 2E 44 44 46 30 31"));
+  expect(fromText("APDUSTUDIO")).toEqual(bytes("41 50 44 55 53 54 55 44 49 4F"));
   expect(fromText("é€😀")).toEqual(bytes("C3 A9 E2 82 AC F0 9F 98 80"));
   expect(toText("C3 A9 E2 82 AC F0 9F 98 80")).toBe("é€😀");
   expect(toText("41 FF 42 C3")).toBe("A�B�");
   expect(toText("C0 80")).toBe("��");
-  expect(() => bytes("1PAY")).toThrow("fromText gives a text's bytes");
+  expect(() => bytes("APDU")).toThrow("fromText gives a text's bytes");
   expect(() => fromText(3)).toThrow("fromText takes text");
 }
 "#,
@@ -1191,7 +1191,7 @@ fn card_and_sam() -> FakeSystem {
     f.add_reader(SAM, &[0x3B, 0x8F]);
     f.answer_in(
         SAM,
-        &[0x80, 0x8A, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8],
+        &[0x00, 0x88, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x00],
         &[0xC1, 0xC2, 0xC3, 0xC4, 0x90, 0x00],
     );
     f
@@ -1215,7 +1215,7 @@ fn the_run_s_time_counts_from_the_first_call_after_the_forms() {
 import { reader, apdu } from "apdustudio";
 export const meta = { readers: ["card", "sam"] };
 export default function () {
-  reader("sam").send(apdu(0x80, 0x8A, 0x00, 0x00, [1, 2, 3, 4, 5, 6, 7, 8]));
+  reader("sam").send(apdu(0x00, 0x88, 0x00, 0x00, [1, 2, 3, 4, 5, 6, 7, 8], 0));
 }
 "#,
     )
@@ -1251,7 +1251,7 @@ export default function () {
   expect(hex(sam.atr)).toBe("3B 8F");
   expect(hex(card.atr)).toBe("3B 02 14 50");
   const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
-  const r = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00");
+  const r = sam.send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00");
   expect(r.reader).toBe("sam");
   expect(hex(r.data)).toBe("C1 C2 C3 C4");
   expect(() => reader("pin")).toThrow("the script's readers are card, sam (meta.readers)");
@@ -1274,7 +1274,7 @@ export default function () {
         r.report
     );
     assert!(
-        r.report.contains("    sam     80 8A 00 00 08 01"),
+        r.report.contains("    sam     00 88 00 00 08 01"),
         "{}",
         r.report
     );

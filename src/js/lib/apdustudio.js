@@ -142,7 +142,7 @@ export function fromBase64(s) {
   return Uint8Array.from(out);
 }
 
-/** A text's bytes, in UTF-8: fromText("1PAY.SYS.DDF01"). */
+/** A text's bytes, in UTF-8: fromText("APDUSTUDIO"). */
 export function fromText(s) {
   if (typeof s !== "string") throw new TypeError(`fromText takes text, not ${format(s)}`);
   const out = [];
@@ -306,7 +306,7 @@ export function apdu(cla, ins, p1, p2, data, le) {
 
 /**
  * Reads a bit string field by field, from the first byte's most significant bit:
- * const b = new Bits(data); b.field("EnvVersionNumber", 6).
+ * const b = new Bits(data); b.field("Version", 4).
  */
 export class Bits {
   constructor(data, position = 0) {

@@ -27,7 +27,7 @@ import { writeJson, output } from "apdustudio/fs";
 export const meta = { description: "Reads the FCI of an application", api: 1 };
 
 export const params = {
-  aid: { label: "Application identifier (AID)", type: "hex", minBytes: 5, maxBytes: 16, default: "A0 00 00 00 04 10 10" },
+  aid: { label: "Application identifier (AID)", type: "hex", minBytes: 5, maxBytes: 16, default: "F0 41 50 44 55 01" },
 };
 
 export default function ({ aid }) {
@@ -102,7 +102,7 @@ number from 0 to 255, an array of them, an `ArrayBuffer` or a list of all these 
 | `toBigInt(b, littleEndian = false)` | An unsigned BigInt, from any length |
 | `fromNumber(n, length, littleEndian = false)` | `n` (a number or a BigInt) on `length` bytes; too large is an error |
 | `toBase64(b)`, `fromBase64(s)` | Base64; `fromBase64` ignores spaces and line breaks, as in PEM |
-| `fromText(s)`, `toText(b)` | A text's bytes in UTF-8, and back: `fromText("1PAY.SYS.DDF01")`. `toText` reads a byte that isn't UTF-8 as U+FFFD |
+| `fromText(s)`, `toText(b)` | A text's bytes in UTF-8, and back: `fromText("APDUSTUDIO")`. `toText` reads a byte that isn't UTF-8 as U+FFFD |
 | `format(v)` | A value as messages show it: bytes in hex, objects as JSON-like text |
 
 ```js
@@ -117,7 +117,7 @@ BER-TLV, as ISO/IEC 7816-4 and ASN.1 DER write it.
 
 | Function | Returns |
 |---|---|
-| `tlv.parse(b)` | The objects: `{ tag, tagBytes, length, value, children? }`. `tag` is a number (`0x84`, `0x9F38`); a constructed object's `children` are its objects. Padding (`00`, `FF`) between objects is skipped |
+| `tlv.parse(b)` | The objects: `{ tag, tagBytes, length, value, children? }`. `tag` is a number (`0x84`, `0xDF21`); a constructed object's `children` are its objects. Padding (`00`, `FF`) between objects is skipped |
 | `tlv.find(b, tag)` | The first object with `tag` (a number or its bytes) at any depth, or `undefined`. `b` is bytes or objects already parsed |
 | `tlv.build(tag, ...value)` | An object, with its length; the value is bytes, or objects built before |
 
@@ -129,7 +129,7 @@ tlv.build(0x6F, tlv.build(0x84, aid), tlv.build(0xA5));
 
 ### Bits
 
-A record of bit fields (an Intercode environment, a counter) is read with `Bits` and written
+A record of bit fields (a date packed in 16 bits, a counter) is read with `Bits` and written
 with `BitWriter`, from the first byte's most significant bit.
 
 | `new Bits(data, position = 0)` | Does |
@@ -146,7 +146,7 @@ with `BitWriter`, from the first byte's most significant bit.
 
 `meaning` is text, a function of the value that returns text (or `{ meaning, problem }`), or the
 texts of the known values (`{ 0: "Disabled", 1: "Enabled" }`). Reading past the end throws a
-`RangeError` that says where: `Bits: 8 bits asked at bit 232, 0 left`.
+`RangeError` that says where: `Bits: 8 bits asked at bit 32, 0 left`.
 
 | `new BitWriter()` | Does |
 |---|---|
@@ -156,10 +156,11 @@ texts of the known values (`{ 0: "Disabled", 1: "Enabled" }`). Reading past the 
 | `bytes()` | The bits written, the last byte filled with zeros |
 
 ```js
+// A made-up record: a version on 4 bits, a date on 16 (the year from 2000), a counter on 12.
 const b = new Bits(r.data);
-const version = b.field("EnvVersionNumber", 6);
-const network = b.group("EnvNetworkId", (bits) => [bits.field("Country", 12), bits.field("Network", 12)]);
-new BitWriter().write(1, 6).write(0x250, 24).bytes();
+const version = b.field("Version", 4);
+const date = b.group("Date", (bits) => [bits.field("Year", 7), bits.field("Month", 4), bits.field("Day", 5)]);
+new BitWriter().write(1, 4).write(26, 7).write(12, 4).write(12, 5).write(42, 12).bytes();
 ```
 
 ### The card
@@ -195,9 +196,10 @@ A `Reader` has:
 | `decode` | A function of the answer's data (and the `Response`) that returns a [field](#fields): the tree is checked, attached to the exchange (the detail, **Copy detail**, the report, the log, `--json`) and given back as `decoded` and `values`. An answer without data isn't decoded |
 | `plain` | The clear command that the command sent wraps (secure messaging): the detail decodes it beside the command sent, which can't be read, and the report and `--json` show it under the command |
 
-Each command is judged, counted and reported as a `.apdu` script's: a command with nothing
-expected is judged by its status word's ISO/IEC 7816-4 category (`9000` and `61xx` pass, `62xx`
-and `63xx` warn, `64xx` to `6Fxx` fail). A command that gets no answer (the card removed, a
+Each command is judged, counted and reported as a `.apdu` script's, but a failed VERIFY doesn't
+stop the script: it decides (`examples/js/verify-pin.js` reads the tries left before presenting
+a PIN). A command with nothing expected is judged by its status word's ISO/IEC 7816-4
+category (`9000` and `61xx` pass, `62xx` and `63xx` warn, `64xx` to `6Fxx` fail). A command that gets no answer (the card removed, a
 transmission error) throws an `ExchangeError`: the run stops.
 
 A `Response` has:
@@ -213,7 +215,7 @@ A `Response` has:
 | `ok` | The status word is in the normal processing category (`9000`, `61xx`) |
 | `took` | How long it took, in milliseconds |
 | `decoded` | The tree `decode` returned, or `undefined` |
-| `values` | The tree's values by name (`values(decoded)`): `r.values.EnvVersionNumber` |
+| `values` | The tree's values by name (`values(decoded)`): `r.values.Version` |
 | `expect(pattern)` | Checks the answer, then returns the response. A mismatch fails the command and throws an `ExpectationError`: the run stops |
 | `check(pattern)` | Checks the answer, and returns whether it matched. A mismatch fails the command; the run goes on |
 
@@ -252,7 +254,7 @@ export default function () {
   const card = reader("card");
   const sam = reader("sam");
   const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
-  const cryptogram = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00").data;
+  const cryptogram = sam.send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00").data;
   card.send(apdu(0x00, 0x82, 0x00, 0x00, cryptogram)).expect("90 00");
 }
 ```
@@ -268,7 +270,7 @@ export default function () {
   and the report says which reader each alias is, with its ATR. At the end, the others are
   disconnected: their cards are left as they are in the window, as `--disconnect` says in a
   terminal. The connected card stays connected, as after any run.
-- The report, the exchanges and `--json` name each command's alias: `sam     80 8A 00 00 08`,
+- The report, the exchanges and `--json` name each command's alias: `sam     00 88 00 00 08`,
   and `sam reader` for a CCID escape command. The detail shows its reader.
 - The registered decoders get each command with its reader's name, so each reader has its own
   state (`context.state`), started again when its card is reset.
@@ -438,8 +440,8 @@ for the libraries'. A field is a plain object:
 
 Positions count in the bytes decoded: the answer's data for `send`'s `decode`. A tree is checked
 when it is handed over: a position past the bytes, an unknown property or a wrong type is an
-error that names the field (`decode: Environment > EnvVersionNumber: bits [0, 300] go past the
-232 bits decoded`). A tree has at most 10,000 fields and 64 levels; the detail shows 8 of them.
+error that names the field (`decode: Record > Version: bits [0, 300] go past the
+32 bits decoded`). A tree has at most 10,000 fields and 64 levels; the detail shows 8 of them.
 
 The detail shows a bit field's place as "bits 12 to 25", its bits and value on hover; hovering a
 field lights its bytes up in the dump.
@@ -454,18 +456,23 @@ field lights its bytes up in the dump.
 | `Bits`, `BitWriter` | As in [`apdustudio`](#bits) |
 
 ```js
-import { reader, apdu, Bits } from "apdustudio";
+import { reader, apdu, expect, Bits } from "apdustudio";
 
-function environment(data) {
+// A made-up record of 4 bytes, the first of SFI 3: a version, a date, a counter.
+function record(data) {
   const b = new Bits(data);
   return {
-    name: "Environment",
-    children: [b.field("EnvVersionNumber", 6), b.field("EnvNetworkId", 24)],
+    name: "Record",
+    children: [
+      b.field("Version", 4),
+      b.group("Date", (bits) => [bits.field("Year", 7, (y) => `${2000 + y}`), bits.field("Month", 4), bits.field("Day", 5)]),
+      b.field("Counter", 12),
+    ],
   };
 }
 
-const r = reader().send(apdu(0x00, 0xB2, 0x01, 0x3C, null, 0x1D), { decode: environment });
-expect(r.values.EnvVersionNumber).toBe(1);
+const r = reader().send(apdu(0x00, 0xB2, 0x01, 0x1C, null, 0x04), { decode: record });
+expect(r.values.Version).toBe(1);
 ```
 
 ### Tag dictionaries
@@ -475,8 +482,8 @@ ApduStudio names the tags ISO/IEC 7816-4 defines. A library names those of its s
 
 | Option | Is |
 |---|---|
-| `tags` | The entries, by tag in hex (`"9F36"`) or by template and tag (`"A5/88"`: tag `88` inside template `A5`, which wins over `"88"`) |
-| `reference` | The reference of the fields the dictionary names, such as `"EMV Book 3, annex A"` |
+| `tags` | The entries, by tag in hex (`"DF20"`) or by template and tag (`"A5/88"`: tag `88` inside template `A5`, which wins over `"88"`) |
+| `reference` | The reference of the fields the dictionary names, such as `"My card's specification, section 4"` |
 
 An entry is a name, or an object:
 
@@ -488,29 +495,30 @@ An entry is a name, or an object:
 | `reference` | Its reference, in place of the option's |
 
 Functions get a copy of the value. An error in a dictionary, or thrown by one of its functions,
-names the tag (`tlv: 82 > SDA: bytes [0, 2] go past the value's 1 byte`).
+names the tag (`tlv: DF21 > Signed: bytes [0, 2] go past the value's 1 byte`).
 
 ```js
 import { Bits, toNumber } from "apdustudio";
 import { tlv, values } from "apdustudio/decode";
 
-const EMV = {
+// A made-up card's tags: objects of the private class (DFxx) and a template of its own (E1).
+const MY_CARD = {
   tags: {
-    "9F36": { name: "Application transaction counter", meaning: (v) => String(toNumber(v)) },
-    "A5/88": "SFI of the directory file",
-    "82": {
-      name: "Application interchange profile",
+    "DF20": { name: "Counter", meaning: (v) => String(toNumber(v)) },
+    "E1/50": "Record label",
+    "DF21": {
+      name: "Options",
       fields: (v) => {
         const b = new Bits(v);
         b.skip(1);
-        return [b.field("SDA supported", 1, { 0: "No", 1: "Yes" })];
+        return [b.field("Signed", 1, { 0: "No", 1: "Yes" })];
       },
     },
   },
-  reference: "EMV Book 3, annex A",
+  reference: "My card's specification, section 4",
 };
 
-const t = tlv(r.data, EMV);
+const t = tlv(r.data, MY_CARD);
 values(t); // by the dictionary's names
 ```
 
@@ -520,12 +528,12 @@ A registered decoder decodes every exchange: those typed by hand, and those sent
 or a JavaScript script. It is a module that exports `decode(exchange, context)`:
 
 ```js
-// calypso/decoder.js, in a library folder
+// mycards/decoder.js, in a library folder
 import { Bits } from "apdustudio";
 
 export function decode(exchange, context) {
-  if (exchange.command[1] !== 0xB2 || context.sfi !== 0x07 || !exchange.data.length) return null;
-  return environment(exchange.data);
+  if (exchange.command[1] !== 0xB2 || context.sfi !== 0x03 || !exchange.data.length) return null;
+  return record(exchange.data);
 }
 ```
 
@@ -593,7 +601,7 @@ in the report; with `--json`, a `show` line.
 
 ```js
 const holder = form("Card holder", { name: { label: "Name" }, pin: { type: "hex", bytes: 4 } });
-show(r.decoded, { title: "Environment", bytes: r.data });
+show(r.decoded, { title: "Record", bytes: r.data });
 show(records.map((d, i) => ({ record: i + 1, data: d })), "Records");
 ```
 
@@ -677,10 +685,10 @@ The command line's **JS** mode evaluates JavaScript with the connected card, as 
 developer tools do with a page. **APDU** brings back the APDU command line.
 
 ```js
-let r = reader().send("00 A4 04 00 07 A0000000041010 00")
+let r = reader().send("00 A4 04 00 06 F04150445501 00")
 tlv.find(r.data, 0x84).value
 const sig = rsa.public(caKey, certificate)
-const intercode = await import("calypso/intercode.js")
+const records = await import("mycards/records.js")
 ```
 
 - Enter evaluates; Shift+Enter starts a new line; ↑ and ↓ go through the entries.
@@ -698,7 +706,7 @@ const intercode = await import("calypso/intercode.js")
 ### In a terminal
 
 ```sh
-apdustudio-cli run read-application.js --param aid=A0000000041010 --lib ~/cards --json
+apdustudio-cli run read-application.js --param aid=F04150445501 --lib ~/cards --json
 ```
 
 | Option of `run` | Does |
@@ -828,8 +836,8 @@ A library is a folder of modules: GlobalPlatform, Calypso, DESFire, IAS-ECC, EMV
 libraries' work, not ApduStudio's.
 
 ```js
-import { selectApplication } from "./common.js";     // beside the script
-import { environment } from "calypso/intercode.js"; // in a library folder
+import { selectApplication } from "./common.js"; // beside the script
+import { record } from "mycards/records.js";     // in a library folder
 ```
 
 [examples/js/lib/demo/](../examples/js/lib/demo/) is one, for the demo card (`--demo`): a module
@@ -863,8 +871,8 @@ at the top of a library folder or in one of its direct subfolders:
 ```json
 {
   "reading": [
-    { "command": "94 B2", "name": "READ RECORD (94 B2)" },
-    { "command": "80 CA 9F ??", "name": "GET DATA of the 9Fxx tags" }
+    { "command": "84 B2", "name": "READ RECORD (84 B2)" },
+    { "command": "80 CA DF ??", "name": "GET DATA of the DFxx tags" }
   ]
 }
 ```

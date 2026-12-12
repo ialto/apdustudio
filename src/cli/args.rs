@@ -95,7 +95,7 @@ pub(super) enum Command {
 /// How `mcp` serves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Serving {
-    /// Every command goes without the window (`--allow-all-commands`).
+    /// Every command goes without the window (`--dangerously-allow-all-commands`).
     pub(super) all: bool,
     /// The commands that go besides the reading ones, without the window (`--allow`).
     pub(super) allow: Vec<String>,
@@ -304,7 +304,7 @@ pub(super) fn parse_mcp(mut it: std::slice::Iter<String>) -> Result<Command, Str
             "--no-decoders" => a.no_decoders = true,
             "--allow-read" => a.allow_read.push(PathBuf::from(value("--allow-read")?)),
             "--allow-write" => a.allow_write.push(PathBuf::from(value("--allow-write")?)),
-            "--allow-all-commands" => s.all = true,
+            "--dangerously-allow-all-commands" => s.all = true,
             "--allow" => {
                 let p = value("--allow")?;
                 crate::mcp::guard::allowed_pattern(&p).map_err(|e| format!("--allow {e}"))?;
@@ -320,7 +320,7 @@ pub(super) fn parse_mcp(mut it: std::slice::Iter<String>) -> Result<Command, Str
 }
 
 /// `--decoder`'s module: a file, as a shell completes it (relative to the current folder), else
-/// a module of the library folders ("calypso/decoder.js").
+/// a module of the library folders ("mycards/decoder.js").
 fn decoder_arg(v: String) -> String {
     let p = Path::new(&v);
     if p.is_file() {

@@ -604,12 +604,9 @@ mod tests {
         let b = field(Kind::Boolean);
         assert_eq!(b.parse("Yes"), Ok(Value::Bool(true)));
         assert_eq!(b.parse("0"), Ok(Value::Bool(false)));
-        let c = field(Kind::Choice(vec!["Visa".into(), "Mastercard".into()]));
-        assert_eq!(
-            c.parse("mastercard"),
-            Ok(Value::Choice(1, "Mastercard".into()))
-        );
-        assert_eq!(c.parse("1"), Ok(Value::Choice(0, "Visa".into())));
-        assert!(c.parse("3").unwrap_err().contains("Visa, Mastercard"));
+        let c = field(Kind::Choice(vec!["Alpha".into(), "Beta".into()]));
+        assert_eq!(c.parse("beta"), Ok(Value::Choice(1, "Beta".into())));
+        assert_eq!(c.parse("1"), Ok(Value::Choice(0, "Alpha".into())));
+        assert!(c.parse("3").unwrap_err().contains("Alpha, Beta"));
     }
 }

@@ -94,7 +94,7 @@ declare module "apdustudio" {
   export function toBase64(b: BytesLike): string;
   /** Bytes from base64 (spaces and line breaks ignored, as in PEM). */
   export function fromBase64(s: string): Uint8Array;
-  /** A text's bytes, in UTF-8: fromText("1PAY.SYS.DDF01"). */
+  /** A text's bytes, in UTF-8: fromText("APDUSTUDIO"). */
   export function fromText(s: string): Uint8Array;
   /** Bytes read as UTF-8 text; a byte that isn't UTF-8 reads as U+FFFD. */
   export function toText(b: BytesLike): string;
@@ -103,7 +103,7 @@ declare module "apdustudio" {
 
   /** A BER-TLV object. */
   export interface Tlv {
-    /** The tag as a number: 0x84, 0x9F38. */
+    /** The tag as a number: 0x84, 0xDF21. */
     tag: number;
     tagBytes: Uint8Array;
     length: number;
@@ -209,7 +209,7 @@ declare module "apdustudio" {
     readonly ok: boolean;
     /** The tree `send`'s decode returned (undefined without one, or an answer without data). */
     readonly decoded: Field | undefined;
-    /** The decoded tree's values by name: r.values.EnvVersionNumber. */
+    /** The decoded tree's values by name: r.values.Version. */
     readonly values: Record<string, any> | undefined;
     /**
      * Its expected answer: a mismatch fails the command and stops the run (ExpectationError).
@@ -497,11 +497,11 @@ declare module "apdustudio/decode" {
   /** How `tlv` names and reads tags of its own. */
   export interface TlvOptions {
     /**
-     * By tag ("9F36") or by template and tag ("A5/88", the tag inside that template): a name, or
+     * By tag ("DF20") or by template and tag ("A5/88", the tag inside that template): a name, or
      * an entry.
      */
     tags?: Record<string, string | TagEntry>;
-    /** The reference of the fields the tags name, such as "EMV Book 3, annex A". */
+    /** The reference of the fields the tags name, such as "My card's specification, section 4". */
     reference?: string;
   }
 

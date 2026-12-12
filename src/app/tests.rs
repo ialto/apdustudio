@@ -1270,7 +1270,7 @@ impl Driven {
 fn the_detail_s_bytes_have_a_tooltip_that_copies_them() {
     let f = FakeSystem::with_card(READER, &ATR);
     let mut a = connected(&f);
-    a.command_text = "00 A4 04 00 0A A0 00 00 04 04 01 25 09 01 01 00".into();
+    a.command_text = "00 A4 04 00 0A A1 23 45 67 89 01 02 03 04 05 00".into();
     a.do_transmit();
     a.settle();
     let exchange = a
@@ -1286,7 +1286,7 @@ fn the_detail_s_bytes_have_a_tooltip_that_copies_them() {
     let away = egui::pos2(Driven::SIZE[0] - 4.0, Driven::SIZE[1] - 4.0);
     for (shown, whole) in [
         ("A4", "A4"),
-        ("A0 00 00 04 04 01 25 09 …", "A0 00 00 04 04 01 25 09 01 01"),
+        ("A1 23 45 67 89 01 02 03 …", "A1 23 45 67 89 01 02 03 04 05"),
     ] {
         let at = d.find(shown);
         assert_eq!(at.len(), 1, "{shown:?} in the detail");
@@ -2311,12 +2311,12 @@ export function decode(exchange, context) {
     )
     .unwrap();
     let f = FakeSystem::with_card(READER, &ATR);
-    f.answer(&[0x00, 0xA4, 0x04, 0x00, 0x02, 0x31, 0x54], &[0x90, 0x00]);
-    f.answer(&[0x00, 0xB2, 0x02, 0x3C, 0x01], &[0xA0, 0x90, 0x00]);
+    f.answer(&[0x00, 0xA4, 0x04, 0x00, 0x02, 0xF0, 0x41], &[0x90, 0x00]);
+    f.answer(&[0x00, 0xB2, 0x02, 0x1C, 0x01], &[0xA0, 0x90, 0x00]);
     let mut a = connected(&f);
     a.settings.decoders = vec![module.display().to_string()];
     a.start_decoders();
-    for line in ["00A40400023154", "00B2023C01"] {
+    for line in ["00A4040002F041", "00B2021C01"] {
         a.command_text = line.into();
         a.do_transmit();
         a.settle();
@@ -2340,7 +2340,7 @@ export function decode(exchange, context) {
     assert_eq!(a.decoders.status[0].error, None);
     let text = super::detail::detail_text(&e);
     assert!(text.contains("1 byte, decoded by records.js"), "{text}");
-    assert!(text.contains("Record 2 of SFI 7 in 31 54"), "{text}");
+    assert!(text.contains("Record 2 of SFI 3 in F0 41"), "{text}");
     assert!(text.contains("bits 0 to 3"), "{text}");
     // Without the decoder, the exchanges have their trees no more.
     a.settings.decoders.clear();
@@ -2404,7 +2404,7 @@ fn a_javascript_script_with_several_readers_asks_them_and_runs() {
     );
     f.answer_in(
         SAM,
-        &[0x80, 0x8A, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8],
+        &[0x00, 0x88, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x00],
         &[0xC1, 0x90, 0x00],
     );
     let mut a = connected(&f);
@@ -2415,7 +2415,7 @@ import { reader, apdu, expect } from "apdustudio";
 export const meta = { readers: ["card", "sam"] };
 export default function () {
   const challenge = reader("card").send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
-  reader("sam").send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00");
+  reader("sam").send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00");
   expect(reader("sam").name).toBe("Test SAM 1");
   reader("sam").reconnect();
 }
@@ -3127,24 +3127,24 @@ fn a_demo_window_does_not_serve_agents() {
 #[test]
 fn the_window_s_agent_follows_the_window_s_settings() {
     let f = FakeSystem::with_card(READER, &ATR);
-    let get_data = [0x80, 0xCA, 0x9F, 0x36, 0x00];
+    let get_data = [0x80, 0xCA, 0xDF, 0x20, 0x00];
     f.answer(&get_data, &[0x61, 0x05]);
     f.answer(
         &[0x00, 0xC0, 0x00, 0x00, 0x05],
-        &[0x9F, 0x36, 0x02, 0x00, 0x2A, 0x90, 0x00],
+        &[0xDF, 0x20, 0x02, 0x00, 0x2A, 0x90, 0x00],
     );
     let mut a = connected(&f);
     a.transcript.note(Level::Info, "a note takes a number too");
     for follow in [false, true] {
         a.settings.follow_up = follow;
         // Allowed for the session: GET DATA of class 80 isn't a reading command.
-        let rx = a.agent_test_call("send", serde_json::json!({ "command": "80 CA 9F 36 00" }));
+        let rx = a.agent_test_call("send", serde_json::json!({ "command": "80 CA DF 20 00" }));
         approve(&mut a, true, false);
         let r = agent_reply(&mut a, &rx);
         assert!(!r.error, "{}", r.text);
         let data = r.data.expect("data");
         let want = if follow {
-            "9F 36 02 00 2A 90 00"
+            "DF 20 02 00 2A 90 00"
         } else {
             "61 05"
         };
@@ -3153,7 +3153,7 @@ fn the_window_s_agent_follows_the_window_s_settings() {
         let listed = agent(&mut a, "exchanges", serde_json::json!({ "from": n }));
         let first = &listed.data.expect("data")["exchanges"][0];
         assert_eq!(first["number"], n, "{}", listed.text);
-        assert_eq!(first["command"], "80 CA 9F 36 00");
+        assert_eq!(first["command"], "80 CA DF 20 00");
     }
 }
 
@@ -3244,22 +3244,22 @@ fn an_approval_offers_to_trust_what_a_library_declares() {
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::write(
         libs.join(crate::mcp::guard::FILE_NAME),
-        r#"{ "reading": [ { "command": "94 B2", "name": "READ RECORD (Calypso)" } ] }"#,
+        r#"{ "reading": [ { "command": "84 B2", "name": "READ RECORD (class 84)" } ] }"#,
     )
     .unwrap();
     a.settings.libraries = vec![libs.clone()];
-    let rx = a.agent_test_call("send", serde_json::json!({ "command": "94 B2 01 04 1D" }));
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": "84 B2 01 04 10" }));
     approval_asked(&mut a);
     let Some(dialogs::Dialog::Agent(mut ap)) = a.dialogs.pop_front() else {
         unreachable!()
     };
     assert_eq!(ap.declared.len(), 1);
-    assert_eq!(ap.declared[0].text(), "94 B2");
+    assert_eq!(ap.declared[0].text(), "84 B2");
     ap.trust = true;
     a.agent_answered(ap, true, false);
     let r = agent_reply(&mut a, &rx);
     assert!(!r.error, "{}", r.text);
-    assert_eq!(a.settings.trusted_reading, vec!["94 B2".to_string()]);
+    assert_eq!(a.settings.trusted_reading, vec!["84 B2".to_string()]);
     let notes = a.transcript.notes(Level::Info);
     assert!(
         notes.iter().any(|n| n.contains("Trusted as reading")),

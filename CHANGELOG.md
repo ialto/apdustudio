@@ -70,8 +70,11 @@ major number.
     CHALLENGE and GET RESPONSE in the interindustry class, PC/SC's GET DATA and READ BINARY,
     and those the libraries declare in `apdustudio.json` once the person trusts them. The
     window asks the person for the others: this command, its CLA and INS for the session, or
-    none. Without the window, `--allow "80 50"` lets the commands of a pattern go too (a
-    session no one watches, a test bench), `--allow-all-commands` every command.
+    none. Without the window, `--allow "80 60"` lets the commands of a pattern go too (a
+    session no one watches, a test bench), `--dangerously-allow-all-commands` every command.
+    The server's instructions tell the agent what goes without the person's approval, as the
+    server was started: with `--dangerously-allow-all-commands`, that nothing stops a command
+    that writes, verifies a PIN or authenticates.
   - `--no-window` serves the agent without the window, as `--demo` does. A window started with
     `--demo` serves no agent: the person's agents stay on the card.
   - Four task prompts, served over MCP and shown in the help with a Copy button: explore a
@@ -102,6 +105,9 @@ major number.
 - The README starts with "Try it": the demo in the window, then a JavaScript script in a
   terminal, without a reader. What it leaves to contributors (the code, the tests, the checks,
   publishing a release) is in `CONTRIBUTING.md`. The release archives hold the examples.
+- `examples/first-steps.apdu`, a run of the demo card where every command passes: the README's
+  picture. The README's CI job runs on the test bench's machine, whose runner reaches the
+  readers: a hosted runner has none.
 
 ### Changed
 
@@ -140,6 +146,11 @@ major number.
   (`rust-toolchain.toml`, which CI reads), so a new Rust's lints can't fail a release on the
   day of its tag. `url` 2.5.9 (RUSTSEC-2026-0592, not reachable from ApduStudio, which opens
   only its own address), and `serde` 1.0.228 in place of the yanked 1.0.229.
+- The demo card, the examples, the tests and the documentation use made-up values, of no
+  real card: the demo application's AID is a proprietary one (`F0 41 50 44 55 01`), its
+  counter and its records' template are objects of the private class (`DF 20`, `E1`), and the
+  demo SAM answers INTERNAL AUTHENTICATE. The demo card also answers VERIFY without a PIN with
+  the tries left. An AID of category F (ISO/IEC 7816-5) reads as proprietary, not registered.
 
 ### Fixed
 
@@ -188,6 +199,14 @@ major number.
   asking again for the Le it was sent (6Cxx) was asked 32 times; Esc closing an open list also
   stopped the run; a run that the reader thread's failure stopped left no note; the detail said
   "1 bytes".
+- `examples/js/verify-pin.js` said it stopped before the card blocked the PIN, and presented it
+  even with one try left: it now asks for the tries left first, and presents nothing with fewer
+  than two. A JavaScript script isn't stopped by a failed VERIFY, as a `.apdu` one is: the
+  documentation says so. A `.apdu` run stopped by a failed VERIFY no longer says the PIN can't
+  be blocked: it uses no more of its tries.
+- `THIRD-PARTY-NOTICES.txt` lacked the licences of QuickJS and of the fonts egui embeds, which
+  their packages keep in a folder of their own, and MIT's text for the crates whose packages
+  hold no licence file. `NOTICE` names the interface font's copyright.
 
 ## [1.1.0] - 2026-11-16
 

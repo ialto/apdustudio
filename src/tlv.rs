@@ -219,9 +219,10 @@ fn value_meaning(tag: u32, parent: Option<u32>, v: &[u8]) -> Option<String> {
 
 /// An application identifier: a registered one (first digit A, ISO/IEC 7816-5) splits into its
 /// 5-byte RID and its PIX. The PIX's coding is its RID owner's, so trailing zeros are only
-/// counted, never called padding.
+/// counted, never called padding. A proprietary one (first digit F) has no registered provider.
 fn aid(v: &[u8]) -> Option<String> {
     match v {
+        [first, ..] if first >> 4 == 0xF => Some("Proprietary, not registered".into()),
         [first, ..] if first >> 4 == 0xA && v.len() >= 5 => {
             let (rid, pix) = v.split_at(5);
             Some(format!("RID {} (registered), {}", hex(rid), pix_text(pix)))
@@ -400,21 +401,18 @@ mod tests {
     fn an_fci_after_select_reads_as_nested_objects() {
         // The demo card's answer to SELECT by AID.
         let fci = [
-            0x6F, 0x0F, 0x84, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10, 0xA5, 0x04, 0x50,
-            0x02, 0x44, 0x4D,
+            0x6F, 0x0E, 0x84, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01, 0xA5, 0x04, 0x50, 0x02,
+            0x44, 0x4D,
         ];
         let f = decode(&fci).expect("BER-TLV");
         let t = find(&f, &fci, "6F ");
-        assert_eq!(t.at.text(&fci), "6F 0F");
-        assert_eq!(t.meaning, "Constructed, 15 bytes");
+        assert_eq!(t.at.text(&fci), "6F 0E");
+        assert_eq!(t.meaning, "Constructed, 14 bytes");
         assert_eq!(t.name, "File control information (FCI)");
         let name = find(&t.children, &fci, "84 ");
-        assert_eq!(name.at.text(&fci), "84 07 A0 00 00 00 04 10 10");
+        assert_eq!(name.at.text(&fci), "84 06 F0 41 50 44 55 01");
         assert_eq!(name.name, "DF name");
-        assert_eq!(
-            name.meaning,
-            "Coded as an AID: RID A0 00 00 00 04 (registered), PIX 10 10"
-        );
+        assert_eq!(name.meaning, "Coded as an AID: Proprietary, not registered");
         let a5 = find(&t.children, &fci, "A5 ");
         assert_eq!(a5.at.text(&fci), "A5 04");
         let label = find(&a5.children, &fci, "50 ");
@@ -496,50 +494,54 @@ mod tests {
 
     #[test]
     fn unnamed_tags_say_their_class() {
-        let src = [0x70, 0x04, 0x9F, 0x36, 0x01, 0x05];
+        let src = [0x70, 0x04, 0xDF, 0x20, 0x01, 0x05];
         let f = decode(&src).expect("BER-TLV");
         let t = find(&f, &src, "70 ");
         assert_eq!(t.name, "Tag 70, application class");
-        let atc = find(&t.children, &src, "9F 36");
+        let counter = find(&t.children, &src, "DF 20");
         assert_eq!(
             (
-                atc.at.text(&src).as_str(),
-                atc.name.as_str(),
-                atc.meaning.as_str()
+                counter.at.text(&src).as_str(),
+                counter.name.as_str(),
+                counter.meaning.as_str()
             ),
-            ("9F 36 01 05", "Tag 9F36, context-specific class", "1 byte")
+            ("DF 20 01 05", "Tag DF20, private class", "1 byte")
         );
     }
 
     #[test]
     fn a_df_name_coded_as_an_aid_counts_its_trailing_zeros() {
-        // A DF name of 16 bytes: a registered RID, then a PIX ending in six zeros.
+        // A DF name of 16 bytes: a registered RID (made up), then a PIX ending in six zeros.
         let fci = [
-            0x6F, 0x12, 0x84, 0x10, 0xA0, 0x00, 0x00, 0x04, 0x04, 0x01, 0x25, 0x09, 0x01, 0x01,
+            0x6F, 0x12, 0x84, 0x10, 0xA1, 0x23, 0x45, 0x67, 0x89, 0x01, 0x02, 0x03, 0x04, 0x05,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
         let f = decode(&fci).expect("BER-TLV");
         assert_eq!(
             find(&f[0].children, &fci, "84 ").meaning,
-            "Coded as an AID: RID A0 00 00 04 04 (registered), PIX 01 25 09 01 01 + 6 × 00"
+            "Coded as an AID: RID A1 23 45 67 89 (registered), PIX 01 02 03 04 05 + 6 × 00"
         );
         // A DF name that isn't an AID reads as text.
-        let named_src = b"\x6F\x0A\x84\x081TIC.ICA";
+        let named_src = b"\x6F\x0A\x84\x08DEMO.APP";
         let named = decode(named_src).expect("BER-TLV");
         assert_eq!(
             find(&named[0].children, named_src, "84 ").meaning,
-            "\"1TIC.ICA\""
+            "\"DEMO.APP\""
         );
         // An AID object; a single trailing zero is shown as it is.
-        let app = decode(&[0x4F, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x00]).expect("BER-TLV");
-        assert_eq!(app[0].meaning, "RID A0 00 00 00 04 (registered), PIX 10 00");
+        let app = decode(&[0x4F, 0x07, 0xA1, 0x23, 0x45, 0x67, 0x89, 0x10, 0x00]).expect("BER-TLV");
+        assert_eq!(app[0].meaning, "RID A1 23 45 67 89 (registered), PIX 10 00");
         assert_eq!(
-            aid(&[0xA0, 0, 0, 0, 3]).as_deref(),
-            Some("RID A0 00 00 00 03 (registered), no PIX")
+            aid(&[0xA1, 0x23, 0x45, 0x67, 0x89]).as_deref(),
+            Some("RID A1 23 45 67 89 (registered), no PIX")
         );
         assert_eq!(
-            aid(&[0xA0, 0, 0, 0, 3, 0, 0]).as_deref(),
-            Some("RID A0 00 00 00 03 (registered), PIX 2 × 00")
+            aid(&[0xA1, 0x23, 0x45, 0x67, 0x89, 0, 0]).as_deref(),
+            Some("RID A1 23 45 67 89 (registered), PIX 2 × 00")
+        );
+        assert_eq!(
+            aid(&[0xF0, 0x41, 0x50, 0x44, 0x55, 0x01]).as_deref(),
+            Some("Proprietary, not registered")
         );
         // Not a registered AID, or too short for a RID: not split.
         assert_eq!(aid(&[0xD2, 0x50, 0, 0, 1]), None);

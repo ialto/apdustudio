@@ -48,8 +48,7 @@ repository.
 | ISO/IEC 7816 and PC/SC part 3 decoding, already there | |
 
 ISO/IEC 7816 stays in Rust: every card shares it, and it decodes the exchanges typed by hand
-when no library is loaded. Today the Rust code knows nothing else: its only mention of Calypso
-is a SAM's ATR among the test data of `src/decode/`.
+when no library is loaded. Today the Rust code knows nothing else.
 
 A library lives in a repository of its own.
 
@@ -75,9 +74,9 @@ QuickJS, through the [`rquickjs`](https://crates.io/crates/rquickjs) crate (0.15
 - Its cost, estimated: 1 to 2 MB more with the cryptography, on today's 5.7 MB executable.
   QuickJS is written in C: the three builds already have a C compiler, which Rust uses to link
   on Linux and macOS; on Windows, MSVC's.
-- Weighed and left: Boa (pure Rust, larger and slower), Rhai (Rust's own language, which agents
-  write poorly), Lua (light, less familiar), Python (its interpreter would have to ship beside
-  the program), V8 through Deno (tens of MB).
+- Weighed and left, for our needs: Boa (pure Rust; QuickJS, older, was preferred), Rhai (a
+  scripting language for Rust programs, less known than JavaScript), Lua (light, less familiar),
+  Python (its interpreter would have to ship beside the program), V8 through Deno (tens of MB).
 - No timers (`setTimeout`): `sleep(ms)` waits.
 - Limits: 256 MB of memory for a run's engine; 64 MB for the registered decoders' engine, and
   100 ms for each exchange they decode. They are constants; settings may adjust them later. A run has no time
@@ -86,29 +85,29 @@ QuickJS, through the [`rquickjs`](https://crates.io/crates/rquickjs) crate (0.15
 ## A script
 
 ```js
-// read-environment.js: reads a transport card's environment record and saves it.
+// read-record.js: reads a card's record and saves it (a made-up record).
 import { reader, apdu, step, expect } from "apdustudio";
 import { writeJson, output } from "apdustudio/fs";
-import { environment } from "calypso/intercode.js"; // a library, not part of ApduStudio
+import { record } from "mycards/records.js"; // a library, not part of ApduStudio
 
 export const meta = {
-  description: "Reads the environment record",
+  description: "Reads a record",
   api: 1, // the version of the API it was written for
 };
 
 export const params = {
-  aid: { label: "Application", type: "hex", default: "31 54 49 43 2E 49 43 41" },
+  aid: { label: "Application", type: "hex", default: "F0 41 50 44 55 01" },
 };
 
 export default function ({ aid }) {
   const card = reader();
   step("Select the application");
   card.send(apdu(0x00, 0xA4, 0x04, 0x00, aid)).expect("90 00");
-  step("Read the environment");
-  const r = card.send(apdu(0x00, 0xB2, 0x01, 0x3C, null, 0x1D), { decode: environment });
+  step("Read the record");
+  const r = card.send(apdu(0x00, 0xB2, 0x01, 0x1C, null, 0x04), { decode: record });
   r.expect("90 00");
-  expect(r.values.EnvVersionNumber).toBe(1);
-  writeJson(output("environment.json"), r.values);
+  expect(r.values.Version).toBe(1);
+  writeJson(output("record.json"), r.values);
 }
 ```
 
@@ -131,7 +130,7 @@ scripts), numbers, arrays and other bytes; `hex()` writes them back.
 
 ```js
 const select = bytes("00 A4 04 00", aid.length, aid);
-hex(select); // "00 A4 04 00 07 A0 00 00 00 04 10 10"
+hex(select); // "00 A4 04 00 06 F0 41 50 44 55 01"
 ```
 
 - `concat`, `xor`, `equal`, `zeros(n)`; numbers to and from bytes, big-endian or little-endian;
@@ -167,7 +166,7 @@ r.check("90 00");  // counts a mismatch as a failure and goes on: true or false
 ### Checks
 
 ```js
-expect(r.values.EnvVersionNumber).toBe(1);
+expect(r.values.Version).toBe(1);
 expect(r.data).toEqual(bytes("6F 1A 84 08"));
 expect.soft(counter).toBeGreaterThan(0);
 ```
@@ -200,10 +199,9 @@ const mac = cmac.aes(key, data);
 const encrypted = aes.cbc.encrypt(key, iv, padded);
 ```
 
-They come from RustCrypto's crates. Found on crates.io on 2026-12-10: `des`, `aes`, `cmac`,
-`rsa`, `p256`, `p384`, `bp256` and `bp384` (with arithmetic and ECDSA); the others are to be
-checked. Brainpool is less used than NIST's curves in RustCrypto: its tests will have to cover
-it well.
+They come from RustCrypto's crates: `des`, `aes`, `sha1`, `sha2`, `rsa`, and for the curves
+`p256`, `p384`, `p521`, `bp256` and `bp384` (with arithmetic and ECDSA). The tests cover the
+Brainpool curves as well as NIST's.
 
 ### Decoded structures (`apdustudio/decode`)
 
@@ -225,13 +223,13 @@ interface Field {
 
 - A decoder is a function from bytes to a `Field`. A library writes it with `Bits`:
   ```js
-  export function environment(data) {
+  export function record(data) {
     const b = new Bits(data);
-    return { name: "Environment", children: [b.field("EnvVersionNumber", 6), ...] };
+    return { name: "Record", children: [b.field("Version", 4), ...] };
   }
   ```
 - `send(command, { decode })` attaches the tree to the exchange: `r.decoded` is the tree,
-  `r.values` the same values as a plain object by name (`r.values.EnvVersionNumber`). The
+  `r.values` the same values as a plain object by name (`r.values.Version`). The
   detail shows the tree.
 - The built-in decoders are exposed in the same form: `atr(bytes)`, `command(bytes)`,
   `response(bytes)`, `tlv(bytes)`. A library extends `tlv` with its own tag dictionary rather
@@ -282,7 +280,7 @@ wrong path mustn't be able to overwrite anything.
   `appendText`, `exists`, `list`. A relative path is taken from the script's folder;
   `output(name)` gives a path in the output folder.
 - Each access is noted in the exchanges and the log: "read keys.pem (1.2 KB)", "wrote
-  environment.json (2 KB)".
+  record.json (2 KB)".
 
 ### Several readers
 
@@ -293,7 +291,7 @@ export default function () {
   const card = reader("card");
   const sam = reader("sam");
   const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
-  const cryptogram = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00").data;
+  const cryptogram = sam.send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00").data;
   card.send(apdu(0x00, 0x82, 0x00, 0x00, cryptogram)).expect("90 00");
 }
 ```
@@ -321,7 +319,7 @@ export default function () {
 ### In a terminal
 
 ```sh
-apdustudio-cli run read-environment.js --param aid=315449432E494341 --lib ~/cards --json
+apdustudio-cli run read-record.js --param aid=F04150445501 --lib ~/cards --json
 ```
 
 | New option of `run` | Does |
@@ -400,8 +398,8 @@ Safety, on the files' model:
   GET CHALLENGE and GET RESPONSE in the interindustry class. Any other command (one that writes,
   verifies a PIN or authenticates, whose counters can block a card, or of a proprietary class)
   waits for the person's approval in the window, for this command or for the session. Without
-  the window, only reading commands go, unless `--allow "80 50"` (those of a pattern) or
-  `--allow-all-commands` says otherwise.
+  the window, only reading commands go, unless `--allow "80 60"` (those of a pattern) or
+  `--dangerously-allow-all-commands` says otherwise.
 - A script the agent runs keeps its permissions: the files it reads or writes beyond the
   defaults are asked in the window, as for the person's own runs.
 - What goes through the tools reaches the agent's model: commands, answers, and the keys a
@@ -441,8 +439,8 @@ them together.
 | 4 | RSA and elliptic curves; the interactive console; `--watch` |
 | 5 | The MCP server: `apdustudio-cli mcp`, attached to the window when it is open; reading only by default, the person approving the rest |
 
-Libraries (GlobalPlatform, Calypso, DESFire, IAS-ECC, EMV...) follow in their own
-repositories.
+Libraries for card families live in their own folders and repositories, outside
+ApduStudio.
 
 The API has its own version (`meta.api`). A change that breaks it raises ApduStudio's major
 number, as `CHANGELOG.md` already says of what breaks scripts.
@@ -499,7 +497,7 @@ The whole design, with these differences.
 - `apdustudio/decode` re-exports `Bits`, `BitWriter`, `checkTree` and `values`, which
   `apdustudio` exports too.
 - `tlv(bytes, { tags, reference })` lets a library name the tags of its sector without
-  rewriting the BER-TLV reading: by tag (`"9F36"`) or by template and tag (`"A5/88"`), with a
+  rewriting the BER-TLV reading: by tag (`"DF20"`) or by template and tag (`"A5/88"`), with a
   meaning (a function, or the texts of known values) and fields (positions counted in the
   value). Each primitive object gets its value bytes as `value`, so `values()` reads a TLV
   tree by the dictionary's names. A tag the dictionary doesn't name keeps ApduStudio's
@@ -509,7 +507,7 @@ The whole design, with these differences.
   name; it also reads the answer to GET DATA (INS `CA`) as BER-TLV when its first tag is the
   one P1-P2 asked for. `response(bytes, command)` reads an answer the same way.
 - `fromText(text)` and `toText(bytes)` convert UTF-8 text, for application names written in
-  ASCII (`"1PAY.SYS.DDF01"`); `bytes()` takes hex only.
+  ASCII (`"APDUSTUDIO"`); `bytes()` takes hex only.
 
 ### Readers
 

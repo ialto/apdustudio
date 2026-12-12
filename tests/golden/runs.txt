@@ -87,7 +87,7 @@ Info: Connected to Test Reader 0 (Shared, protocol T1)
 ATR 3B 02 14 50
 Info: Run: 2 commands, 3 iterations
 Card [00, 20, 00, 00, 02, 12, 34] -> Ok([63, C2]) Unchecked
-Info: Stopped: a VERIFY failed. It isn't sent again, so the PIN can't be blocked by the run.
+Info: Stopped: a VERIFY failed. It isn't sent again, so the run uses no more of the PIN's tries.
 Result: 1 command, 0 passed, 1 warning, 0 failed
 [sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Transmit([0, 32, 0, 0, 2, 18, 52])]
 [log]
@@ -99,7 +99,7 @@ Iteration 1 of 3
     answer  63 C2
     warning SW 63C2: Warning: counter at 2 (e.g. tries left)
 
-Stopped: a VERIFY failed. It isn't sent again, so the PIN can't be blocked by the run.
+Stopped: a VERIFY failed. It isn't sent again, so the run uses no more of the PIN's tries.
 Result: 1 command, 0 passed, 1 warning, 0 failed
 
 == case 2

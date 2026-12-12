@@ -4,6 +4,8 @@
 //! `--demo`: a simulated reader holding a card that answers a few common commands, and a second
 //! one holding a SAM, to try the window without hardware. It is the tests' fake reader; nothing
 //! here talks to a real reader. `examples/demo.apdu` and `examples/js/` are written for it.
+//! What it answers is made up and belongs to no real card: an AID of no registered provider
+//! (category F of ISO/IEC 7816-5), objects of the private class, ISO/IEC 7816-4's commands.
 
 use crate::card::{IOCTL_CCID_ESCAPE, IOCTL_GET_FEATURE_REQUEST};
 use crate::reader::fake::FakeSystem;
@@ -26,14 +28,14 @@ const CRYPTOGRAM: [u8; 8] = [0x5C, 0x0E, 0x81, 0xF2, 0x39, 0xA7, 0x66, 0x1B];
 pub fn system() -> FakeSystem {
     let f = FakeSystem::with_card(READER, &ATR);
     f.add_reader(SAM_READER, &SAM_ATR);
-    // The SAM computes a cryptogram from the card's challenge...
-    f.answer_in(
-        SAM_READER,
-        &[
-            0x80, 0x8A, 0x00, 0x00, 0x08, 0x3A, 0x91, 0x0C, 0x5E, 0x77, 0x02, 0xD4, 0x18,
-        ],
-        &[&CRYPTOGRAM[..], &[0x90, 0x00]].concat(),
-    );
+    // The SAM computes a cryptogram from the card's challenge (INTERNAL AUTHENTICATE, with or
+    // without Le)...
+    let internal = [
+        0x00, 0x88, 0x00, 0x00, 0x08, 0x3A, 0x91, 0x0C, 0x5E, 0x77, 0x02, 0xD4, 0x18,
+    ];
+    let cryptogram = [&CRYPTOGRAM[..], &[0x90, 0x00]].concat();
+    f.answer_in(SAM_READER, &internal, &cryptogram);
+    f.answer_in(SAM_READER, &[&internal[..], &[0x00]].concat(), &cryptogram);
     // ... that the card accepts (EXTERNAL AUTHENTICATE).
     f.answer(
         &[&[0x00, 0x82, 0x00, 0x00, 0x08][..], &CRYPTOGRAM].concat(),
@@ -41,11 +43,12 @@ pub fn system() -> FakeSystem {
     );
     // SELECT the master file.
     let fci = [
-        0x6F, 0x0F, 0x84, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10, 0xA5, 0x04, 0x50, 0x02,
-        0x44, 0x4D, 0x90, 0x00,
+        0x6F, 0x0E, 0x84, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01, 0xA5, 0x04, 0x50, 0x02, 0x44,
+        0x4D, 0x90, 0x00,
     ];
+    // The application's AID: F0, a proprietary one, then "APDU" and 01.
     let aid = [
-        0x00, 0xA4, 0x04, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x04, 0x10, 0x10,
+        0x00, 0xA4, 0x04, 0x00, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01,
     ];
     f.answer(&[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00], &[0x90, 0x00])
         .answer(
@@ -72,12 +75,15 @@ pub fn system() -> FakeSystem {
         .answer(&[0x00, 0xB2, 0x01, 0x14, 0x00], &record(b'1'))
         .answer(&[0x00, 0xB2, 0x02, 0x14, 0x00], &record(b'2'))
         .answer(&[0x00, 0xB2, 0x03, 0x14, 0x00], &[0x6A, 0x83])
-        // GET DATA: more data waiting (61xx), which GET RESPONSE brings: the ATC.
-        .answer(&[0x80, 0xCA, 0x9F, 0x36, 0x00], &[0x61, 0x05])
+        // GET DATA of a counter, an object of the private class (DF 20): more data waiting
+        // (61xx), which GET RESPONSE brings.
+        .answer(&[0x80, 0xCA, 0xDF, 0x20, 0x00], &[0x61, 0x05])
         .answer(
             &[0x00, 0xC0, 0x00, 0x00, 0x05],
-            &[0x9F, 0x36, 0x02, 0x00, 0x2A, 0x90, 0x00],
+            &[0xDF, 0x20, 0x02, 0x00, 0x2A, 0x90, 0x00],
         )
+        // VERIFY without a PIN asks for the tries left: two.
+        .answer(&[0x00, 0x20, 0x00, 0x80], &[0x63, 0xC2])
         // VERIFY with any PIN (P2 80, 1 to 8 bytes): wrong, two tries left. The demo card
         // never counts down, so it never blocks.
         .respond(|c| {
@@ -102,9 +108,10 @@ pub fn system() -> FakeSystem {
     f
 }
 
-/// A record of the demo card's SFI 2: "Record n" in a template (70, 50), then 90 00.
+/// A record of the demo card's SFI 2: "Record n" in a template of the private class (E1,
+/// holding 50), then 90 00.
 fn record(n: u8) -> Vec<u8> {
-    let mut r = vec![0x70, 0x0A, 0x50, 0x08];
+    let mut r = vec![0xE1, 0x0A, 0x50, 0x08];
     r.extend(b"Record ");
     r.push(n);
     r.extend([0x90, 0x00]);

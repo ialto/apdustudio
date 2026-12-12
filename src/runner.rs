@@ -41,7 +41,7 @@ pub fn time_taken(d: Duration) -> String {
 /// Why a run stopped before its end, when the person stopped it.
 pub const STOPPED_BY_USER: &str = "Stopped: Stop or Esc was pressed.";
 const STOPPED_BY_VERIFY: &str =
-    "Stopped: a VERIFY failed. It isn't sent again, so the PIN can't be blocked by the run.";
+    "Stopped: a VERIFY failed. It isn't sent again, so the run uses no more of the PIN's tries.";
 
 /// Why a run stopped on an answer that counts tries: 63Cx (x tries left) or 6983 (blocked).
 fn stopped_by_counter(sw: &str) -> String {

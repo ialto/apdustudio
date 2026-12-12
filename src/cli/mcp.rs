@@ -8,7 +8,7 @@
 //! (`mcp::channel`): the window serves them with a session of its own, to which it lends its
 //! connection, and the person approves there the commands that don't only read. Without the
 //! window, this program serves them, and only the commands that read go (`mcp::guard`),
-//! with those of `--allow`, unless `--allow-all-commands`.
+//! with those of `--allow`, unless `--dangerously-allow-all-commands`.
 
 use std::io::{self, BufReader};
 use std::path::Path;
@@ -30,7 +30,8 @@ pub(super) fn serve_stdio(a: RunArgs, s: Serving, open: SystemOpener, err: &mut 
         "apdustudio-cli {}: MCP server on standard input and output{}{}",
         crate::app::APP_VERSION,
         if s.all {
-            "; every command goes (--allow-all-commands)"
+            "; without the window, every command goes, one that writes, verifies a PIN or \
+             authenticates too (--dangerously-allow-all-commands): test cards only"
         } else {
             ""
         },
@@ -98,10 +99,69 @@ impl Attaching {
     }
 }
 
+impl Attaching {
+    /// What goes without the window, as `mcp` was started: reading commands, those of
+    /// `--allow` too, or every one.
+    fn without_window(&self) -> String {
+        match (&self.local.permit, &self.local.allowed[..]) {
+            (Permit::All, _) => "every command goes (--dangerously-allow-all-commands): one \
+                                 that writes, verifies a PIN or authenticates too"
+                .into(),
+            (_, []) => "it sends reading commands only".into(),
+            (_, allowed) => format!(
+                "it sends reading commands, and those the person let go with --allow ({}), only",
+                allowed.join(", ")
+            ),
+        }
+    }
+}
+
 impl Tools for Attaching {
     fn client(&mut self, name: &str) {
         if !name.trim().is_empty() {
             self.client = name.trim().to_string();
+        }
+    }
+
+    /// The rule the agent reads (`initialize`), as `mcp` was started: with the window, the
+    /// person approves; without it, `--allow` lets some commands go, and
+    /// `--dangerously-allow-all-commands` every one, which the agent must know.
+    fn guard(&self) -> String {
+        const OTHER: &str = "Any other command (one that writes, verifies a PIN or \
+                             authenticates, whose counters can block a card, or a CCID escape \
+                             command)";
+        const CAREFUL: &str = "Nothing stops a command that writes, verifies a PIN or \
+                               authenticates: a wrong PIN or key counts against the card's \
+                               tries and can block it. Know what each command does before you \
+                               send it, and ask the person when in doubt.";
+        let all = matches!(self.local.permit, Permit::All);
+        let allowed = self.local.allowed.join(", ");
+        match (self.no_window, all, allowed.is_empty()) {
+            (false, false, true) => crate::mcp::ASKED.to_string(),
+            (false, false, false) => format!(
+                "{OTHER} waits for the person's approval in ApduStudio's window. When the \
+                 window isn't open, those the person let go with --allow ({allowed}) go too, \
+                 and any other is refused."
+            ),
+            (false, true, _) => format!(
+                "{OTHER} waits for the person's approval in ApduStudio's window. When the \
+                 window isn't open, every command goes: the person started this server with \
+                 --dangerously-allow-all-commands. {CAREFUL}"
+            ),
+            (true, false, true) => format!(
+                "{OTHER} is refused: this server doesn't use ApduStudio's window, where the \
+                 person would approve it (--no-window, or --demo)."
+            ),
+            (true, false, false) => format!(
+                "{OTHER} is refused, but for those the person let go with --allow \
+                 ({allowed}): this server doesn't use ApduStudio's window, where the person \
+                 would approve the others (--no-window, or --demo)."
+            ),
+            (true, true, _) => format!(
+                "Every other command goes too: the person started this server with \
+                 --dangerously-allow-all-commands, without ApduStudio's window (--no-window, or \
+                 --demo). {CAREFUL}"
+            ),
         }
     }
 
@@ -118,7 +178,8 @@ impl Tools for Attaching {
             if self.attached == Some(true) {
                 r.text = format!(
                     "(ApduStudio's window closed: apdustudio-cli serves the session again, \
-                     with a connection of its own; it sends reading commands only.)\n{}",
+                     with a connection of its own; {}.)\n{}",
+                    self.without_window(),
                     r.text
                 );
             }
@@ -181,7 +242,7 @@ pub(crate) type Ask =
 pub(crate) enum Permit {
     /// Those that read (no window).
     Reading,
-    /// Every one (`--allow-all-commands`).
+    /// Every one (`--dangerously-allow-all-commands`).
     All,
     /// Those that read, and those the person approves (the window).
     Ask(Ask),
@@ -366,7 +427,7 @@ impl Local {
         g
     }
 
-    /// Ok when `cmd` may go: it reads, every command may (`--allow-all-commands`), or the
+    /// Ok when `cmd` may go: it reads, every command may (`--dangerously-allow-all-commands`), or the
     /// person approves it.
     fn allowed(permit: &Permit, reading: &Reading, cmd: &Outgoing) -> Result<(), String> {
         if reading.reading(cmd.target, &cmd.apdu).is_some() {
@@ -378,10 +439,11 @@ impl Local {
             Permit::Reading => {
                 let options = match (cmd.target, &cmd.apdu[..]) {
                     (Target::Card, [cla, ins, ..]) => format!(
-                        "apdustudio-cli mcp --allow \"{cla:02X} {ins:02X}\" lets this one go, \
-                         --allow-all-commands every one"
+                        "apdustudio-cli mcp --allow \"{cla:02X} {ins:02X}\" lets this one go"
                     ),
-                    _ => "apdustudio-cli mcp --allow-all-commands lets every command go".into(),
+                    _ => "apdustudio-cli mcp --dangerously-allow-all-commands lets every command go, a CCID \
+                          escape command too"
+                        .into(),
                 };
                 Err(format!(
                     "ApduStudio didn't send {}, {}: it isn't a reading command.{} Without \

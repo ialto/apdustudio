@@ -41,10 +41,10 @@ export function response(b, command) {
  * object has its value bytes as `value`. `options.tags` names the tags ISO/IEC 7816-4 doesn't,
  * by tag or by template and tag, and says what their values mean:
  *
- *   decode.tlv(data, { tags: { "9F36": "Application transaction counter",
- *                              "A5/88": "SFI of the directory file",
- *                              "82": { name: "AIP", fields: (v) => [...] } },
- *                      reference: "EMV Book 3, annex A" })
+ *   decode.tlv(data, { tags: { "DF20": "Counter",
+ *                              "E1/50": "Record label",
+ *                              "DF21": { name: "Options", fields: (v) => [...] } },
+ *                      reference: "My card's specification, section 4" })
  */
 export function tlv(b, options = {}) {
   const data = bytes(b);
@@ -70,17 +70,17 @@ function kind(v) {
   return typeof v === "object" ? "an object" : typeof v === "string" ? `"${v}"` : String(v);
 }
 
-/** The tags' entries by "9F36" or "A5/88", checked. */
+/** The tags' entries by "DF20" or "A5/88", checked. */
 function dictionary(tags) {
   const out = new Map();
   if (tags === undefined) return out;
   if (tags === null || typeof tags !== "object" || Array.isArray(tags)) {
-    throw new TypeError(`tlv: tags are an object, such as { "9F36": "Application transaction counter" }, not ${kind(tags)}`);
+    throw new TypeError(`tlv: tags are an object, such as { "DF20": "Counter" }, not ${kind(tags)}`);
   }
   for (const [key, e] of Object.entries(tags)) {
     const k = key.replace(/\s+/g, "").toUpperCase();
     if (!/^(?:(?:[0-9A-F]{2}){1,3}\/)?(?:[0-9A-F]{2}){1,3}$/.test(k)) {
-      throw new TypeError(`tlv: tags["${key}"]: a key is a tag in hex ("9F36"), or a template's and a tag ("A5/88")`);
+      throw new TypeError(`tlv: tags["${key}"]: a key is a tag in hex ("DF20"), or a template's and a tag ("A5/88")`);
     }
     const entry = typeof e === "string" ? { name: e } : e;
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {

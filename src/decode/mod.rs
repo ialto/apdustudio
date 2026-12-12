@@ -7,7 +7,7 @@
 //!
 //! Each field says which bytes it covers, what they mean and where the standard defines them.
 //! Values outside what the standards define are said to be so, never guessed. The texts are
-//! written here from the standards' values; none is copied from them.
+//! written here, in our own words, from the standards' values; names follow their terms.
 
 use std::borrow::Cow;
 
@@ -376,8 +376,8 @@ mod tests {
 
     #[test]
     fn contactless_atrs_from_pc_sc_part_3() {
-        // Type A (ATS historical bytes) and type B (ATQB), from a SpringCard reader.
-        let a = [0x3B, 0x85, 0x80, 0x01, 0x20, 0x63, 0xCB, 0x20, 0xC1, 0x6D];
+        // Type A (ATS historical bytes) and type B (ATQB), made up as a reader builds them.
+        let a = [0x3B, 0x84, 0x80, 0x01, 0x80, 0x52, 0x01, 0x02, 0xD4];
         let f = atr(&a);
         assert!(
             find(&f, "Contactless card").meaning.contains("type A"),
@@ -473,8 +473,8 @@ mod tests {
         let f = command(&[0x00, 0xCB, 0x2F, 0x00, 0x02, 0x5C, 0x00]);
         assert_eq!(find(&f, "P1").meaning, "With P2: file identifier 2F00");
         // GET DATA with an even INS: P1-P2 is a tag.
-        let f = command(&[0x00, 0xCA, 0x9F, 0x7F, 0x00]);
-        assert!(find(&f, "P1").meaning.starts_with("Tag 9F7F"));
+        let f = command(&[0x00, 0xCA, 0xDF, 0x21, 0x00]);
+        assert!(find(&f, "P1").meaning.starts_with("Tag DF21"));
         let f = command(&[0x00, 0x0C, 0x03, 0x0D]);
         assert_eq!(find(&f, "INS").meaning, "ERASE RECORD(S)");
         assert_eq!(
@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn command_headers_decode_by_iso_7816_4() {
         let select = [
-            0x00, 0xA4, 0x04, 0x00, 0x07, 0xA0, 0, 0, 0, 0x04, 0x10, 0x10,
+            0x00, 0xA4, 0x04, 0x00, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01,
         ];
         let f = command(&select);
         assert!(find(&f, "CLA").meaning.contains("logical channel 0"));
@@ -498,8 +498,8 @@ mod tests {
         );
         assert_eq!(find(&f, "Body").meaning, "Case 3, short lengths");
         let body = &find(&f, "Body").children;
-        assert_eq!(find(body, "Lc").at.text(&select), "07");
-        assert_eq!(find(body, "Data").at.text(&select), "A0 00 00 00 04 10 10");
+        assert_eq!(find(body, "Lc").at.text(&select), "06");
+        assert_eq!(find(body, "Data").at.text(&select), "F0 41 50 44 55 01");
         assert_eq!(find(&f, "Body").at, Span::None);
         // Case 4 extended: Lc 00 00 02, data, Le 01 00.
         let ext = [0x00, 0x88, 0, 0, 0x00, 0x00, 0x02, 0xAB, 0xCD, 0x01, 0x00];
@@ -520,7 +520,7 @@ mod tests {
         let f = command(&[0xFF, 0xCA, 0x00, 0x00, 0x00]);
         assert!(find(&f, "CLA").meaning.contains("PC/SC part 3"));
         assert_eq!(find(&f, "INS").meaning, "GET DATA: the card's UID");
-        let f = command(&[0x80, 0xCA, 0x9F, 0x36, 0x00]);
+        let f = command(&[0x80, 0xCA, 0xDF, 0x20, 0x00]);
         assert!(find(&f, "CLA").meaning.starts_with("Proprietary"));
         let f = command(&[0x00, 0x20, 0x00, 0x81, 0x02, 0x12, 0x34]);
         assert_eq!(find(&f, "P2").meaning, "Specific reference 1");
@@ -533,17 +533,17 @@ mod tests {
 
     #[test]
     fn the_object_get_data_asked_for_reads_as_ber_tlv() {
-        // 9F36 has no interindustry name: alone, the answer is only bytes.
-        let r = [0x9F, 0x36, 0x02, 0x10, 0x8A, 0x90, 0x00];
+        // DF20, of the private class, has no interindustry name: alone, the answer is only bytes.
+        let r = [0xDF, 0x20, 0x02, 0x10, 0x8A, 0x90, 0x00];
         assert_eq!(find(&response(&r), "Data").meaning, "5 bytes");
-        let f = response_to(Some(&[0x80, 0xCA, 0x9F, 0x36, 0x00]), &r);
+        let f = response_to(Some(&[0x80, 0xCA, 0xDF, 0x20, 0x00]), &r);
         let d = find(&f, "Data");
         assert_eq!(d.meaning, "5 bytes, read as BER-TLV");
         assert_eq!(d.children[0].at, Span::bytes(0, 5));
         // Another tag asked for, or a reader's GET DATA (class FF): not the object asked for.
-        let other = response_to(Some(&[0x80, 0xCA, 0x9F, 0x13, 0x00]), &r);
+        let other = response_to(Some(&[0x80, 0xCA, 0xDF, 0x21, 0x00]), &r);
         assert_eq!(find(&other, "Data").meaning, "5 bytes");
-        let reader = response_to(Some(&[0xFF, 0xCA, 0x9F, 0x36, 0x00]), &r);
+        let reader = response_to(Some(&[0xFF, 0xCA, 0xDF, 0x20, 0x00]), &r);
         assert_eq!(find(&reader, "Data").meaning, "5 bytes");
         // A one-byte tag: P1 00.
         let one = [0x9A, 0x01, 0x07, 0x90, 0x00];

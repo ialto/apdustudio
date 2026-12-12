@@ -63,7 +63,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         title: "Sending a command",
         blocks: &[
             P("Type an APDU in hex in the command line at the bottom; spaces are allowed."),
-            Code("00 A4 04 00 07 A0000000041010"),
+            Code("00 A4 04 00 06 F04150445501"),
             Rows(&[
                 ("Enter, Transmit", "Sends it to the card (SCardTransmit)."),
                 ("Up, Down", "Goes through the commands sent before."),
@@ -74,7 +74,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             P("JS, before the command line, turns it into a console, as in a browser's developer \
                tools: it evaluates JavaScript with the connected card. APDU brings back the APDU \
                line."),
-            Code("let r = reader().send(\"00 84 00 00 08\")\nr.data\nconst intercode = await import(\"calypso/intercode.js\")"),
+            Code("let r = reader().send(\"00 84 00 00 08\")\nr.data\nconst records = await import(\"mycards/records.js\")"),
             List(&[
                 "Enter evaluates; Shift+Enter starts a new line; Up and Down go through the entries.",
                 "The functions of apdustudio, apdustudio/crypto and apdustudio/ui are at hand (reader, bytes, hex, tlv, apdu, expect, aes, rsa, ec, prompt...), and the modules by name: crypto, decode, ui, fs.",
@@ -153,7 +153,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             P("A mistake (an unknown keyword, a digit missing, an expect: with no command) stops \
                the opening and names its line."),
             H("Example"),
-            Code("apdustudio-script 1\n# Read the card's master file.\natr: 3B 88 80 01 00 00 00 00 77 81 80 00 7F\n\nstep: Select the master file\ncard: 00 A4 00 00 02 3F 00\nexpect: 90 00\n\nstep: Select the application\ncard: 00 A4 04 00 07\n      A0 00 00 00 04 10 10\nexpect: 6F *\n\nstep: Verify PIN (template)\ncard: 00 20 00 80 04 <PIN, 4 bytes>\nexpect: 90 00"),
+            Code("apdustudio-script 1\n# Read the card's master file.\natr: 3B 88 80 01 00 00 00 00 77 81 80 00 7F\n\nstep: Select the master file\ncard: 00 A4 00 00 02 3F 00\nexpect: 90 00\n\nstep: Select the application\ncard: 00 A4 04 00 06\n      F0 41 50 44 55 01\nexpect: 6F *\n\nstep: Verify PIN (template)\ncard: 00 20 00 80 04 <PIN, 4 bytes>\nexpect: 90 00"),
         ],
     },
     Topic {
@@ -175,7 +175,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "console.log and its kin, the steps, the checks and the files read or written appear in the exchanges and the report.",
                 "prompt, confirm and choose open a dialog during the run.",
                 "A script reads in its folder, the library folders and its output folder (out/ beside it), and writes in its output folder; elsewhere, it asks.",
-                "Libraries (import \"calypso/intercode.js\") come from the library folders, set in the Script panel.",
+                "Libraries (import \"mycards/records.js\") come from the library folders, set in the Script panel.",
                 "send(command, { decode }) attaches the tree a function decodes from the answer's data: the detail shows it, and r.values gives its values by name. Bits and BitWriter read and write bit fields.",
                 "show(value, title) shows bytes, a tree or a table in the detail; form(title, fields) asks several values in one dialog.",
                 "An error names its file, line and column; Open in goes there with Visual Studio Code, Cursor, Sublime Text, Zed, Notepad++ and the JetBrains IDEs.",
@@ -326,7 +326,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             P("apdustudio-cli, beside ApduStudio, runs scripts without a window, from a terminal \
                or another program, on a test bench. It uses the same runner: a script passes or \
                fails in both alike, and the log has the same layout."),
-            Code("apdustudio-cli run tests.apdu --reader \"Contactless\" --iterations 3 --log run.log\napdustudio-cli run read.js --param aid=A0000000041010 --lib ~/cards --json\napdustudio-cli send \"00 A4 00 00 02 3F 00\" \"00 84 00 00 08\"\napdustudio-cli readers\napdustudio-cli init"),
+            Code("apdustudio-cli run tests.apdu --reader \"Contactless\" --iterations 3 --log run.log\napdustudio-cli run read.js --param aid=F04150445501 --lib ~/cards --json\napdustudio-cli send \"00 A4 00 00 02 3F 00\" \"00 84 00 00 08\"\napdustudio-cli readers\napdustudio-cli init"),
             P("send sends commands typed in hex, one per argument, as a script of their own \
                would: the same report and options, but those for JavaScript and --watch."),
             Rows(&[
@@ -386,9 +386,10 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                INS, to that card, until ApduStudio closes), or Refuse. A .apdu script is asked once, before \
                it runs."),
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
-               commands only, unless --allow \"80 50\" (the commands of a pattern) or \
-               --allow-all-commands. Test cards only: the commands, the answers and what a \
-               script prints reach the agent's model."),
+               commands only, unless --allow \"80 60\" (the commands of a pattern) or \
+               --dangerously-allow-all-commands (every one: the agent is told that nothing \
+               stops a wrong PIN or key). Test cards only: the commands, the answers and what \
+               a script prints reach the agent's model."),
             H("Task prompts"),
             P("A prompt starts a task with its method. Copy one into the agent, changed as you \
                need. A client that lists a server's prompts also offers them as commands, and \

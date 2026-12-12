@@ -25,8 +25,15 @@ use serde_json::{json, Map, Value};
 /// one gets the latest.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// What the agent's model reads first: what ApduStudio is, and its rules.
-pub const INSTRUCTIONS: &str = "\
+/// What the agent's model reads first: what ApduStudio is, and its rules, with `guard` (what
+/// becomes of a command that doesn't only read, as the server was started: `Tools::guard`)
+/// after the reading commands.
+pub fn instructions(guard: &str) -> String {
+    format!("{ABOUT} {guard}{LIBRARIES}")
+}
+
+/// The instructions up to the rule of the commands that don't only read.
+const ABOUT: &str = "\
 ApduStudio sends commands (APDUs) to smart cards through PC/SC, in a session that stays open \
 between your calls: connect to a reader, send commands, run scripts (.apdu, .js), evaluate \
 JavaScript with its API.
@@ -37,10 +44,16 @@ your model.
 Reading commands go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET CHALLENGE and \
 GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET DATA and READ BINARY \
 (class FF), and the commands the person's libraries declare as reading (apdustudio.json) once \
-the person trusts them. Any \
-other command (one that writes, verifies a PIN or authenticates, whose counters can block a \
-card, or a CCID escape command) waits for the person's approval in ApduStudio's window, and \
-is refused when the window isn't open.
+the person trusts them.";
+
+/// What becomes of a command that doesn't only read, by default.
+pub const ASKED: &str = "\
+Any other command (one that writes, verifies a PIN or authenticates, whose counters can block a \
+card, or a CCID escape command) waits for the person's approval in ApduStudio's window, and is \
+refused when the window isn't open.";
+
+/// The instructions after the rule of the commands that don't only read.
+const LIBRARIES: &str = "
 
 ApduStudio stays generic: what a family of cards needs (GlobalPlatform, Calypso, EMV...) lives \
 in JavaScript libraries, in the person's library folders. Use them with import() in eval, or \
@@ -175,6 +188,11 @@ pub struct Watchdog(#[allow(dead_code)] Option<mpsc::Sender<()>>);
 pub trait Tools {
     /// The client said who it is (`initialize`'s `clientInfo`).
     fn client(&mut self, _name: &str) {}
+    /// What becomes of a command that doesn't only read, for the agent's instructions: by
+    /// default the window asks the person, and without it the command is refused.
+    fn guard(&self) -> String {
+        ASKED.to_string()
+    }
     /// Calls the tool `name` with `args`; `cancel` says when the client gives up.
     fn call(&mut self, name: &str, args: &Map<String, Value>, cancel: &Cancel) -> Reply;
     /// A call panicked (a bug): drops what it may have left half done, and says what for
@@ -444,7 +462,7 @@ fn handle(msg: &Value, out: &Output, current: &Current, tools: &mut dyn Tools) {
                         "title": "ApduStudio",
                         "version": crate::app::APP_VERSION,
                     },
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions(&tools.guard()),
                 }),
             );
         }
@@ -556,7 +574,7 @@ pub const TOOLS: &[Tool] = &[
             person's approval in ApduStudio's window, and is refused without the window. \
             With no connection, connects to the first reader.",
         properties: r#"{
-            "command": { "type": "string", "description": "The command in hex, spaces allowed: 00 A4 04 00 07 A0000000041010 00" },
+            "command": { "type": "string", "description": "The command in hex, spaces allowed: 00 A4 04 00 06 F04150445501 00" },
             "to": { "type": "string", "enum": ["card", "reader"], "description": "Default card." },
             "code": { "type": "integer", "description": "An escape command's control code. Default: the one the reader lists." },
             "follow_up": { "type": "boolean", "description": "Send GET RESPONSE after 61xx, and the command again with the right Le after 6Cxx, giving the whole answer. Default true; in ApduStudio's window, as its \"Follow 61xx / 6Cxx\" box says." }
@@ -588,8 +606,8 @@ pub const TOOLS: &[Tool] = &[
             With no connection, connects to the first reader.",
         properties: r#"{
             "script": { "type": "string", "description": "The script's path, best absolute: a relative one is read from the folder ApduStudio was started in." },
-            "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Parameters and answers to questions, by name, as text: { \"aid\": \"A0000000041010\" }" },
-            "readers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The reader of each alias of a script's meta.readers but the first: { \"sam\": \"Identive\" }" },
+            "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Parameters and answers to questions, by name, as text: { \"aid\": \"F04150445501\" }" },
+            "readers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The reader of each alias of a script's meta.readers but the first: { \"sam\": \"SAM\" }" },
             "iterations": { "type": "integer", "minimum": 1, "description": "Default 1." },
             "timeout": { "type": "number", "description": "Seconds before the run stops. Default 300." }
         }"#,

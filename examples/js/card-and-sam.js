@@ -21,7 +21,7 @@ export default function () {
   const challenge = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
 
   step("Have the SAM compute the cryptogram");
-  const cryptogram = sam.send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00").data;
+  const cryptogram = sam.send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00").data;
 
   step("Authenticate to the card");
   card.send(apdu(0x00, 0x82, 0x00, 0x00, cryptogram)).expect("90 00");

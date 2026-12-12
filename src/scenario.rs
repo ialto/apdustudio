@@ -596,12 +596,12 @@ mod tests {
     #[test]
     fn indented_lines_continue_the_line_above() {
         let sc = parse(&script(
-            "step: A long\n  description\ncard: 00 A4 04 00 07\n\tA0 00 00 00 04 10 10\nexpect: 6F\n  *\n",
+            "step: A long\n  description\ncard: 00 A4 04 00 06\n\tF0 41 50 44 55 01\nexpect: 6F\n  *\n",
         ))
         .expect("valid");
         let c = &sc.commands[0];
         assert_eq!(c.description, "A long description");
-        assert_eq!(c.text, "00 A4 04 00 07 A0 00 00 00 04 10 10");
+        assert_eq!(c.text, "00 A4 04 00 06 F0 41 50 44 55 01");
         assert_eq!(c.expected.as_deref(), Some("6F *"));
     }
 

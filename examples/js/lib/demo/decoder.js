@@ -1,7 +1,7 @@
 // @ts-check
 // A registered decoder for the demo card: add it under Decoders in the window, or with
 // --decoder in a terminal. It decodes every exchange, those typed by hand too: the records of
-// SFI 2 and the transaction counter, by the demo card's tags.
+// SFI 2 and the counter, by the demo card's tags.
 import { tlv } from "apdustudio/decode";
 import { DEMO_TAGS } from "./tags.js";
 import { RECORDS } from "./card.js";

@@ -146,6 +146,19 @@ fn the_demo_script_runs_as_the_readme_says() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The first steps, the README's picture and the site's: every command passes on the demo card.
+#[test]
+fn the_first_steps_pass_on_the_demo_card() {
+    let home = folder("first-steps");
+    let (code, out, _) = run(&home, &["run", "examples/first-steps.apdu", "--demo"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Result: 4 commands, 4 passed, 0 failed"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Every example in `examples/js` runs on the demo readers and passes, with what it needs.
 #[test]
 fn every_javascript_example_passes_on_the_demo_readers() {

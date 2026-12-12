@@ -17,6 +17,7 @@ in `rust-toolchain.toml`.
 | `decode/` | The detail's decoding: fields and their text (`mod.rs`), the ATR (`atr.rs`: ISO/IEC 7816-3, historical bytes per 7816-4, PC/SC part 3 contactless), the command header and case and the status word category (`apdu.rs`) |
 | `tlv.rs` | Answer data read as BER-TLV, with the ISO/IEC 7816-4 tag names and codings |
 | `scenario.rs` | The `.apdu` format: reading (with the line of a mistake), writing, hex and answer comparison |
+| `fuzz.rs` | Tests with pseudo-random inputs, from a fixed seed, for what reads a card's, a file's or a person's bytes and text (the ATR, commands and answers, BER-TLV, `.apdu` scripts): nothing may panic |
 | `runner.rs` | A run, one command per step, to the card or the reader, with its report (also the log's layout); JavaScript runs use it to judge and count their commands |
 | `js/` | JavaScript scripts: the engine on its own thread (`engine.rs`), the requests it sends to its host (`host.rs`), the native functions (`native.rs`), the run's accounts (`session.rs`), file permissions (`fs.rs`), the API's modules written in JavaScript (`lib/`) and `apdustudio.d.ts` |
 | `crypto.rs` | DES, TDES, AES, CMAC, ISO/IEC 9797-1 MACs, SHA and HMAC, for `apdustudio/crypto` |
@@ -83,6 +84,19 @@ captures those):
 
 ```sh
 target\release\ApduStudio.exe --demo examples\demo.apdu --theme dark --screenshot shot.png
+```
+
+The README's picture, `docs/screenshot.png`, is `examples/first-steps.apdu` captured this way,
+in the light theme. The window shows the script's path as it was given and the log's folder from
+the settings, so capture it from the `examples` folder, with settings of its own whose log goes
+to `C:\Tools\ApduStudio\ApduStudio.log`, as the Download section suggests; your settings would
+show your folders (Git Bash, the debug build; keep the mouse off the window, where a tooltip
+would show):
+
+```sh
+mkdir -p /tmp/shot/ApduStudio
+printf "version = 1\nlog_file = 'C:\\\\Tools\\\\ApduStudio\\\\ApduStudio.log'\n" > /tmp/shot/ApduStudio/ApduStudio.toml
+cd examples && APPDATA=/tmp/shot ../target/debug/ApduStudio.exe --demo first-steps.apdu --theme light --screenshot ../docs/screenshot.png
 ```
 
 Checks are run locally, before pushing; GitHub's CI minutes are kept for releases:

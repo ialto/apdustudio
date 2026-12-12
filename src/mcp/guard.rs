@@ -6,7 +6,7 @@
 //! those the libraries declare in their `apdustudio.json`:
 //!
 //! ```json
-//! { "reading": [ { "command": "94 B2", "name": "READ RECORD (Calypso, revision 1)" } ] }
+//! { "reading": [ { "command": "84 B2", "name": "READ RECORD (class 84)" } ] }
 //! ```
 //!
 //! `command` is the header's first bytes, CLA and INS, then P1 and P2 if they matter; `?`
@@ -48,7 +48,7 @@ pub struct Declared {
 }
 
 impl Declared {
-    /// The pattern as the settings keep it: "9? B2 ?? 04".
+    /// The pattern as the settings keep it: "8? B2 ?? 04".
     pub fn text(&self) -> String {
         let digit = |mask: u8, value: u8| {
             if mask == 0 {
@@ -97,7 +97,7 @@ pub fn interindustry(cla: u8) -> bool {
     cla < 0x20 || (0x40..0x80).contains(&cla)
 }
 
-/// A command's name for a person: "VERIFY (00 20)", "a command 80 50", "a CCID escape
+/// A command's name for a person: "VERIFY (00 20)", "a command 80 60", "a CCID escape
 /// command".
 pub fn name(target: Target, apdu: &[u8]) -> String {
     if target == Target::Reader {
@@ -114,7 +114,7 @@ pub fn name(target: Target, apdu: &[u8]) -> String {
 
 impl Guard {
     /// The declarations of the libraries in `libs`: each folder's `apdustudio.json`, and
-    /// those of the folders inside it (a library such as `calypso/`), but `out/`, where scripts
+    /// those of the folders inside it (a library such as `mycards/`), but `out/`, where scripts
     /// write. Those whose pattern is in `trusted` are trusted.
     pub fn load(libs: &[PathBuf], trusted: &[String]) -> Guard {
         let mut g = Guard::default();
@@ -249,7 +249,7 @@ fn pattern(text: &str) -> Result<Vec<(u8, u8)>, String> {
     Ok(out)
 }
 
-/// "94 B2" or "9? B2 ?? 04": two to four bytes, `?` for any hex digit but in INS.
+/// "84 B2" or "8? B2 ?? 04": two to four bytes, `?` for any hex digit but in INS.
 fn shape(text: &str) -> Result<Vec<(u8, u8)>, String> {
     let digits: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
     if !digits.len().is_multiple_of(2) || !(4..=8).contains(&digits.len()) {
@@ -292,11 +292,11 @@ mod tests {
         let g = Guard::default();
         let reads = |h: &str| g.reading(Target::Card, &cmd(h));
         assert_eq!(
-            reads("00 A4 04 00 07 A0000000041010 00").as_deref(),
+            reads("00 A4 04 00 06 F04150445501 00").as_deref(),
             Some("SELECT (00 A4)")
         );
         assert!(reads("00 B2 01 0C 00").is_some());
-        assert!(reads("00 CA 9F 17 00").is_some());
+        assert!(reads("00 CA DF 21 00").is_some());
         assert!(reads("00 84 00 00 08").is_some());
         assert!(reads("00 C0 00 00 1A").is_some());
         // Secure messaging and a further channel: still the interindustry class.
@@ -311,9 +311,9 @@ mod tests {
             "00 D6 00 00 01 FF",
             "00 20 00 80 08 3132333435363738",
             "00 88 00 00 08 0102030405060708",
-            "80 CA 9F 7F 00",
-            "94 B2 01 04 1D",
-            "FF 82 00 00 06 FFFFFFFFFFFF",
+            "80 CA DF 21 00",
+            "84 B2 01 04 10",
+            "FF 82 00 00 06 010203040506",
             "00 A4",
         ] {
             assert_eq!(reads(h), None, "{h}");
@@ -324,8 +324,8 @@ mod tests {
             "VERIFY (00 20)"
         );
         assert_eq!(
-            name(Target::Card, &cmd("80 50 00 00 08")),
-            "a command 80 50"
+            name(Target::Card, &cmd("80 60 00 00 08")),
+            "a command 80 60"
         );
         assert_eq!(name(Target::Reader, &[1, 2]), "a CCID escape command");
     }
@@ -398,8 +398,8 @@ mod tests {
         }
         for p in [
             "80 B2",
-            "94 B2",
-            "9? B2",
+            "84 B2",
+            "8? B2",
             "A? B2 ?? 04",
             "20 B2",
             "3F B2",
@@ -413,19 +413,19 @@ mod tests {
     fn libraries_declare_their_reading_commands() {
         let dir = std::env::temp_dir().join(format!("apdustudio-guard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("calypso")).unwrap();
+        std::fs::create_dir_all(dir.join("mycards")).unwrap();
         std::fs::create_dir_all(dir.join("broken")).unwrap();
         std::fs::write(
-            dir.join("calypso").join(FILE_NAME),
+            dir.join("mycards").join(FILE_NAME),
             r#"{ "reading": [
-                { "command": "94 B2", "name": "READ RECORD (Calypso, revision 1)" },
-                { "command": "9? CA 01 ??" }
+                { "command": "84 B2", "name": "READ RECORD (class 84)" },
+                { "command": "8? CA 01 ??" }
             ] }"#,
         )
         .unwrap();
         std::fs::write(
             dir.join("broken").join(FILE_NAME),
-            r#"{ "reading": [ { "command": "94 ?? 00 00" } ] }"#,
+            r#"{ "reading": [ { "command": "84 ?? 00 00" } ] }"#,
         )
         .unwrap();
         // An agent's eval writes out/: what it puts there declares nothing.
@@ -438,18 +438,18 @@ mod tests {
         // Nothing trusted yet: nothing goes, but what is declared is known.
         let g = Guard::load(std::slice::from_ref(&dir), &[]);
         assert_eq!(g.declared.len(), 2);
-        assert_eq!(g.reading(Target::Card, &cmd("94 B2 01 04 1D")), None);
-        let d = g.untrusted(Target::Card, &cmd("94 B2 01 04 1D")).unwrap();
-        assert_eq!(d.text(), "94 B2");
-        assert_eq!(d.file, dir.join("calypso").join(FILE_NAME));
-        assert_eq!(g.declared[1].text(), "9? CA 01 ??");
+        assert_eq!(g.reading(Target::Card, &cmd("84 B2 01 04 10")), None);
+        let d = g.untrusted(Target::Card, &cmd("84 B2 01 04 10")).unwrap();
+        assert_eq!(d.text(), "84 B2");
+        assert_eq!(d.file, dir.join("mycards").join(FILE_NAME));
+        assert_eq!(g.declared[1].text(), "8? CA 01 ??");
         assert!(g
             .untrusted(Target::Card, &cmd("84 D6 00 00 01 00"))
             .is_none());
         assert!(g.untrusted(Target::Card, &cmd("00 B0 00 00 10")).is_none());
         let g = Guard::load(
             std::slice::from_ref(&dir),
-            &["94 B2".to_string(), "9? CA 01 ??".to_string()],
+            &["84 B2".to_string(), "8? CA 01 ??".to_string()],
         );
         assert_eq!(g.declared.len(), 2);
         assert_eq!(g.problems.len(), 1, "{:?}", g.problems);
@@ -460,29 +460,29 @@ mod tests {
         );
         let reads = |h: &str| g.reading(Target::Card, &cmd(h));
         assert_eq!(
-            reads("94 B2 01 04 1D").as_deref(),
-            Some("READ RECORD (Calypso, revision 1)")
+            reads("84 B2 01 04 10").as_deref(),
+            Some("READ RECORD (class 84)")
         );
         assert_eq!(
-            reads("90 CA 01 5F 00").as_deref(),
-            Some("9? CA 01 ?? (declared by calypso)")
+            reads("80 CA 01 5F 00").as_deref(),
+            Some("8? CA 01 ?? (declared by mycards)")
         );
-        assert_eq!(reads("90 CA 02 5F 00"), None);
-        assert_eq!(reads("94 DC 01 04 1D"), None);
+        assert_eq!(reads("80 CA 02 5F 00"), None);
+        assert_eq!(reads("84 DC 01 04 10"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn patterns_say_what_is_wrong() {
-        assert!(pattern("94").unwrap_err().contains("two to four bytes"));
-        assert!(pattern("94 B2 00 00 00")
+        assert!(pattern("84").unwrap_err().contains("two to four bytes"));
+        assert!(pattern("84 B2 00 00 00")
             .unwrap_err()
             .contains("two to four bytes"));
-        assert!(pattern("9G B2")
+        assert!(pattern("8G B2")
             .unwrap_err()
             .contains("G isn't a hex digit"));
-        assert!(pattern("94 B?").unwrap_err().contains("INS must be given"));
-        assert_eq!(pattern("9?B2").unwrap(), vec![(0xF0, 0x90), (0xFF, 0xB2)]);
+        assert!(pattern("84 B?").unwrap_err().contains("INS must be given"));
+        assert_eq!(pattern("8?B2").unwrap(), vec![(0xF0, 0x80), (0xFF, 0xB2)]);
         // ISO/IEC 7816-4 and PC/SC say what their commands do: VERIFY can't be declared, nor
         // UPDATE BINARY in any class, nor PC/SC's LOAD KEYS.
         for h in [

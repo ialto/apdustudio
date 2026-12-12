@@ -6,10 +6,10 @@ import { toNumber, toText } from "apdustudio";
 /** @type {import("apdustudio/decode").TlvOptions} */
 export const DEMO_TAGS = {
   tags: {
-    "70": "Record template",
-    "70/50": { name: "Record label", meaning: (v) => `"${toText(v)}"` },
-    "9F36": {
-      name: "Application transaction counter",
+    "E1": "Record template",
+    "E1/50": { name: "Record label", meaning: (v) => `"${toText(v)}"` },
+    "DF20": {
+      name: "Counter",
       meaning: (v) => String(toNumber(v)),
     },
   },

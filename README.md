@@ -8,7 +8,7 @@ secure messaging, loops, decisions on the card's answers.
 Made by [Ialto](https://ialto.com) and distributed under the Apache License 2.0 (see
 [Licence](#licence)).
 
-![ApduStudio with the demo reader](docs/screenshot.png)
+![ApduStudio after a run of examples/first-steps.apdu on the demo reader](docs/screenshot.png)
 
 ## Try it
 
@@ -35,7 +35,7 @@ Then, with a real reader:
 - [send commands by hand](#the-window), and read their answers decoded;
 - [write a `.apdu` script](#scripts-apdu), a fixed sequence that checks each answer;
 - [write a JavaScript script](#javascript-scripts-js) when commands must be computed;
-- [run scripts from a terminal or CI](#running-scripts-from-a-terminal), with exit codes and JSON lines;
+- [run scripts from a terminal](#running-scripts-from-a-terminal), on a test bench or in its CI, with exit codes and JSON lines;
 - [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval.
 
 ## Download
@@ -117,7 +117,7 @@ What changes from one system to another:
 | `--expert` | A run doesn't check the card's ATR against the script's `atr:` line |
 | `--no-times` | No durations in the log |
 | `--command-buffer N`, `--response-buffer N` | The longest command / answer, 1000–65536 bytes (default 65536) |
-| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/demo.apdu` and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `A0 00 00 00 04 10 10`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN (`63 C2`, two tries left, never fewer), GET DATA `80 CA 9F 36` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. A demo window takes no agent's calls |
+| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. A demo window takes no agent's calls |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
 | `--show approval` | With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it; nothing is sent |
@@ -139,7 +139,7 @@ What changes from one system to another:
   the reader, and selects the next), Stop, iterations. The selected command is edited below the
   table (where it goes, its bytes, the expected answer, its step); Add, Delete, Up and Down
   change the list.
-- **Exchanges** (centre): every command and answer of the session, with its time, channel,
+- **Exchanges** (right): every command and answer of the session, with its time, channel,
   duration, verdict and the meaning of its status word; connections, readings and warnings in
   between. Click an exchange to see its bytes decoded by the standards that define them: the
   command by ISO/IEC 7816-4 (CLA, INS, P1/P2 of the common commands, case, Lc, Le; class FF
@@ -195,8 +195,8 @@ card: 00 A4 00 00 02 3F 00                <- an APDU, sent to the card with SCar
 expect: 90 00                             <- its expected answer
 
 step: Select the application
-card: 00 A4 04 00 07                      <- an indented line continues the one above
-      A0 00 00 00 04 10 10
+card: 00 A4 04 00 06                      <- an indented line continues the one above
+      F0 41 50 44 55 01
 expect: 6F *                              <- ? matches any digit, a final * stops comparing
 
 step: Firmware version
@@ -265,6 +265,8 @@ export default function ({ key }) {
 
 - Each command is judged, counted and reported as a `.apdu` script's. `expect()` and
   `.expect()` stop the run on a failure; `expect.soft()` and `.check()` count it and go on.
+  A failed VERIFY doesn't stop a JavaScript script as it stops a `.apdu` one: the script
+  decides, as `examples/js/verify-pin.js` does by reading the tries left first.
 - The window opens `.js` files: the Script panel shows the description, the parameters (asked in
   a form before the run) and the steps. The script is edited in your editor; ApduStudio reads it
   again when it is saved, and **Open in** goes to the line where a run stopped. The editor is
@@ -313,9 +315,10 @@ later versions add.
 
 ## Running scripts from a terminal
 
-`apdustudio-cli`, shipped beside the window's program, runs scripts without a window: from a
-terminal or another program, on a test bench, in CI. It uses the window's runner, so a script
-passes or fails in both alike, and `--log` writes the same log.
+`apdustudio-cli`, shipped beside the window's program, runs scripts without a window, on the
+machine the readers are plugged into: from a terminal or another program, on a test bench, in a
+CI job that runs on that machine (see below). It uses the window's runner, so a script passes or
+fails in both alike, and `--log` writes the same log.
 
 ```sh
 apdustudio-cli readers                       # the readers, and the card in each (--json too)
@@ -362,21 +365,32 @@ without a value), and every run ends with a `summary` line holding the exit code
 console program of its own because the window's program can't give a terminal its output and
 exit code on Windows. `--version` prints the version and the build.
 
-In continuous integration, the exit code fails the job, and the JSON lines say why. A GitHub
-Actions job on Linux, with the simulated card (a runner with a reader would drop `--demo`):
+In continuous integration, the job runs where the readers are. A hosted runner, such as
+GitHub's, has no reader and no card: the test bench's machine, with its readers and test cards,
+runs the pipeline's own agent (a GitHub Actions self-hosted runner, a GitLab Runner, a Jenkins
+agent), and the jobs that need a card go to it. The exit code fails the job, the JSON lines say
+why, and the log keeps every byte. A GitHub Actions job for a bench whose runner has the label
+`smartcard`, with `apdustudio-cli` on its `PATH`:
 
 ```yaml
 test-card:
-  runs-on: ubuntu-latest
+  runs-on: [self-hosted, smartcard]
+  concurrency: smartcard                 # one job at a time on the bench's card
   steps:
     - uses: actions/checkout@v4
-    - run: sudo apt-get install -y libpcsclite1
-    - run: |
-        curl -sL https://github.com/ialto/apdustudio/releases/latest/download/ApduStudio-linux-x64.tar.gz | tar -xz
-        ./apdustudio-cli run tests/card.apdu --demo --json > run.jsonl
+    - run: >
+        apdustudio-cli run tests/card.js --reader Contactless --no-input
+        --param key=${{ secrets.TEST_KEY }} --json --log run.log > run.jsonl
     - if: failure()
       run: jq -c 'select(.verdict == "failed" or .type == "summary")' run.jsonl
+    - if: always()
+      uses: actions/upload-artifact@v4
+      with: { name: card-run, path: run.log, retention-days: 7 }
 ```
+
+The log holds every command and answer: keep it a short time, with test cards and test keys
+only. On a hosted runner, `--demo` runs a script on the simulated card: it checks that the
+script reads, imports its libraries and runs, not how a card answers.
 
 ## Agents (MCP)
 
@@ -416,7 +430,7 @@ approval: the command isn't sent. Codex CLI asks before the tools that don't onl
 (`connect`, `disconnect`, `send`, `run`, `eval`); `codex exec` can't ask, and refuses them
 unless that table has `default_tools_approval_mode = "approve"`. ApduStudio still guards the
 card: in the window the person approves the commands that don't only read, and without it
-they aren't sent (unless `--allow-all-commands`). Antigravity CLI asks before the first use of a
+they aren't sent (unless `--dangerously-allow-all-commands`). Antigravity CLI asks before the first use of a
 server's tools, except with `-p`, where it can't ask: allow them first with the rule
 `mcp(apdustudio/*)` in `permissions.allow` of its settings. The window names the agent as its
 client introduces itself (Claude Code, antigravity-client, Codex...).
@@ -460,8 +474,8 @@ and sends reading commands only.
 
 | Option of `mcp` | Does |
 |---|---|
-| `--allow CMD` | Without the window, let these commands go too: CLA and INS, then P1 and P2 if they matter, `?` for any hex digit (`--allow "80 50" --allow "8? D6 ?? 01"`); for a session no one watches |
-| `--allow-all-commands` | Without the window, let every command go |
+| `--allow CMD` | Without the window, let these commands go too: CLA and INS, then P1 and P2 if they matter, `?` for any hex digit (`--allow "80 60" --allow "8? D6 ?? 01"`); for a session no one watches |
+| `--dangerously-allow-all-commands` | Without the window, let every command go, one that writes, verifies a PIN or authenticates too: nothing stops a wrong PIN or key, whose tries can block the card. The agent is told so; test cards only |
 | `--no-window` | Serve the agent here even when the window is open (`--demo` does too) |
 | `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
 
@@ -494,7 +508,7 @@ libraries = ['C:\cards\lib']
 # the program JavaScript scripts open in
 editor = 'C:\Program Files\Notepad++\notepad++.exe'
 # the JavaScript modules that decode every exchange
-decoders = ['C:\cards\lib\calypso\decoder.js']
+decoders = ['C:\cards\lib\mycards\decoder.js']
 ```
 
 - The file is written when a setting changes, through a temporary file renamed over the old
@@ -522,7 +536,7 @@ Iteration 1 of 1
     expect  90 00
     failed  byte 1 is 6A, expected 90 (SW 6A83: Record not found)
 
-Result: 6 commands, 4 passed, 1 warning, 1 failed
+Result: 6 commands, 4 passed, 2 failed
 Time: 164 ms in all, 164 ms per iteration
 ```
 
@@ -544,3 +558,7 @@ Copyright 2026 Ialto. ApduStudio is distributed under the Apache License, Versio
 [LICENSE](LICENSE) and [NOTICE](NOTICE). The Ialto name and logo belong to Ialto and aren't
 covered by that licence. The interface's font is under the Ubuntu Font Licence
 (`assets/fonts/UFL.txt`).
+
+Names of card families, products and tools (EMV, Calypso, GlobalPlatform, MIFARE, Windows...)
+are trademarks of their owners, cited only to say what they are; Ialto isn't affiliated with
+them nor endorsed by them. ApduStudio's examples, tests and demo card use made-up values.

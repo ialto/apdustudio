@@ -30,7 +30,7 @@ pub struct Settings {
     /// that decode every exchange.
     pub decoders: Vec<String>,
     /// The commands libraries declare as reading that the person trusts: an agent sends them
-    /// without asking. Their patterns, as `Declared::text` writes them ("9? B2").
+    /// without asking. Their patterns, as `Declared::text` writes them ("8? B2").
     pub trusted_reading: Vec<String>,
     /// The readers chosen for JavaScript scripts' aliases (`meta.readers`): script, alias,
     /// reader; the scripts run last first.
@@ -439,8 +439,8 @@ pub mod tests {
                         PathBuf::from(r"C:\it's\#1"),
                     ],
                     editor: Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe")),
-                    decoders: vec![r"C:\cards\calypso.js".into(), "calypso/decoder.js".into()],
-                    trusted_reading: vec!["94 B2".into(), "9? CA 01 ??".into()],
+                    decoders: vec![r"C:\cards\mycards.js".into(), "mycards/decoder.js".into()],
+                    trusted_reading: vec!["84 B2".into(), "8? CA 01 ??".into()],
                     script_readers: vec![
                         (
                             PathBuf::from(r"C:\cards\sam.js"),

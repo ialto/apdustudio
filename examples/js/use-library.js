@@ -5,7 +5,7 @@
 // (--decoder examples/js/lib/demo/decoder.js, or Decoders in the window), the records are
 // decoded by its tags wherever they come from: typed by hand too.
 import { reader, expect, toText } from "apdustudio";
-import { selectApplication, readRecords, transactionCounter } from "demo/card.js";
+import { selectApplication, readRecords, readCounter } from "demo/card.js";
 
 export const meta = {
   description: "Reads the demo card's records and counter through a library",
@@ -17,7 +17,7 @@ export default function () {
   selectApplication(card);
   const labels = readRecords(card).map((r) => toText(r["Record template"]["Record label"]));
   expect(labels).toEqual(["Record 1", "Record 2"]);
-  const counter = transactionCounter(card);
+  const counter = readCounter(card);
   expect(counter).toBe(42);
-  console.log(`Records: ${labels.join(", ")}; transaction counter: ${counter}`);
+  console.log(`Records: ${labels.join(", ")}; counter: ${counter}`);
 }

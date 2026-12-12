@@ -65,7 +65,7 @@ const CONSOLE: &str = "apdustudio:console";
 /// How a run is set.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Library folders, searched in order for imports such as "calypso/intercode.js".
+    /// Library folders, searched in order for imports such as "mycards/records.js".
     pub libs: Vec<PathBuf>,
     /// The output folder (`--out`); by default `out/` beside the script.
     pub out: Option<PathBuf>,
@@ -1023,10 +1023,10 @@ mod tests {
     fn imports_are_resolved_or_refused_with_a_reason() {
         let dir = std::env::temp_dir().join(format!("apdustudio-resolve-{}", std::process::id()));
         let lib = dir.join("lib");
-        std::fs::create_dir_all(lib.join("calypso")).unwrap();
+        std::fs::create_dir_all(lib.join("mycards")).unwrap();
         std::fs::write(dir.join("helper.js"), "").unwrap();
-        std::fs::write(lib.join("calypso").join("index.js"), "").unwrap();
-        std::fs::write(lib.join("calypso").join("intercode.js"), "").unwrap();
+        std::fs::write(lib.join("mycards").join("index.js"), "").unwrap();
+        std::fs::write(lib.join("mycards").join("records.js"), "").unwrap();
         let base = module_name(&dir.join("main.js"));
         let libs = vec![normalize(&lib)];
         assert_eq!(resolve(&base, "apdustudio", &libs), Ok("apdustudio".into()));
@@ -1050,12 +1050,12 @@ mod tests {
             Ok(module_name(&dir.join("helper.js")))
         );
         assert_eq!(
-            resolve(&base, "calypso", &libs),
-            Ok(module_name(&lib.join("calypso").join("index.js")))
+            resolve(&base, "mycards", &libs),
+            Ok(module_name(&lib.join("mycards").join("index.js")))
         );
         assert_eq!(
-            resolve(&base, "calypso/intercode.js", &libs),
-            Ok(module_name(&lib.join("calypso").join("intercode.js")))
+            resolve(&base, "mycards/records.js", &libs),
+            Ok(module_name(&lib.join("mycards").join("records.js")))
         );
         assert!(resolve(&base, "./nothing.js", &libs)
             .unwrap_err()

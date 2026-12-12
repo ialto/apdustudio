@@ -144,7 +144,7 @@ mod tests {
         let script = root.join("cards").join("read.js");
         let p = Places::new(&script, &[root.join("lib")], None);
         assert!(p.may_read(&p.resolve("keys/k.pem")));
-        assert!(p.may_read(&root.join("lib").join("calypso").join("x.js")));
+        assert!(p.may_read(&root.join("lib").join("mycards").join("x.js")));
         assert!(!p.may_read(&p.resolve("../secret.txt")));
         assert!(!p.may_write(&p.resolve("keys/k.pem")));
         assert!(p.may_write(&p.resolve("out/results.json")));

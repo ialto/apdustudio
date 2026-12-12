@@ -102,7 +102,7 @@ Options of run:
                        here, or a path in the library folders); those set in the window
                        follow
   --no-decoders        Not the decoders set in the window
-  --lib DIR            A library folder, for imports such as \"calypso/intercode.js\";
+  --lib DIR            A library folder, for imports such as \"mycards/records.js\";
                        those set in the window follow
   --watch              Run again each time the script, or a module it imports, is
                        saved; Ctrl+C ends (the log holds the last run)
@@ -116,11 +116,14 @@ Options of run for JavaScript scripts (.js):
                        stops the run
 
 Options of mcp:
-  --allow-all-commands Let every command go (default: only those that read: SELECT,
+  --allow CMD          Let these commands go too, besides those that read (SELECT,
                        READ BINARY, READ RECORD, GET DATA, GET CHALLENGE, GET RESPONSE,
-                       and those the libraries declare in apdustudio.json once trusted)
-  --allow CMD          Let these commands go too: CLA and INS, then P1 and P2 if they
-                       matter, ? for any hex digit (\"80 50\", \"8? D6 ?? 01\"); repeatable
+                       and those the libraries declare in apdustudio.json once trusted):
+                       CLA and INS, then P1 and P2 if they matter, ? for any hex digit
+                       (\"80 60\", \"8? D6 ?? 01\"); repeatable
+  --dangerously-allow-all-commands
+                       Let every command go, one that writes, verifies a PIN or
+                       authenticates too: the agent is told so; test cards only
   --no-window          Serve here even when ApduStudio's window is open (--demo too)
   --lib, --decoder, --no-decoders, --allow-read, --allow-write
                        As for run
@@ -304,8 +307,8 @@ mod tests {
         );
         assert!(a.follow_up && !a.check_atr);
         let spaced: Vec<String> = args(
-            "mcp --lib libs --decoder d.js --allow-read data --allow-all-commands --no-window \
-             --allow 80_50 --allow 8?_D6_??_01",
+            "mcp --lib libs --decoder d.js --allow-read data --dangerously-allow-all-commands --no-window \
+             --allow 80_60 --allow 8?_D6_??_01",
         )
         .into_iter()
         .map(|a| a.replace('_', " "))
@@ -320,7 +323,7 @@ mod tests {
             s,
             Serving {
                 all: true,
-                allow: vec!["80 50".into(), "8? D6 ?? 01".into()],
+                allow: vec!["80 60".into(), "8? D6 ?? 01".into()],
                 no_window: true
             }
         );
@@ -804,7 +807,7 @@ export default function ({ length }) {
         );
         f.answer_in(
             SAM,
-            &[0x80, 0x8A, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8],
+            &[0x00, 0x88, 0x00, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x00],
             &[0xC1, 0x90, 0x00],
         );
         let p = js_file(
@@ -814,7 +817,7 @@ import { reader, apdu } from "apdustudio";
 export const meta = { readers: ["card", "sam"] };
 export default function () {
   const challenge = reader("card").send(apdu(0x00, 0x84, 0x00, 0x00, null, 8)).expect("90 00").data;
-  reader("sam").send(apdu(0x80, 0x8A, 0x00, 0x00, challenge)).expect("90 00");
+  reader("sam").send(apdu(0x00, 0x88, 0x00, 0x00, challenge, 0)).expect("90 00");
 }
 "#,
         );
@@ -824,13 +827,13 @@ export default function () {
             out.contains("card is Test Reader 0, ATR 3B 02 14 50; sam is SAM Reader 1, ATR 3B 8F"),
             "{out}"
         );
-        assert!(out.contains("    sam     80 8A 00 00 08 01"), "{out}");
+        assert!(out.contains("    sam     00 88 00 00 08 01"), "{out}");
         assert!(f.sent_to(SAM).len() == 1);
         // The first alias names the connected card's reader.
         let (code, out, err) = run_line(&f, &p, "--reader card=0 --reader sam=1 --json");
         assert_eq!(code, PASSED, "{out}{err}");
         assert!(
-            out.contains(r#""target":"card","reader":"sam","command":"80 8A 00 00 08"#),
+            out.contains(r#""target":"card","reader":"sam","command":"00 88 00 00 08"#),
             "{out}"
         );
         for (line, why) in [

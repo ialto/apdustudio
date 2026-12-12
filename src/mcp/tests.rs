@@ -424,7 +424,7 @@ fn a_time_limit_cancels_and_says_so() {
     assert_eq!(r, Reply::error("no card"));
 }
 
-/// The example library's declaration reads: GET DATA of its 9Fxx objects reads once trusted.
+/// The example library's declaration reads: GET DATA of its DFxx objects reads once trusted.
 #[test]
 fn the_example_library_declares_its_reading_command() {
     let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/js/lib");
@@ -436,7 +436,7 @@ fn the_example_library_declares_its_reading_command() {
     assert!(g
         .reading(
             crate::scenario::Target::Card,
-            &[0x80, 0xCA, 0x9F, 0x36, 0x00]
+            &[0x80, 0xCA, 0xDF, 0x20, 0x00]
         )
         .is_some());
 }

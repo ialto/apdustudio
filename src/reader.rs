@@ -528,10 +528,10 @@ mod fake_tests {
             ]
         );
         assert_eq!(
-            l.transmit(&[0x80, 0x50, 0, 0], 256),
-            Ok(vec![0x50, 0x90, 0x00])
+            l.transmit(&[0x80, 0x60, 0, 0], 256),
+            Ok(vec![0x60, 0x90, 0x00])
         );
-        assert_eq!(l.transmit(&[0x00, 0x50, 0, 0], 256), Ok(vec![0x6D, 0x00]));
+        assert_eq!(l.transmit(&[0x00, 0x60, 0, 0], 256), Ok(vec![0x6D, 0x00]));
 
         f.fail_next(Op::Transmit, Error::ResetCard);
         assert_eq!(l.transmit(&verify, 256), Err(Error::ResetCard));

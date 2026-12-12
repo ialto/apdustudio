@@ -8,8 +8,8 @@ import { DEMO_TAGS } from "./tags.js";
 
 /** @typedef {import("apdustudio").Reader} Reader */
 
-/** The demo application's name (AID). */
-export const AID = "A0 00 00 00 04 10 10";
+/** The demo application's name (AID): a proprietary one, of no registered provider. */
+export const AID = "F0 41 50 44 55 01";
 
 /** The file of records, by its short identifier (SFI). */
 export const RECORDS = 2;
@@ -45,16 +45,16 @@ export function readRecords(card, sfi = RECORDS) {
 }
 
 /**
- * GET DATA of the application transaction counter (9F36): the card says 61 05, and GET
- * RESPONSE brings it.
+ * GET DATA of the demo card's counter (DF20, an object of the private class): the card says
+ * 61 05, and GET RESPONSE brings it.
  * @param {Reader} card
  */
-export function transactionCounter(card) {
-  const r = card.send(apdu(0x80, 0xca, 0x9f, 0x36, null, 0), {
-    step: "Get the transaction counter",
+export function readCounter(card) {
+  const r = card.send(apdu(0x80, 0xca, 0xdf, 0x20, null, 0), {
+    step: "Get the counter",
     expect: "90 00",
     followUp: true,
     decode: (data) => tlv(data, DEMO_TAGS),
   });
-  return toNumber(r.values?.["Application transaction counter"]);
+  return toNumber(r.values?.["Counter"]);
 }

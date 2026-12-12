@@ -19,7 +19,7 @@ impl ApduStudio {
                 !self.running,
                 egui::TextEdit::singleline(&mut self.command_text)
                     .font(TextStyle::Monospace)
-                    .hint_text("APDU in hex, e.g. 00 A4 04 00 07 A0000000041010")
+                    .hint_text("APDU in hex, e.g. 00 A4 04 00 06 F04150445501")
                     .desired_width((ui.available_width() - buttons_w).max(200.0)),
             );
             if te.changed() {
