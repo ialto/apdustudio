@@ -1,5 +1,5 @@
 // ApduStudio's documentation site, https://ialto.github.io/apdustudio/: Astro and Starlight, built by
-// .github/workflows/pages.yml at each release. The pages come from the repository's Markdown (scripts/sync-docs.mjs,
+// .github/workflows/pages.yml when it is run, apart from the releases. The pages come from the repository's Markdown (scripts/sync-docs.mjs,
 // run before `astro build` and `astro dev`); the home is src/content/docs/index.mdx.
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
@@ -11,7 +11,7 @@ const preview = [
   ['og:image', `${SITE}${BASE}/og.jpg`],
   ['og:image:width', '1200'],
   ['og:image:height', '630'],
-  ['og:image:alt', 'ApduStudio: every APDU, checked and decoded. Its window after a run of a script on the demo card.'],
+  ['og:image:alt', 'ApduStudio, smart card testing over PC/SC: its window after a run of a script on the demo card.'],
 ].map(([property, content]) => ({ tag: 'meta', attrs: { property, content } }));
 
 export default defineConfig({
@@ -29,6 +29,8 @@ export default defineConfig({
       head: preview,
       social: [{ icon: 'github', label: 'GitHub', href: REPO }],
       customCss: ['./src/styles/apdustudio.css'],
+      // Code as code: no terminal window drawn around a shell command
+      expressiveCode: { defaultProps: { frame: 'code' } },
       // The home's head (src/components/Hero.astro); the lines at the foot of every page and the magnifier of the
       // screenshots (src/components/Footer.astro)
       components: { Hero: './src/components/Hero.astro', Footer: './src/components/Footer.astro' },
@@ -43,7 +45,9 @@ export default defineConfig({
           ],
         })),
       ],
-      plugins: [starlightLinksValidator()],
+      // The home's link to its "Try it": that heading comes from the README (src/generated/try-it.md), which the
+      // validator doesn't read, though the page has it
+      plugins: [starlightLinksValidator({ exclude: ['#try-it'] })],
     }),
   ],
 });

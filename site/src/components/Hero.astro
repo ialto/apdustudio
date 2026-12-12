@@ -1,72 +1,12 @@
 ---
-// The home's head, in place of Starlight's hero: on the slate of the icon, what ApduStudio is (the README's first
-// paragraph), the version and the systems, a line to the agents, the actions, then the window itself, laid over the
-// band's lower edge.
+// The home's title, in place of Starlight's hero: a plain heading over the page's text (src/content/docs/index.mdx).
 // Another page with a hero would keep Starlight's own.
 import Default from '@astrojs/starlight/components/Hero.astro';
-import { Icon } from '@astrojs/starlight/components';
-import site from '../generated/site.json';
-import icon from '../generated/icon.svg?url';
-import Shot from './Shot.astro';
 
 const { data } = Astro.locals.starlightRoute.entry;
-const { title = data.title, tagline } = data.hero || {};
-const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const { title = data.title } = data.hero || {};
 const home = ['', 'index'].includes(Astro.locals.starlightRoute.entry.id);
 ---
 
-{
-  home ? (
-    <div class="ax-hero not-content">
-      <div class="ax-hero-copy">
-        <p class="ax-pill">
-          <span class="ax-pill-dot" aria-hidden="true" />
-          <span>Version {site.version}</span>
-          <span aria-hidden="true">·</span>
-          <span>Windows, Linux, macOS</span>
-          <span aria-hidden="true">·</span>
-          <span>Free, Apache 2.0</span>
-        </p>
-        {/* The id of Starlight's page title, which its links "back to the top" aim at */}
-        <h1 id="_top" data-page-title set:html={title} />
-        {tagline && <p class="ax-tagline" set:html={tagline} />}
-        <p class="ax-lead" set:html={site.lead} />
-        <a class="ax-agent-line" href="#agents">
-          <Icon name="comment-alt" />
-          <span>Let an agent explore the card, with your approval</span>
-          <span aria-hidden="true">→</span>
-        </a>
-        <div class="ax-actions">
-          <a class="ax-cta" href="#download">
-            Download
-          </a>
-          <a class="ax-cta ax-cta--ghost" href="#try-it">
-            Try it without a reader
-          </a>
-          <a class="ax-cta ax-cta--ghost" href={`${base}window/`}>
-            Documentation
-          </a>
-        </div>
-      </div>
-      <div class="ax-hero-stage">
-        <figure class="ax-window">
-          <div class="ax-window-bar" aria-hidden="true">
-            <img src={icon} alt="" width="16" height="16" />
-            <span>ApduStudio {site.version} (demo: simulated reader)</span>
-            <span class="ax-window-controls">
-              <i />
-              <i />
-              <i />
-            </span>
-          </div>
-          <Shot
-            name="window"
-            alt="ApduStudio after a run on the demo card: five commands passed on the left, every exchange on the right with the detail of a SELECT decoded"
-          />
-        </figure>
-      </div>
-    </div>
-  ) : (
-    <Default />
-  )
-}
+{/* The id of Starlight's page title, which its links "back to the top" aim at */}
+{home ? <h1 id="_top" class="ax-home-title" data-page-title set:html={title} /> : <Default />}

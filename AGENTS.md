@@ -17,6 +17,12 @@ layout, the tests, the checks, a release) and [README.md](README.md) (what the p
   verifies a PIN or authenticates, or a CCID escape) waits for the person's approval in the
   window, and is refused without it (`src/mcp/guard.rs`, `src/app/agent.rs`). Never widen what
   counts as reading to make something easier. Test cards only.
+- **Made-up values, not a real card's.** An example, a test, the demo card or a screenshot uses
+  values made up for ApduStudio: the AID `F0 41 50 44 55 01` (category F, proprietary), the
+  `DF 20` counter, the RID `A1 23 45 67 89`. Never a real card's ATR, AID, file layout, key or
+  tag, nor the commands or data structures of a specification sold under licence: name a card
+  family to say what it is, no more. What ISO/IEC 7816, PC/SC or BER-TLV define is said in our
+  own words.
 - **One engine.** The window, `apdustudio-cli` and the MCP server share the library
   (`src/lib.rs`, `src/runner.rs`). A feature goes there, not into one of them, so a script that
   passes in the window passes in CI.
@@ -38,6 +44,10 @@ layout, the tests, the checks, a release) and [README.md](README.md) (what the p
   calls of every `apdustudio-cli mcp` of the person on this machine. While agents work here,
   open it with `--demo`, or capture it:
   `target/debug/ApduStudio --demo examples/demo.apdu --theme dark --screenshot shot.png`.
+- **A capture shows what the window holds:** the script's path as it was given, the log's
+  folder from the settings. Capture with settings of their own (`APPDATA` on Windows) and a
+  script opened by its name, as `CONTRIBUTING.md` says for `docs/screenshot.png`, so no folder
+  of yours is published.
 - **Leave `target/release` alone** while an MCP client runs `apdustudio-cli mcp` from it: build
   in debug, or with another `CARGO_TARGET_DIR`.
 - **Golden runs.** `GOLDEN_UPDATE=1 cargo test golden` only when the change is meant, and commit

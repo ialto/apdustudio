@@ -19,10 +19,11 @@ The sync stops, and the build with it, on:
 
 Then `starlight-links-validator` checks every link of the built pages.
 
-The home, `src/content/docs/index.mdx`, is the only page written by hand: it shows what ApduStudio does and why it,
-and points to the pages. What it takes from the repository (the README's first paragraphs and "Try it", the version,
-the release's file names, the examples) comes from `src/generated/`, which the sync writes. Its `.apdu` example is
-`scripts/first-steps.apdu`, the run its screenshot shows.
+The home, `src/content/docs/index.mdx`, is the only page written by hand: what ApduStudio does, who makes it and why,
+each part with what shows it (a screenshot, an example, a run), and links to the pages. What it takes from the
+repository (the README's "Try it", the version and its date in `CHANGELOG.md`, the release's file names) comes from
+`src/generated/`, which the sync writes. Its `.apdu` example is the repository's `examples/first-steps.apdu`, the run
+its screenshot and its terminal show, and the README's picture too.
 
 ## Build
 
@@ -42,11 +43,11 @@ branch's text before it is merged.
 
 `public/screens/` holds the window's screenshots, in both themes, made with the demo reader by
 `scripts/screenshots.mjs`, and `public/og.jpg` the picture a shared link shows. The window and its exchanges show
-`scripts/first-steps.apdu`, a run that passes (`apdustudio-cli` checks it first); the Script panel shows
+`examples/first-steps.apdu`, a run that passes (`apdustudio-cli` checks it first); the Script panel shows
 `examples/demo.apdu`, whose failures show how a run names a difference; the approval is the window's sample
 (`--show approval`), the VERIFY an agent asks for. The same script records
-`src/data/agent-session.json`, the agent's session the home shows: `apdustudio-cli mcp --demo` answers the calls it
-lists (`AGENT_CALLS`), the VERIFY refused since no window is open. Make them again when the window or the MCP server
+`src/data/first-steps-run.txt`, the run of `examples/first-steps.apdu` as `apdustudio-cli` prints it, which the home
+shows. Make them again when the window or the MCP server
 changes, before a release, and look at each one:
 
 ```sh
@@ -60,7 +61,9 @@ scratch folder.
 
 ## Publishing
 
-`.github/workflows/pages.yml` builds the site and publishes it on GitHub Pages when the Release workflow of a
-version tag ends well, so that it documents the released version and its download links find the release's files;
-or by hand (Actions, Pages, Run workflow), for a tag given or a branch. The GitHub links of the pages point to the
-tag.
+`.github/workflows/pages.yml` builds the site and publishes it on GitHub Pages by hand, apart from the releases:
+Actions, Pages, Run workflow, with the branch, tag or commit to publish (`main` when left as it is). Its Markdown and
+its `site/` make the pages, whose GitHub links point to that ref. The home's version, date and downloads are the
+latest release's, which the workflow asks of GitHub (`LATEST_RELEASE`); on one's machine, they are the checkout's
+version and the README's file names. A text written for a version not yet released waits for it: publish `main`
+once the release is out, or the release's tag.

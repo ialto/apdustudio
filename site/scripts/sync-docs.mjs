@@ -318,6 +318,10 @@ for (const { name, piece } of homePieces) {
 }
 outputs.set(join(GENERATED, 'site.json'), `${JSON.stringify(homeData(), null, 2)}\n`);
 
+// The home's example: the repository's run that passes on the demo card, which its screenshots show
+const FIRST_STEPS = 'examples/first-steps.apdu';
+if (!existsSync(join(ROOT, FIRST_STEPS))) problems.push(`${FIRST_STEPS}: missing, and the home shows it`);
+
 if (problems.length) {
   console.error(`The pages can't be written:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
   process.exit(1);
@@ -335,24 +339,27 @@ if (copiedImages.size) {
   for (const [name, abs] of copiedImages) copyFileSync(abs, join(GENERATED, 'images', name));
 }
 copyFileSync(join(ROOT, 'assets/icon.svg'), join(GENERATED, 'icon.svg'));
+copyFileSync(join(ROOT, FIRST_STEPS), join(GENERATED, 'first-steps.apdu'));
 mkdirSync(join(SITE_DIR, 'public'), { recursive: true });
 copyFileSync(join(ROOT, 'assets/icon-small.svg'), join(SITE_DIR, 'public/favicon.svg'));
 
 console.log(`  ${assembled.length} pages from the repository's Markdown, links to GitHub at ${REF}`);
 
-// ---- What the home takes from the repository: the version, the README's first paragraph, the downloads, examples
+// ---- What the home offers: the version and its date, the downloads
 
 function homeData() {
+  // The latest release, as pages.yml asks it of GitHub ({"tag":"v1.2.0","date":"2026-12-12","files":[...]}): the site
+  // is published apart from the releases, and its text may be a branch's, but "Download version X" gives version X.
+  if (process.env.LATEST_RELEASE) return releaseData(JSON.parse(process.env.LATEST_RELEASE));
+  // A build on one's machine: the checkout's version and the README's file names
   const cargo = readFileSync(join(ROOT, 'Cargo.toml'), 'utf8');
   const version = cargo.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1];
   if (!version) throw new Error('Cargo.toml: no version');
 
-  // The README's first paragraph, under its title: what ApduStudio is. The paragraphs after it, pictures left out,
-  // say who makes it and under which licence.
-  const intro = readme.doc.slice(readme.headings[0].index + 1, readme.headings[1].index).map((l) => l.line).join('\n');
-  const paragraphs = intro.trim().split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim());
-  const lead = inlineHtml(paragraphs[0]);
-  const about = paragraphs.slice(1).filter((p) => p && !p.startsWith('![')).map(inlineHtml);
+  // The version's date, from its CHANGELOG heading ("## [1.2.0] - 2026-12-12"): none while it is unreleased
+  const changelog = existsSync(join(ROOT, 'CHANGELOG.md')) ? readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8') : '';
+  const escaped = version.replace(/[.]/g, '\\.');
+  const released = changelog.match(new RegExp(`^## \\[${escaped}\\] - (\\d{4}-\\d{2}-\\d{2})\\s*$`, 'm'))?.[1] ?? null;
 
   // The window's archive for each system, as the README's Download section names them
   const download = section(readme, 'Download');
@@ -367,55 +374,20 @@ function homeData() {
     url: files[system] ? `${REPO}/releases/latest/download/${files[system]}` : `${REPO}/releases/latest`,
   }));
 
-  // The first code block of a README section
-  const firstCode = (name, lang) => {
-    const s = section(readme, name);
-    if (!s) return null;
-    const block = [];
-    let inside = false;
-    for (let i = s.from; i < s.to; i++) {
-      const { line, code } = readme.doc[i];
-      if (!code) {
-        if (inside) break;
-        continue;
-      }
-      if (!inside && line.trim().startsWith('```' + lang)) inside = true;
-      else if (inside && /^\s*```\s*$/.test(line)) break;
-      else if (inside) block.push(line);
-    }
-    return block.length ? block.join('\n') : null;
-  };
-
-  const example = (file) => readFileSync(join(ROOT, file), 'utf8').replace(/\r\n/g, '\n').trimEnd();
-
-  return {
-    version,
-    ref: REF,
-    repo: REPO,
-    lead,
-    about,
-    downloads,
-    examples: {
-      js: { file: 'examples/js/challenge-mac.js', code: example('examples/js/challenge-mac.js') },
-      cli: firstCode('Running scripts from a terminal', 'sh'),
-    },
-  };
+  return { version, released, ref: REF, repo: REPO, downloads };
 }
 
-/** A line of Markdown as HTML: code, links (rewritten as on a page), strong, emphasis. */
-function inlineHtml(md) {
-  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const parts = md.split(/(`+[^`]*`+)/);
-  return parts
-    .map((p) => {
-      if (/^`/.test(p)) return `<code>${esc(p.replace(/^`+|`+$/g, ''))}</code>`;
-      return esc(p)
-        .replace(LINK, (whole, bang, label, target) => {
-          const r = resolveLink(target, 'README.md', '', label);
-          return `<a href="${r.url}">${label}</a>`;
-        })
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em>$1</em>');
-    })
-    .join('');
+/** The home's data from a release: its version, its date, and the window's file for each system among its files. */
+function releaseData({ tag, date, files }) {
+  const version = tag.replace(/^v/, '');
+  const downloads = ['windows', 'macos', 'linux'].map((system) => {
+    const file = files.find((f) => new RegExp(`^ApduStudio-${system}-[a-z0-9]+\\.(?:zip|tar\\.gz|exe)$`).test(f)) ?? null;
+    if (!file) problems.push(`release ${tag}: no window's file for ${system}`);
+    return {
+      system,
+      file,
+      url: file ? `${REPO}/releases/download/${tag}/${file}` : `${REPO}/releases/tag/${tag}`,
+    };
+  });
+  return { version, released: date, ref: REF, repo: REPO, downloads };
 }
