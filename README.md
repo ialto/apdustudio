@@ -6,7 +6,8 @@ are fixed sequences (`.apdu`) or JavaScript (`.js`) when commands must be comput
 secure messaging, loops, decisions on the card's answers.
 
 Made by [Ialto](https://ialto.com) and distributed under the Apache License 2.0 (see
-[Licence](#licence)).
+[Licence](#licence)). The documentation is also a site:
+[ialto.github.io/apdustudio](https://ialto.github.io/apdustudio/).
 
 ![ApduStudio after a run of examples/first-steps.apdu on the demo reader](docs/screenshot.png)
 

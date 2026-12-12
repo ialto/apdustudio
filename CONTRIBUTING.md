@@ -118,6 +118,7 @@ Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `m
 | `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes |
 | `ci.yml` | By hand: Actions, CI, Run workflow | The checks on Windows and Linux; macOS and the builds if ticked |
 | `build.yml` | By hand: Actions, Build, Run workflow | The three builds, kept as the run's artifacts for 90 days |
+| `pages.yml` | By hand: Actions, Pages, Run workflow, with the branch, tag or commit to publish | The documentation site on GitHub Pages, from that ref's Markdown and `site/`; its home offers the latest release ([site/README.md](site/README.md)) |
 
 Linux is built in an AlmaLinux 8 container, so the executable needs glibc 2.28 at most;
 `.github/scripts/check-linux-abi.sh` refuses a build that needs a newer glibc or links a library
@@ -140,6 +141,8 @@ the run's `screenshot-*` artifacts, kept for a week.
    workflow checks and builds, then creates the release, with the builds and the notes. It
    refuses a tag that doesn't match `Cargo.toml`, or that already has a release: don't publish
    one from GitHub's Releases page, which creates the tag along with an empty release.
+4. Once the release is out, publish the site (Actions, Pages, Run workflow, `main`): its home
+   then offers the new version.
 
 The release holds the three archives and `SHA256SUMS.txt`, their SHA-256.
 
