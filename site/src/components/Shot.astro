@@ -1,0 +1,31 @@
+---
+// A screenshot of the window in both themes, the reader's one shown, enlarged on a click (Footer.astro). The pictures
+// are scripts/screenshots.mjs's, in public/screens/. Both load lazily: the other theme's picture, hidden, is never
+// downloaded, and the size given keeps the page from moving while the shown one comes.
+import { join } from 'node:path';
+import sharp from 'sharp';
+
+interface Props {
+  name: string;
+  alt: string;
+  class?: string;
+}
+
+const { name, alt, class: className } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const pictures = await Promise.all(
+  (['light', 'dark'] as const).map(async (theme) => {
+    const file = `screens/${name}-${theme}.webp`;
+    const { width, height } = await sharp(join(process.cwd(), 'public', file)).metadata();
+    return { theme, src: `${base}${file}`, width, height };
+  }),
+);
+---
+
+<span class:list={['ax-shot-pair', className]}>
+  {
+    pictures.map(({ theme, src, width, height }) => (
+      <img class={`ax-${theme}`} src={src} alt={alt} width={width} height={height} loading="lazy" decoding="async" />
+    ))
+  }
+</span>

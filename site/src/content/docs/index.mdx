@@ -1,0 +1,150 @@
+---
+title: ApduStudio
+description: 'ApduStudio tests smart cards through PC/SC, on Windows, Linux and macOS: send APDUs, read every answer decoded, run scripts that check each one, in the window, a terminal or CI.'
+head:
+  - tag: title
+    content: 'ApduStudio: smart card testing over PC/SC'
+  # A shared link presents a site, not an article
+  - tag: meta
+    attrs:
+      property: og:type
+      content: website
+template: splash
+prev: false
+next: false
+pagefind: false
+# The title is src/components/Hero.astro's; the rest of the page is below
+hero:
+  title: 'Smart card testing over PC/SC'
+---
+
+{/* The home, written for the visitor: what ApduStudio does, who makes it and why, then each part with what shows it
+    (a screenshot, an example, a run), how to try it and where to get it. The text of the documentation stays in the
+    repository's Markdown: this page takes from it the README's "Try it" and points to the pages written from it; the
+    version, its date and its files are the latest release's. */}
+
+import { Code } from '@astrojs/starlight/components';
+import Downloads from '../../components/home/Downloads.astro';
+import Shot from '../../components/Shot.astro';
+import site from '../../generated/site.json';
+import { Content as TryIt } from '../../generated/try-it.md';
+import firstSteps from '../../generated/first-steps.apdu?raw';
+import firstRun from '../../data/first-steps-run.txt?raw';
+
+export const released =
+  site.released &&
+  new Date(`${site.released}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+<div class="ax-intro">
+
+ApduStudio connects to a card through any PC/SC reader, sends APDUs, decodes each answer by ISO/IEC 7816 and keeps a
+log of everything sent and received. A test you repeat becomes a script: a list of commands with the answers you
+expect, or JavaScript when a command depends on what the card said before.
+
+It runs on Windows, Linux and macOS, as a window and as a command-line program. [Ialto](https://ialto.com) develops it
+and publishes it under the [Apache 2.0 licence](/apdustudio/contributing/#licence).
+
+</div>
+
+<figure class="ax-origin not-content">
+  <blockquote>
+    <p>
+      I have worked with smart cards for thirty years and used many tools along the way. I took advantage of what
+      today's AI agents can do, Claude in this case, to design and build a versatile tool for everyone who works in
+      this field. I hope it meets your needs. Tell me what you think in <a href={`${site.repo}/issues`}>the issues</a>,
+      and feel free to <a href="/apdustudio/contributing/">contribute</a>: ApduStudio is open source.
+    </p>
+  </blockquote>
+  <figcaption>Jean-Pierre Fortune, founder of Ialto</figcaption>
+</figure>
+
+<div class="ax-actions not-content">
+  <a class="ax-button" href="#download">Download version {site.version}</a>
+  <a href="#try-it">Try the demo first, without a reader</a>
+</div>
+
+<p class="ax-small">
+  {released ? `Released ${released}` : `Version ${site.version}`} for Windows x64, Linux x64 and macOS on Apple silicon.
+</p>
+
+<figure class="ax-figure">
+  <Shot
+    name="window"
+    alt="ApduStudio's window after a run on the demo card: the script's four commands passed on the left, the exchanges on the right, and a SELECT decoded field by field"
+  />
+  <figcaption>
+    The window after running <code>first-steps.apdu</code>, shown below, on the simulated reader. The SELECT is decoded
+    field by field.
+  </figcaption>
+</figure>
+
+## Reading the exchanges
+
+Select an exchange and the detail explains it byte by byte: the instruction, what P1 and P2 select, what the status
+word means. An ATR is read interface byte by interface byte, and an answer in BER-TLV unfolds object by object. Point at
+a line and the bytes it covers are highlighted. Press <kbd>F1</kbd> and the help opens beside your work.
+
+ApduStudio itself knows ISO/IEC 7816 and PC/SC, and nothing proprietary. What a family of cards adds comes from your own
+JavaScript libraries, in a folder you choose.
+
+[More about the window](/apdustudio/window/)
+
+<div class="ax-two">
+  <div>
+
+## Scripts that check each answer
+
+A `.apdu` script lists commands, each with the answer it expects: `??` matches any byte and a final `*` stops
+comparing. When an answer differs, the report names the byte. A VERIFY that fails stops the run, so the PIN isn't
+presented a second time.
+
+Some tests can't be written in advance: a cryptogram computed from a challenge, a session key, a loop over records.
+Those are written in JavaScript, with DES, AES, CMAC, SHA-2, RSA and elliptic curves built in.
+
+[.apdu scripts](/apdustudio/apdu-scripts/) · [JavaScript scripts](/apdustudio/js-scripts/) · [API reference](/apdustudio/js-api/)
+
+  </div>
+  <div>
+    <p class="ax-label">first-steps.apdu, for the demo card</p>
+    <Code code={firstSteps.replace(/\r\n/g, '\n').trimEnd()} lang="yaml" frame="none" wrap />
+  </div>
+</div>
+
+## On a test bench, and in its CI
+
+`apdustudio-cli` runs the same scripts without the window, with the same runner, on the machine the readers are
+plugged into: a script that passes by hand passes on the bench. For continuous integration, that machine runs the
+pipeline's agent (a self-hosted runner for GitHub Actions, a GitLab Runner, a Jenkins agent), since a hosted runner has
+no reader. The exit code fails the job, the JSON lines say why, and the log keeps every byte. The run below is the
+script above, on the simulated reader:
+
+<Code code={`$ apdustudio-cli run first-steps.apdu --demo\n${firstRun.replace(/\r\n/g, '\n').trimEnd()}`} lang="txt" frame="none" />
+
+[Command line](/apdustudio/cli/)
+
+## Agents, with your approval
+
+ApduStudio is also an MCP server. Claude Code, Codex, Gemini CLI or VS Code can list the readers, send commands and run
+scripts in a session that stays open between their calls. Commands that only read go straight to the card. A command
+that writes, verifies a PIN or authenticates waits for you in the window; with no window open, it is refused.
+
+<figure class="ax-figure ax-figure--narrow">
+  <Shot
+    name="approval"
+    alt="ApduStudio's window asks: an agent wants to send 00 20 00 80 04 31 32 33 34, VERIFY (00 20), which doesn't only read. The buttons: Send, Allow VERIFY (00 20) for the session, Refuse."
+  />
+  <figcaption>An agent asked to present a PIN: ApduStudio waits for your answer.</figcaption>
+</figure>
+
+Use test cards: the commands, the answers and whatever a script prints reach the agent's model.
+[Set up an agent](/apdustudio/agents/)
+
+<TryIt />
+
+## Download
+
+<Downloads />
+
+Each archive holds the window (`ApduStudio`) and the command line (`apdustudio-cli`), with the examples. The files
+aren't signed: `SHA256SUMS.txt` gives their checksums, and [the download page](/apdustudio/download/) says what each
+system asks the first time. You can also [build ApduStudio yourself](/apdustudio/build/).

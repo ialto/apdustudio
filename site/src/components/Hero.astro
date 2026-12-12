@@ -1,0 +1,12 @@
+---
+// The home's title, in place of Starlight's hero: a plain heading over the page's text (src/content/docs/index.mdx).
+// Another page with a hero would keep Starlight's own.
+import Default from '@astrojs/starlight/components/Hero.astro';
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title } = data.hero || {};
+const home = ['', 'index'].includes(Astro.locals.starlightRoute.entry.id);
+---
+
+{/* The id of Starlight's page title, which its links "back to the top" aim at */}
+{home ? <h1 id="_top" class="ax-home-title" data-page-title set:html={title} /> : <Default />}

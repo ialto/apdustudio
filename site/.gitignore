@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.astro/
+# Written by scripts/sync-docs.mjs from the repository's Markdown: the home (index.mdx) is the only page by hand
+/src/content/docs/*
+!/src/content/docs/index.mdx
+/src/generated/
+/public/favicon.svg
