@@ -1,0 +1,66 @@
+# The documentation site, https://ialto.github.io/apdustudio/: built from the repository's Markdown
+# (site/, Astro and Starlight) and published on GitHub Pages once a release is out: when the Release
+# workflow of a version tag (vX.Y.Z) ends well, so that the site documents the released version and
+# its download links find the release's files. Run workflow publishes it by hand: the tag given, or
+# the branch chosen. The build stops on a link to a page or a heading that doesn't exist.
+#
+# Once, in the repository's settings: Pages, Source "GitHub Actions". Both triggers run on the
+# default branch, which the github-pages environment allows: no rule to add for the tags. GitHub
+# starts a workflow_run workflow only from the default branch's copy of this file.
+name: Pages
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to publish (vX.Y.Z); empty for the branch chosen above
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer one waits rather than cutting the running one short.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the site
+    # After Release, only when it ended well: the release and its files exist. Release runs on
+    # version tags only, which only the maintainers push: the code checked out is theirs.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      # The tag the site documents, which its GitHub links point to (site/scripts/sync-docs.mjs).
+      # For a run started by a tag, workflow_run's head_branch is the tag's name.
+      DOCS_REF: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit Release built, or the tag given; empty: the branch the run is on
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.tag }}
+      # npm install, then npm run build in site/ (the pages written from the Markdown, then astro build),
+      # and dist/ uploaded as the Pages artifact.
+      - uses: withastro/action@v6
+        with:
+          path: site
+          node-version: 22
+
+  deploy:
+    name: publish on GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

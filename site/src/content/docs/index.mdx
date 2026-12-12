@@ -1,0 +1,182 @@
+---
+title: ApduStudio
+description: 'ApduStudio tests smart cards through PC/SC, on Windows, Linux and macOS: send APDUs, read every answer decoded, run scripts that check each one, in the window, a terminal or CI.'
+head:
+  - tag: title
+    content: 'ApduStudio: every APDU, checked and decoded'
+  # A shared link presents a site, not an article
+  - tag: meta
+    attrs:
+      property: og:type
+      content: website
+template: splash
+prev: false
+next: false
+pagefind: false
+# The head is src/components/Hero.astro: the README's first paragraph, the version and the actions come from the
+# repository (src/generated/site.json)
+hero:
+  title: 'Every APDU, <em>checked and decoded.</em>'
+---
+
+{/* The home, written for the visitor: what ApduStudio does and why it, the agents second (what is newest, shown with
+    the safety that goes with it), then how to try it and get it. The text of
+    the documentation stays in the repository's Markdown: this page shows it (the README's "Try it" and who makes
+    ApduStudio, the examples, the file names of the releases) and points to the pages written from it. */}
+
+import { Code, Icon } from '@astrojs/starlight/components';
+import Feature from '../../components/home/Feature.astro';
+import Downloads from '../../components/home/Downloads.astro';
+import AgentSession from '../../components/home/AgentSession.astro';
+import Shot from '../../components/Shot.astro';
+import site from '../../generated/site.json';
+import { Content as TryIt } from '../../generated/try-it.md';
+import firstSteps from '../../../scripts/first-steps.apdu?raw';
+
+## Why ApduStudio
+
+<div class="ax-why not-content">
+  <div class="ax-why-item">
+    <span class="ax-why-icon"><Icon name="magnifier" /></span>
+    <h3>Read by the standards</h3>
+    <p>Commands, status words, the ATR and BER-TLV answers are decoded as ISO/IEC 7816 defines them; your libraries add what a family of cards needs.</p>
+  </div>
+  <div class="ax-why-item">
+    <span class="ax-why-icon"><Icon name="comment-alt" /></span>
+    <h3>An agent explores, you approve</h3>
+    <p>Claude Code, Codex, Gemini CLI or VS Code work with the card over MCP: reading commands go at once, any other waits for your answer.</p>
+  </div>
+  <div class="ax-why-item">
+    <span class="ax-why-icon"><Icon name="rocket" /></span>
+    <h3>From the bench to CI</h3>
+    <p>The window, the command line and an agent run the same scripts with the same runner: a script that passes by hand passes in CI.</p>
+  </div>
+  <div class="ax-why-item">
+    <span class="ax-why-icon"><Icon name="download" /></span>
+    <h3>Nothing else to install</h3>
+    <p>No Python, no Java, no runtime: one archive per system holds the window and the command line.</p>
+  </div>
+</div>
+
+{site.about.length > 0 && <p class="ax-about"><Fragment set:html={site.about.join(' ')} /></p>}
+
+## From the first command to the test bench
+
+<div class="ax-features">
+
+<Feature eyebrow="The window" icon="window">
+
+### Every byte, read the way the standards define it
+
+Click an exchange: the command is decoded by ISO/IEC 7816-4, its status word named, the ATR read by ISO/IEC 7816-3,
+an answer in BER-TLV shown object by object. **Find** a string of bytes, keep **Problems only**, copy what the detail
+decodes.
+
+[The window](/apdustudio/window/)
+
+<Fragment slot="visual">
+  <div class="ax-frame"><Shot name="exchanges" alt="The exchanges of a run, each answer judged, and the detail of a SELECT decoded field by field" /></div>
+</Fragment>
+
+</Feature>
+
+</div>
+
+<section class="ax-agents not-content" id="agents" aria-labelledby="agents-title">
+  <div class="ax-agents-inner">
+    <div class="ax-agents-head">
+      <div class="ax-agents-text">
+        <p class="ax-agents-eyebrow"><Icon name="comment-alt" /> Agents (MCP)</p>
+        <h2 id="agents-title">An agent explores the card. You decide what it sends.</h2>
+        <p>Claude Code, Codex, Gemini CLI, VS Code or Claude Desktop starts <code>apdustudio-cli mcp</code> and works with the card in your reader, in a session that stays open between its calls: it lists the readers, connects, sends commands, runs scripts and writes libraries against a test card.</p>
+        <p class="ax-agents-link"><a href="/apdustudio/agents/">Set up an agent</a></p>
+      </div>
+      <ul class="ax-agents-points">
+        <li><strong>Reading commands go at once.</strong> SELECT, READ BINARY, READ RECORD, GET DATA, GET CHALLENGE and GET RESPONSE, and those your libraries declare as reading.</li>
+        <li><strong>Any other waits for you.</strong> A command that writes, verifies a PIN or authenticates waits in the window: Send, Allow for the session, or Refuse. Without the window, it isn't sent.</li>
+        <li><strong>Test cards only.</strong> The commands, the answers and what a script prints, keys included, reach the agent's model.</li>
+      </ul>
+    </div>
+    <AgentSession request="Connect to the demo card, select the application A0 00 00 00 04 10 10, then verify the PIN 1234." />
+    <div class="ax-approval">
+      <div class="ax-approval-text">
+        <h3>With the window open, the VERIFY waits for you.</h3>
+        <p>No window was open for the session above, so ApduStudio refused the VERIFY. With ApduStudio's window open, the same call asks you: send it once, allow VERIFY to this card until ApduStudio closes, or refuse it.</p>
+      </div>
+      <div class="ax-frame"><Shot name="approval" alt="ApduStudio's window asks: an agent wants to send 00 20 00 80 04 31 32 33 34, VERIFY (00 20), which doesn't only read. The buttons: Send, Allow VERIFY (00 20) for the session, Refuse." /></div>
+    </div>
+  </div>
+</section>
+
+<div class="ax-features">
+
+<Feature eyebrow=".apdu scripts" icon="document" reverse>
+
+### Scripts that check each answer
+
+A fixed sequence of commands, each with the answer it expects: `?` matches any digit, a final `*` stops comparing. A
+difference names the byte, a failed VERIFY stops the run before a wrong PIN is presented again, and the log keeps
+everything sent and received. The window at the top of this page ran this one.
+
+[.apdu scripts](/apdustudio/apdu-scripts/)
+
+<Fragment slot="visual">
+  <Code code={firstSteps.replace(/\r\n/g, '\n').trimEnd()} lang="yaml" title="first-steps.apdu" wrap />
+</Fragment>
+
+</Feature>
+
+<Feature eyebrow="JavaScript" icon="puzzle">
+
+### Compute what can't be written in advance
+
+Cryptograms, secure messaging, loops, decisions on the card's answers: a JavaScript script computes them, with DES,
+AES, CMAC, SHA, RSA and elliptic curves built in. What a family of cards needs (GlobalPlatform, Calypso, EMV...) lives
+in libraries your scripts import.
+
+[JavaScript scripts](/apdustudio/js-scripts/) · [API reference](/apdustudio/js-api/)
+
+<Fragment slot="visual">
+  <Code code={site.examples.js.code} lang="js" title={site.examples.js.file} wrap />
+</Fragment>
+
+</Feature>
+
+<Feature eyebrow="Command line" icon="laptop" reverse>
+
+### The same runs on a test bench or in CI
+
+`apdustudio-cli` runs scripts without the window, with its runner: a script passes or fails in both alike. It prints
+the report as it goes, writes the same log, gives JSON lines to other programs, and its exit code says how the run
+went.
+
+[Command line](/apdustudio/cli/)
+
+<Fragment slot="visual">
+  {site.examples.cli && <Code code={site.examples.cli} lang="sh" title="Terminal" wrap />}
+</Fragment>
+
+</Feature>
+
+</div>
+
+<div class="ax-band not-content">
+  <div class="ax-band-inner">
+    <div class="ax-band-text">
+      <h2>Help, one key away</h2>
+      <p>Press <kbd>F1</kbd>: the help opens beside your work, with a topic list and a search box. It covers each part of the window, the CCID escape, the readings, the script format and the expected answers, the log file, the settings, the options and the keys.</p>
+    </div>
+    <div class="ax-frame"><Shot name="help" alt="ApduStudio's help: its topics on the left, a search box, and the overview of the window" /></div>
+  </div>
+</div>
+
+<div class="ax-try"><TryIt /></div>
+
+## Download
+
+The latest release on GitHub, for each system: each archive holds both programs, the window (`ApduStudio`) and the
+command line (`apdustudio-cli`), with the examples. None of the files is signed: [Download](/apdustudio/download/)
+tells how to check them and what each system asks at the first start; [Build and run](/apdustudio/build/) how to build
+your own.
+
+<Downloads />

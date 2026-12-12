@@ -1,0 +1,57 @@
+---
+// Starlight's footer (previous and next page), then the lines every page carries, and the magnifier of the
+// screenshots.
+import Default from '@astrojs/starlight/components/Footer.astro';
+import site from '../generated/site.json';
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+---
+
+<Default><slot /></Default>
+<div class="ax-footer">
+  <p>
+    ApduStudio {site.version} is made by <a href="https://ialto.com">Ialto</a> and distributed under the Apache License 2.0.
+  </p>
+  <p>
+    <a href={base}>Home</a> · <a href={`${base}download/`}>Download</a> · <a href={`${base}changelog/`}>Changelog</a> ·
+    <a href={`${site.repo}/issues`}>Issues</a> · <a href={site.repo}>Source on GitHub</a>
+  </p>
+</div>
+
+<script>
+  // A screenshot enlarged on a click, or with Enter or Space, in a native dialog: Escape, a click or "Close" closes
+  // it, and the focus goes back to the screenshot.
+  const shots = document.querySelectorAll<HTMLImageElement>('.ax-shot img, .ax-shot-pair img');
+  if (shots.length > 0 && typeof HTMLDialogElement === 'function') {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'ax-zoom';
+    dialog.setAttribute('aria-label', 'Enlarged screenshot');
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'ax-zoom-close';
+    close.textContent = 'Close';
+    const large = document.createElement('img');
+    large.decoding = 'async';
+    dialog.append(close, large);
+    document.body.append(dialog);
+
+    const open = (shot: HTMLImageElement) => {
+      large.src = shot.currentSrc || shot.src;
+      large.alt = shot.alt;
+      dialog.showModal();
+    };
+    for (const shot of shots) {
+      shot.tabIndex = 0;
+      shot.setAttribute('role', 'button');
+      shot.setAttribute('aria-label', `Enlarge: ${shot.alt}`);
+      shot.addEventListener('click', () => open(shot));
+      shot.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open(shot);
+        }
+      });
+    }
+    dialog.addEventListener('click', () => dialog.close());
+  }
+</script>
