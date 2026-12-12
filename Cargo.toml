@@ -1,6 +1,6 @@
 [package]
 name = "apdu-studio"
-version = "1.6.0"
+version = "1.2.0"
 edition = "2021"
 description = "ApduStudio - PC/SC smart card test utility"
 authors = ["Ialto"]

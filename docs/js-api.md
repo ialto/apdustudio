@@ -1,6 +1,6 @@
 # JavaScript scripts: reference
 
-The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.6.0). `apdustudio.d.ts`
+The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.2.0). `apdustudio.d.ts`
 declares the same API with types: `apdustudio-cli init` writes it beside your scripts (see
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
@@ -82,7 +82,7 @@ answers both: a question's name is `options.name`, or its label.
 import { reader, apdu, bytes, hex, tlv, step, expect } from "apdustudio";
 ```
 
-`version` is ApduStudio's version (`"1.6.0"`), `api` the API's (`1`): a library that needs a
+`version` is ApduStudio's version (`"1.2.0"`), `api` the API's (`1`): a library that needs a
 newer one can say so.
 
 ### Bytes

@@ -5,7 +5,7 @@
 
 import * as native from "apdustudio:native";
 
-/** ApduStudio's version, such as "1.3.0". */
+/** ApduStudio's version, such as "1.2.0". */
 export const version = native.version();
 /** The version of this API: a script's `meta.api` may not be higher. */
 export const api = native.api();

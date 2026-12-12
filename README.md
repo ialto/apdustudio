@@ -162,7 +162,7 @@ What changes from one system to another:
 - **Help** (F1, or `?` at the top right): a window beside the work, with a topic list and a
   search box. It covers each part of the window, the CCID escape, the readings, the script
   format and the expected answers, the log file, the settings, the options and the keys, and
-  shows the version. Its text is data in `src/app/help/topics.rs`.
+  shows the version.
 
 | Key | Does |
 |---|---|

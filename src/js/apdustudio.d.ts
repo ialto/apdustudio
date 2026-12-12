@@ -1,4 +1,4 @@
-// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.6.0).
+// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.2.0).
 // `apdustudio-cli init` writes this file with a jsconfig.json, so an editor such as VS Code
 // completes and checks scripts (add `// @ts-check` at the top of a script).
 // Reference: https://github.com/ialto/apdustudio/blob/main/docs/js-api.md
@@ -65,7 +65,7 @@ interface FieldSpec {
 }
 
 declare module "apdustudio" {
-  /** ApduStudio's version, such as "1.3.0". */
+  /** ApduStudio's version, such as "1.2.0". */
   export const version: string;
   /** The API version: 1. */
   export const api: number;

@@ -339,8 +339,8 @@ fn read_messages(
         raw.clear();
         match input.read_until(b'\n', &mut raw) {
             // The end of the input cancels nothing: the calls already read are served, as a
-            // client that writes its requests then closes its input expects (see "What 1.6.0
-            // implements" in docs/js-scripts.md).
+            // client that writes its requests then closes its input expects (see "Agents over
+            // MCP" under "What 1.2.0 implements" in docs/js-scripts.md).
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
