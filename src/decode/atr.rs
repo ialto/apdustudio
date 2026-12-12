@@ -249,6 +249,7 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
         }
     }
     // Historical bytes.
+    let cl = contactless(atr);
     let h_at = here(rest);
     let hist = rest.get(..k.min(rest.len())).unwrap_or_default();
     rest = rest.get(hist.len()..).unwrap_or_default();
@@ -259,7 +260,16 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
             count_bytes(hist.len()),
             ISO4_HIST,
         );
-        h.children = shift(historical(hist), h_at);
+        match &cl {
+            Some(c) if !c.iso_historical => {
+                h.meaning = format!(
+                    "{}, built by the reader: see Contactless card",
+                    count_bytes(hist.len())
+                );
+                h.reference = PCSC3.into();
+            }
+            _ => h.children = shift(historical(hist), h_at),
+        }
         out.push(h);
     }
     if hist.len() < k {
@@ -317,8 +327,8 @@ pub fn atr(atr: &[u8]) -> Vec<Field> {
         )),
         (None, false) => {}
     }
-    if let Some(cl) = contactless(atr) {
-        out.push(cl);
+    if let Some(c) = cl {
+        out.push(c.field);
     }
     out
 }
@@ -558,8 +568,22 @@ fn storage_card(nn: u16) -> &'static str {
     }
 }
 
+fn any_problem(fs: &[Field]) -> bool {
+    fs.iter()
+        .any(|f| f.problem.is_some() || any_problem(&f.children))
+}
+
+/// A contactless card's ATR, as its reader builds it per PC/SC part 3.
+struct Contactless {
+    field: Field,
+    /// The historical bytes follow ISO/IEC 7816-4: those of a type A card's ATS. The reader
+    /// builds the others, a storage card's and a type B card's, in PC/SC part 3's own layout,
+    /// where ISO/IEC 7816-4 would read nonsense and see problems.
+    iso_historical: bool,
+}
+
 /// The ATR a contactless reader builds per PC/SC part 3: 3B 8n 80 01, then n historical bytes.
-fn contactless(atr: &[u8]) -> Option<Field> {
+fn contactless(atr: &[u8]) -> Option<Contactless> {
     let [0x3B, t0, 0x80, 0x01, hist @ ..] = atr else {
         return None;
     };
@@ -569,6 +593,7 @@ fn contactless(atr: &[u8]) -> Option<Field> {
     let n = usize::from(t0 & 0x0F);
     let h = hist.get(..n)?;
     let mut f = field(at(0, 4), "Contactless card", "", PCSC3);
+    let mut iso_historical = false;
     if let [0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, ss, n1, n2, ..] = h {
         let nn = u16::from_be_bytes([*n1, *n2]);
         f.meaning = format!(
@@ -602,9 +627,16 @@ fn contactless(atr: &[u8]) -> Option<Field> {
                 PCSC3,
             ),
         ];
+        // A type A card's ATS can have 8 historical bytes too: ISO/IEC 7816-4's reading stays
+        // when it finds no problem in them.
+        iso_historical = !any_problem(&historical(h));
     } else {
         f.meaning =
             "ISO/IEC 14443-4 card, type A: the historical bytes are those of its ATS".into();
+        iso_historical = true;
     }
-    Some(f)
+    Some(Contactless {
+        field: f,
+        iso_historical,
+    })
 }

@@ -404,6 +404,40 @@ mod tests {
                 .contains("MIFARE Classic 1K"),
             "{cl:#?}"
         );
+        // The reader builds a storage card's historical bytes: no ISO/IEC 7816-4 reading.
+        let h = find(&cl, "Historical bytes");
+        assert!(h.meaning.contains("see Contactless card"), "{h:#?}");
+        assert!(h.children.is_empty() && !any_problem(&cl), "{cl:#?}");
+        // A type A card's: they come from its ATS, and ISO/IEC 7816-4 reads them.
+        assert!(!find(&atr(&a), "Historical bytes").children.is_empty());
+        // 8 bytes, which ISO/IEC 7816-4 reads without a problem: type A or B, both readings.
+        assert!(!find(&atr(&b), "Historical bytes").children.is_empty());
+    }
+
+    fn any_problem(fs: &[Field]) -> bool {
+        fs.iter()
+            .any(|f| f.problem.is_some() || any_problem(&f.children))
+    }
+
+    /// The demo card's ATR is a type B card's, which ISO/IEC 7816-4 reads as broken.
+    #[test]
+    fn the_demo_card_atr_is_read_as_an_atqb_without_problems() {
+        let f = atr(&crate::demo::ATR);
+        assert!(!any_problem(&f), "{f:#?}");
+        let h = find(&f, "Historical bytes");
+        assert_eq!(
+            h.meaning,
+            "8 bytes, built by the reader: see Contactless card"
+        );
+        assert!(h.children.is_empty(), "{h:#?}");
+        let cl = find(&f, "Contactless card");
+        assert!(cl.meaning.contains("type B"), "{cl:#?}");
+        assert_eq!(
+            find(&cl.children, "Application data")
+                .at
+                .text(&crate::demo::ATR),
+            "00 00 00 00"
+        );
     }
 
     #[test]

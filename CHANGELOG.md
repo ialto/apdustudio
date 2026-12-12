@@ -176,6 +176,10 @@ major number.
   open the service again, once.
 - A reader whose name has an accent couldn't be connected on Windows, and showed with `�`.
 - `SCARD_F_UNKNOWN_ERROR` says it may be a code ApduStudio doesn't know (a Windows error).
+- The ATR a reader builds for a type B or storage contactless card (PC/SC part 3; the demo
+  card's is one) showed "Malformed": its historical bytes were read by ISO/IEC 7816-4 too. They
+  are now read only as PC/SC part 3 lays them out, unless 7816-4 reads them without a problem (a
+  type A card's ATS can have 8 historical bytes too).
 - `apdustudio-cli`: `run --help` was an unknown option; a log that failed to write went on
   silently (it stops, and says so); an argument that isn't text (a Linux file name) ended the
   program on an internal error.
