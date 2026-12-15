@@ -1,0 +1,162 @@
+== case 0
+[status] Running. Stop or Esc stops after the command on its way.
+[step 0] index=0 command="00A40000027F10" status=Run: iteration 1 of 2, command 1 of 5
+[step 1] index=1 command="0084000008" status=Run: iteration 1 of 2, command 2 of 5
+[step 2] index=2 command="00B2000008" status=Run: iteration 1 of 2, command 3 of 5
+[step 3] index=3 command="00A4 <P1>" status=Run: iteration 1 of 2, command 4 of 5
+[step 4] index=4 command="0084000008" status=Run: iteration 1 of 2, command 5 of 5
+[step 5] index=4 command="0084000008" status=Iteration 1 of 2 done in <t> ms
+[step 6] index=0 command="00A40000027F10" status=Run: iteration 2 of 2, command 1 of 5
+[step 7] index=1 command="0084000008" status=Run: iteration 2 of 2, command 2 of 5
+[step 8] index=2 command="00B2000008" status=Run: iteration 2 of 2, command 3 of 5
+[step 9] index=3 command="00A4 <P1>" status=Run: iteration 2 of 2, command 4 of 5
+[step 10] index=4 command="0084000008" status=Run: iteration 2 of 2, command 5 of 5
+[step 11] index=4 command="0084000008" status=Run finished: 6 passed, 4 failed.
+[exchanges]
+Info: Connected to Test Reader 0 (Shared, protocol T1)
+ATR 3B 02 14 50
+Info: Run: 5 commands, 2 iterations
+Card [00, A4, 00, 00, 02, 7F, 10] -> Ok([90, 00]) Passed
+Card [00, 84, 00, 00, 08] -> Ok([01, 02, 03, 04, 05, 06, 07, 08, 90, 00]) Passed
+Card [00, B2, 00, 00, 08] -> Ok([6D, 00]) Failed("byte 1 is 6D, expected 90 (SW 6D00: Instruction code not supported or invalid)")
+Warning: Command 4 skipped: it holds a placeholder (<...>): fill it in first
+Card [00, 84, 00, 00, 08] -> Ok([01, 02, 03, 04, 05, 06, 07, 08, 90, 00]) Passed
+Info: Iteration 1 of 2 done in <t> ms
+Card [00, A4, 00, 00, 02, 7F, 10] -> Ok([90, 00]) Passed
+Card [00, 84, 00, 00, 08] -> Ok([01, 02, 03, 04, 05, 06, 07, 08, 90, 00]) Passed
+Card [00, B2, 00, 00, 08] -> Ok([6D, 00]) Failed("byte 1 is 6D, expected 90 (SW 6D00: Instruction code not supported or invalid)")
+Warning: Command 4 skipped: it holds a placeholder (<...>): fill it in first
+Card [00, 84, 00, 00, 08] -> Ok([01, 02, 03, 04, 05, 06, 07, 08, 90, 00]) Passed
+Info: Result: 10 commands, 6 passed, 4 failed
+Error: Some answers weren't the expected ones: see the failed commands in the exchanges and in the log file <log>.
+[sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Transmit([0, 164, 0, 0, 2, 127, 16]), Transmit([0, 132, 0, 0, 8]), Transmit([0, 178, 0, 0, 8]), Transmit([0, 132, 0, 0, 8]), Transmit([0, 164, 0, 0, 2, 127, 16]), Transmit([0, 132, 0, 0, 8]), Transmit([0, 178, 0, 0, 8]), Transmit([0, 132, 0, 0, 8])]
+[log]
+Run of , 2 iterations
+
+Iteration 1 of 2
+[1] select
+    card    00A40000027F10
+    answer  90 00
+    expect  9000
+[2] challenge
+    card    0084000008
+    answer  01 02 03 04 05 06 07 08 90 00
+    expect  ?? ?? ?? ?? ?? ?? ?? ?? 90 00
+[3] read
+    card    00B2000008
+    answer  6D 00
+    expect  9000
+    failed  byte 1 is 6D, expected 90 (SW 6D00: Instruction code not supported or invalid)
+[4] incomplete
+    card    00A4 <P1>
+    skipped it holds a placeholder (<...>): fill it in first
+[5] short
+    card    0084000008
+    answer  01 02 03 04 05 06 07 08 90 00
+    expect  0102 *
+
+Iteration 2 of 2
+[1] select
+    card    00A40000027F10
+    answer  90 00
+    expect  9000
+[2] challenge
+    card    0084000008
+    answer  01 02 03 04 05 06 07 08 90 00
+    expect  ?? ?? ?? ?? ?? ?? ?? ?? 90 00
+[3] read
+    card    00B2000008
+    answer  6D 00
+    expect  9000
+    failed  byte 1 is 6D, expected 90 (SW 6D00: Instruction code not supported or invalid)
+[4] incomplete
+    card    00A4 <P1>
+    skipped it holds a placeholder (<...>): fill it in first
+[5] short
+    card    0084000008
+    answer  01 02 03 04 05 06 07 08 90 00
+    expect  0102 *
+
+Result: 10 commands, 6 passed, 4 failed
+
+== case 1
+[status] Running. Stop or Esc stops after the command on its way.
+[step 0] index=0 command="00200000021234" status=Run finished: 0 passed, 1 warning, 0 failed.
+[exchanges]
+Info: Connected to Test Reader 0 (Shared, protocol T1)
+ATR 3B 02 14 50
+Info: Run: 2 commands, 3 iterations
+Card [00, 20, 00, 00, 02, 12, 34] -> Ok([63, C2]) Unchecked
+Info: Stopped: a VERIFY failed. It isn't sent again, so the run uses no more of the PIN's tries.
+Result: 1 command, 0 passed, 1 warning, 0 failed
+[sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Transmit([0, 32, 0, 0, 2, 18, 52])]
+[log]
+Run of , 3 iterations
+
+Iteration 1 of 3
+[1] pin
+    card    00200000021234
+    answer  63 C2
+    warning SW 63C2: Warning: counter at 2 (e.g. tries left)
+
+Stopped: a VERIFY failed. It isn't sent again, so the run uses no more of the PIN's tries.
+Result: 1 command, 0 passed, 1 warning, 0 failed
+
+== case 2
+[status] Running. Stop or Esc stops after the command on its way.
+[step 0] index=0 command="00A40000027F10" status=Run: iteration 1 of 3, command 1 of 2
+[step 1] index=1 command="0084000008" status=Run: iteration 1 of 3, command 2 of 2
+[step 2] index=1 command="0084000008" status=Iteration 1 of 3 done in <t> ms
+[step 3] index=0 command="00A40000027F10" status=Run: iteration 2 of 3, command 1 of 2
+[step 4] index=0 command="00A40000027F10" status=Run finished: 3 passed, 0 failed.
+[exchanges]
+Info: Connected to Test Reader 0 (Shared, protocol T1)
+ATR 3B 02 14 50
+Info: Run: 2 commands, 3 iterations
+Card [00, A4, 00, 00, 02, 7F, 10] -> Ok([90, 00]) Unchecked
+Card [00, 84, 00, 00, 08] -> Ok([01, 02, 03, 04, 05, 06, 07, 08, 90, 00]) Unchecked
+Info: Iteration 1 of 3 done in <t> ms
+Card [00, A4, 00, 00, 02, 7F, 10] -> Ok([90, 00]) Unchecked
+Info: Stopped: Stop or Esc was pressed.
+Result: 3 commands, 3 passed, 0 failed
+[sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Transmit([0, 164, 0, 0, 2, 127, 16]), Transmit([0, 132, 0, 0, 8]), Transmit([0, 164, 0, 0, 2, 127, 16])]
+[log]
+Run of , 3 iterations
+
+Iteration 1 of 3
+[1] a
+    card    00A40000027F10
+    answer  90 00
+[2] b
+    card    0084000008
+    answer  01 02 03 04 05 06 07 08 90 00
+
+Iteration 2 of 3
+[1] a
+    card    00A40000027F10
+    answer  90 00
+
+Stopped: Stop or Esc was pressed.
+Result: 3 commands, 3 passed, 0 failed
+
+== case 3
+[status] Running. Stop or Esc stops after the command on its way.
+[step 0] index=0 command="" status=Run: iteration 1 of 1, command 1 of 1
+[step 1] index=0 command="" status=Run finished: 0 passed, 1 failed.
+[exchanges]
+Info: Connected to Test Reader 0 (Shared, protocol T1)
+ATR 3B 02 14 50
+Info: Run: 1 command, 1 iteration
+Escape [00, 84, 00, 00, 08] -> Err("The service refused a parameter of the call (SCARD_E_INVALID_PARAMETER, 0x80100004)") Unchecked
+Info: Result: 1 command, 0 passed, 1 failed
+[sent] [Connect { reader: "Test Reader 0", share: Shared, proto: Any }, Control(IOCTL_GET_FEATURE_REQUEST, []), Control(IOCTL_CCID_ESCAPE, [0, 132, 0, 0, 8])]
+[log]
+Run of , 1 iteration
+
+Iteration 1 of 1
+[1] reader
+    reader  0084000008
+    failed  The service refused a parameter of the call (SCARD_E_INVALID_PARAMETER, 0x80100004)
+
+Result: 1 command, 0 passed, 1 failed
+

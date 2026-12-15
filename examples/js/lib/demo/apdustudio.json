@@ -1,0 +1,5 @@
+{
+  "reading": [
+    { "command": "80 CA DF ??", "name": "GET DATA of the demo card's DFxx objects" }
+  ]
+}

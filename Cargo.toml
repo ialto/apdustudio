@@ -1,0 +1,80 @@
+[package]
+name = "apdu-studio"
+version = "1.3.0"
+edition = "2021"
+description = "ApduStudio - PC/SC smart card test utility"
+authors = ["Ialto"]
+license = "Apache-2.0"
+repository = "https://github.com/ialto/apdustudio"
+homepage = "https://ialto.com"
+
+[[bin]]
+name = "ApduStudio"
+path = "src/main.rs"
+
+# Scenarios run from a terminal or a script: a console program, so a terminal waits for it.
+[[bin]]
+name = "apdustudio-cli"
+path = "src/bin/apdustudio-cli.rs"
+
+[dependencies]
+# OpenGL (glow) instead of the default wgpu renderer: about 3 MB smaller. "links" opens a
+# clicked link (About's ialto.com) in the browser; without it egui only logs a warning.
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts", "accesskit", "links"] }
+egui = "0.36"
+pcsc = "2"
+rfd = "0.17"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rquickjs = { version = "0.15", features = ["loader", "array-buffer", "classes", "properties"] }
+# The MCP server's messages (JSON-RPC) and the libraries' apdustudio.json.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+des = "0.9.0"
+aes = "0.9.4"
+sha1 = { version = "0.11.0", features = ["oid"] }
+sha2 = { version = "0.11.3", features = ["oid"] }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+# RSA and elliptic curves (apdustudio/crypto's rsa and ec), RustCrypto's generation of des and
+# sha2. No precomputed tables: scripts sign and agree on keys a few times per run, and the
+# tables would weigh more than they save.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom", "pkcs1v15", "hazmat"] }
+elliptic-curve = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdh", "sec1", "pkcs8"] }
+ecdsa = { version = "0.17", default-features = false, features = ["std", "algorithm", "der", "pkcs8"] }
+p256 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
+p384 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
+p521 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
+bp256 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "sha256", "pkcs8"] }
+bp384 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "sha384", "pkcs8"] }
+
+# Puts the icon into the Windows executable (build.rs; does nothing for other systems).
+[build-dependencies]
+winresource = "0.1"
+
+# Windows: the named pipe between the window and apdustudio-cli mcp (src/mcp/channel.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+# Unix: the socket between the window and apdustudio-cli mcp, peeked without waiting to see a
+# client gone (src/mcp/channel.rs). Already built in, through the other crates.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Linux: a window on X11 and on Wayland (GLX and EGL), which eframe leaves out without its
+# default features.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.36", default-features = false, features = ["x11", "wayland"] }
+
+# Tuned for a small executable (the window's, about 10 MB on Windows).
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+# Unwind (not abort): a job that fails on the reader thread is reported and the window stays open.
+panic = "unwind"
+
+# With debug assertions, pcsc panics on an error code it doesn't know (a reader's Windows error,
+# such as 0x32 for an attribute it doesn't support), where a release build gives UnknownError:
+# the tests and debug builds behave as the release does.
+[profile.dev.package.pcsc]
+debug-assertions = false

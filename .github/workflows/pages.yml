@@ -1,0 +1,70 @@
+# The documentation site, https://ialto.github.io/apdustudio/: built from the repository's Markdown
+# (site/, Astro and Starlight) and published on GitHub Pages by hand, apart from the releases:
+# Actions > Pages > Run workflow, with the branch, tag or commit whose text and site to publish (main
+# when left as it is). A fix to the text or the site goes out when it is merged and published, with
+# no release; a text written for a version not yet released waits until it is.
+#
+# Whatever the text's ref, the home offers the latest release: its version, its date and its files,
+# asked of GitHub here (LATEST_RELEASE, read by site/scripts/sync-docs.mjs), so that "Download version
+# X" gives version X. The build stops on a link to a page or a heading that doesn't exist.
+#
+# Once, in the repository's settings: Pages, Source "GitHub Actions". The github-pages environment
+# lets the default branch deploy: keep "Use workflow from" on main and give the ref to publish below.
+name: Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to publish (its Markdown and its site/)
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer one waits rather than cutting the running one short.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the site
+    runs-on: ubuntu-latest
+    env:
+      # The ref the pages' GitHub links point to (site/scripts/sync-docs.mjs)
+      DOCS_REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      # The latest release (not a draft or a pre-release): one line of JSON, its tag, date and files
+      - name: latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,publishedAt,assets \
+            --jq '{tag: .tagName, date: .publishedAt[0:10], files: [.assets[].name]}')
+          echo "$latest"
+          echo "LATEST_RELEASE=$latest" >> "$GITHUB_ENV"
+      # npm install, then npm run build in site/ (the pages written from the Markdown, then astro build),
+      # and dist/ uploaded as the Pages artifact.
+      - uses: withastro/action@v6
+        with:
+          path: site
+          node-version: 22
+
+  deploy:
+    name: publish on GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

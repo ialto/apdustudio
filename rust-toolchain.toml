@@ -1,0 +1,6 @@
+# The Rust ApduStudio is built and checked with, here and in CI (whose workflows read the
+# version from this file): a new Rust's lints can't fail a release on the day of its tag. Raised
+# by hand, after `scripts/check.sh` passes with the new version.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

@@ -1,0 +1,26 @@
+Reader: ApduStudio Demo Reader 0
+ATR: 3B 88 80 01 00 00 00 00 77 81 80 00 7F
+
+Run of first-steps.apdu, 1 iteration
+
+Iteration 1 of 1
+[1] Select the master file
+    card    00 A4 00 00 02 3F 00
+    answer  90 00  (0 ms)
+    expect  90 00
+[2] Select the application
+    card    00 A4 04 00 06 F0 41 50 44 55 01
+    answer  6F 0E 84 06 F0 41 50 44 55 01 A5 04 50 02 44 4D 90 00  (0 ms)
+    expect  6F *
+[3] Get data: the counter
+    card    80 CA DF 20 00
+    answer  61 05  (0 ms)
+    expect  61 *
+[4] Get response: the counter's 5 bytes
+    card    00 C0 00 00 05
+    answer  DF 20 02 00 2A 90 00  (0 ms)
+    expect  DF 20 02 ?? ?? 90 00
+Iteration 1: 0 ms
+
+Result: 4 commands, 4 passed, 0 failed
+Time: 0 ms in all, 0 ms per iteration

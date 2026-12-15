@@ -1,0 +1,32 @@
+---
+// The window's file for each system, from the latest release (sync-docs.mjs: the release's files, or the README's names
+// for a build on one's machine).
+import site from '../../generated/site.json';
+
+const systems = [
+  { system: 'windows', name: 'Windows, x64' },
+  { system: 'linux', name: 'Linux, x64 (glibc 2.28 or later)' },
+  { system: 'macos', name: 'macOS, Apple silicon' },
+];
+const rows = systems
+  .map(({ system, name }) => ({ name, ...site.downloads.find((d) => d.system === system) }))
+  .filter((row) => row.url);
+---
+
+<table class="ax-downloads">
+  <thead>
+    <tr><th>System</th><th>File</th></tr>
+  </thead>
+  <tbody>
+    {
+      rows.map(({ name, file, url }) => (
+        <tr>
+          <td>{name}</td>
+          <td>
+            <a href={url}>{file ? <code>{file}</code> : 'Latest release'}</a>
+          </td>
+        </tr>
+      ))
+    }
+  </tbody>
+</table>

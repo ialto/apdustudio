@@ -1,0 +1,15 @@
+ApduStudio
+Copyright 2026 Ialto
+
+ApduStudio is made by Ialto (https://ialto.com) and distributed under the Apache License,
+Version 2.0: see LICENSE.
+
+The Ialto name and logo (assets/ialto-logo.svg, assets/ialto-logo.png) belong to Ialto and
+are not covered by that licence. They may not be used for another product, or to suggest
+that Ialto made or endorses a modified version, without Ialto's written permission.
+
+The interface's font, assets/fonts/Ubuntu-Regular.ttf (Copyright 2011 Canonical Ltd.), is
+distributed under the Ubuntu Font Licence 1.0: see assets/fonts/UFL.txt.
+
+The programs are built with third-party crates, among them QuickJS and the fonts egui embeds;
+their licences are in THIRD-PARTY-NOTICES.txt.

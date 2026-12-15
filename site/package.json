@@ -1,0 +1,20 @@
+{
+  "name": "apdustudio-site",
+  "private": true,
+  "type": "module",
+  "description": "ApduStudio's documentation site, https://ialto.github.io/apdustudio/, built with Astro and Starlight from the repository's Markdown",
+  "scripts": {
+    "sync": "node scripts/sync-docs.mjs",
+    "dev": "node scripts/sync-docs.mjs && astro dev",
+    "build": "node scripts/sync-docs.mjs && astro build",
+    "preview": "astro preview",
+    "screenshots": "node scripts/screenshots.mjs"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.14",
+    "github-slugger": "2.0.0",
+    "sharp": "0.35.6",
+    "starlight-links-validator": "0.27.2"
+  }
+}
