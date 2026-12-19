@@ -17,9 +17,13 @@ impl ApduStudio {
         }
         let names = self.readers.clone();
         self.worker.call(
-            move |d| d.system.as_mut().map(|s| s.reader_states(&names)),
+            move |d| {
+                d.system
+                    .as_mut()
+                    .map(|s| (s.reader_states(&names), s.stalls()))
+            },
             |app: &mut ApduStudio, r| match r {
-                Ok(Some(Ok(states))) => {
+                Ok(Some((Ok(states), stalls))) => {
                     let mut s = String::from("Readers' state\n");
                     let atrs = states
                         .iter()
@@ -37,12 +41,20 @@ impl ApduStudio {
                         if !st.atr.is_empty() {
                             s.push_str(&format!("ATR {}\n", scenario::hex_spaced(&st.atr)));
                         }
+                        if let Some(b) = stalls.iter().find(|b| b.reader == st.name) {
+                            s.push_str(&format!(
+                                "Busy: it hasn't answered {}, sent {} ago, which ApduStudio \
+                                 stopped waiting for\n",
+                                b.what,
+                                card::waited_text(b.since.elapsed())
+                            ));
+                        }
                         s.push('\n');
                     }
                     app.transcript.note_atrs(Level::Info, s.trim_end(), atrs);
                     app.status = "Readers' state read.".into();
                 }
-                Ok(Some(Err(e))) => app.status = card::error_text(e),
+                Ok(Some((Err(e), _))) => app.status = card::error_text(e),
                 Ok(None) => app.message(NO_SERVICE),
                 Err(e) => app.reader_failed(&e),
             },

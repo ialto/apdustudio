@@ -101,7 +101,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             List(&[
                 "Open... (Ctrl+O) reads an .apdu or .js script, and the list beside it the last ones opened or saved; Save (Ctrl+S) writes an .apdu script. A script given on the command line opens at start.",
                 "Each row shows the command (\"reader\" before it when it goes to the reader), its step, the expected answer and the last result.",
-                "Run (F5) sends every command, the number of times in Iterations. Stop or Esc ends the run after the command on its way.",
+                "Run (F5) sends every command, the number of times in Iterations. Stop or Esc ends the run after the command on its way; one the reader doesn't answer is given up half a second later.",
                 "Step (F6) sends the selected command, to the card or the reader, and selects the next.",
                 "Before a run, the card's ATR is compared with the script's atr: line, if it has one. --expert skips this check.",
                 "A command holding a placeholder (<...>) is skipped and counts as failed.",
@@ -168,7 +168,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                installed, else Notepad."),
             Code("// @ts-check\nimport { reader, apdu, step, expect } from \"apdustudio\";\n\nexport const meta = { description: \"Reads a challenge\", api: 1 };\nexport const params = { length: { type: \"number\", min: 1, max: 8, default: 8 } };\n\nexport default function ({ length }) {\n  const card = reader();\n  step(\"Get a challenge\");\n  const r = card.send(apdu(0x00, 0x84, 0x00, 0x00, null, length)).expect(\"90 00\");\n  expect(r.data).toHaveLength(length);\n  console.log(\"challenge\", r.data);\n}"),
             List(&[
-                "Run (F5) asks the parameters, then calls the default function once per iteration. Stop (Esc) ends it at once; a command on its way ends first.",
+                "Run (F5) asks the parameters, then calls the default function once per iteration. Stop (Esc) ends it at once; a command on its way ends first, or is given up half a second later if the reader doesn't answer.",
                 "A script that uses several readers names them in meta.readers (readers: [\"card\", \"sam\"]) and reaches each with reader(\"sam\"). The first is the connected card; Run asks the others' readers, the one chosen last first. The exchanges and the report name each command's alias.",
                 "reader().reconnect() connects again, the card reset first (or unpowered, or left); disconnect() disconnects. control(command, code) sends a CCID escape command with another control code (controlCode(3400)).",
                 "Each command is judged, counted and reported as a .apdu script's. expect() and .expect() stop the run on a failure; expect.soft() and .check() count it and go on.",
@@ -407,7 +407,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("Up, Down", "The command line's history."),
                 ("F5", "Run the script."),
                 ("F6", "Step: send the selected command."),
-                ("Esc", "Stop the run, the console's entry or the agent's call, stop waiting for a card, or close this help."),
+                ("Esc", "Stop the run, the console's entry or the agent's call, stop waiting for a card or for a reader's answer, or close this help."),
                 ("Ctrl+O, Ctrl+S", "Open, save the script."),
                 ("F1", "This help."),
             ]),

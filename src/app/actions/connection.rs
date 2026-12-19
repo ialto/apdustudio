@@ -320,21 +320,37 @@ impl ApduStudio {
         if due && self.service && !self.running && !self.worker.has_pending() {
             self.last_presence_check = Some(Instant::now());
             let reader = name.clone();
+            // The late answers to take: those of the commands the person stopped waiting for.
+            let mine: Vec<Stall> = self
+                .stalls
+                .iter()
+                .filter(|(_, mine)| *mine)
+                .map(|(s, _)| s.clone())
+                .collect();
             self.worker.call_quiet(
                 move |d| {
+                    let (stalls, late) = d
+                        .system
+                        .as_mut()
+                        .map(|s| (s.stalls(), s.answered_late_of(&mine)))
+                        .unwrap_or_default();
                     let st = d
                         .system
                         .as_mut()
                         .map(|s| s.reader_states(std::slice::from_ref(&reader)));
-                    match st {
+                    let st = match st {
                         Some(Err(e)) => Err(e),
                         st => Ok(st
                             .and_then(Result::ok)
                             .and_then(|st| st.into_iter().next())
                             .and_then(|r| reader::card_present(r.state).map(|p| (p, r.atr)))),
-                    }
+                    };
+                    (st, stalls, late)
                 },
-                move |app: &mut ApduStudio, r| match r {
+                move |app: &mut ApduStudio, r| match r.map(|(st, stalls, late)| {
+                    app.tell_stalls(stalls, late);
+                    st
+                }) {
                     Ok(Ok(Some((present, atr)))) => app.observed(&name, present, atr),
                     // Unplugged while the window waits for a card in it: the wait ends, else
                     // it would last until the person stops it, and the agent's calls with it.
@@ -350,6 +366,70 @@ impl ApduStudio {
             );
         }
         false
+    }
+
+    /// Tells what a look at the readers found of the commands ApduStudio stopped waiting for
+    /// (`reader::stall`): a new one, which reader hasn't answered which command and what ends
+    /// it; and one its reader answered at last, with the answer when the person stopped waiting
+    /// for it (an agent's is told to the agent).
+    pub(in crate::app) fn tell_stalls(&mut self, now: Vec<Stall>, late: Vec<Late>) {
+        let gave_up = self.gave_up.take();
+        for (s, mine) in std::mem::take(&mut self.stalls) {
+            if now.contains(&s) {
+                self.stalls.push((s, mine));
+                continue;
+            }
+            let text = match late.iter().find(|l| l.stall == s) {
+                Some(l) => card::late_note(l),
+                None => format!(
+                    "{} answered at last {}, which ApduStudio had stopped waiting for: the \
+                     reader is free again.",
+                    s.reader, s.what
+                ),
+            };
+            self.status = format!("{} is free again.", s.reader);
+            self.transcript.note(Level::Info, text.clone());
+            self.log(&format!("{text}\n"));
+        }
+        for s in now {
+            if self.stalls.iter().any(|(t, _)| *t == s) {
+                continue;
+            }
+            // The person's if its command was sent while the jobs given up were waiting; else
+            // an agent's call stalled before or after.
+            let when = gave_up
+                .filter(|(_, from, at)| *from <= s.since && s.since <= *at)
+                .map(|(when, ..)| when);
+            let text = format!(
+                "{} Until then, what needs {} says it is busy; another reader can be used.",
+                card::stall_note(&s, when.unwrap_or("when the agent's call was stopped")),
+                s.reader
+            );
+            self.status = format!(
+                "{} hasn't answered {}: take the card out, or unplug the reader, to end it.",
+                s.reader, s.what
+            );
+            self.transcript.note(Level::Warning, text.clone());
+            self.log(&format!("{text}\n"));
+            self.stalls.push((s, when.is_some()));
+        }
+    }
+
+    /// A run on a reader that hasn't answered a command ApduStudio stopped waiting for would
+    /// only fail: says so, and true.
+    pub(in crate::app) fn reader_busy(&mut self) -> bool {
+        let name = self.reader_name();
+        let Some((s, _)) = self.stalls.iter().find(|(s, _)| s.reader == name) else {
+            return false;
+        };
+        let text = format!(
+            "{name} is still busy: it hasn't answered {}, sent {} ago, which ApduStudio stopped \
+             waiting for. Take the card out, or unplug the reader, to end it.",
+            s.what,
+            card::waited_text(s.since.elapsed())
+        );
+        self.message(text);
+        true
     }
 
     /// What a look at the reader found. A change since the last look in the same reader is

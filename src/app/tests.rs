@@ -3048,14 +3048,311 @@ fn an_agent_s_command_the_reader_never_answers_frees_the_window() {
     std::thread::sleep(Duration::from_millis(100));
     a.agent_test_cancel();
     let r = agent_reply(&mut a, &rx);
-    assert!(r.text.contains("The reader didn't answer in"), "{}", r.text);
+    assert!(
+        r.text.contains("The reader didn't answer in")
+            && r.text
+                .contains("ApduStudio stopped waiting, as it was asked to."),
+        "the exchange: {}",
+        r.text
+    );
     assert!(
         r.text
             .contains("ApduStudio stopped waiting when the call was stopped"),
-        "{}",
+        "the agent's note: {}",
         r.text
     );
     assert!(a.agent_busy().is_none(), "the window is free");
+    f.release();
+}
+
+const HANGS: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x02];
+
+/// A card whose reader never answers READ BINARY until `release`, and answers GET CHALLENGE.
+fn hanging_reader() -> FakeSystem {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.hang_on(&HANGS);
+    f
+}
+
+/// The window's look at the reader, at once (its poll), once the reader thread is free.
+fn look(a: &mut ApduStudio) {
+    a.settle();
+    a.last_presence_check = None;
+    a.watch_reader();
+    a.settle();
+}
+
+/// Looks at the reader until a note says `what`.
+fn look_until(a: &mut ApduStudio, what: &str) -> String {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        look(a);
+        let notes = a.transcript.notes(Level::Info);
+        if let Some(n) = notes.iter().rev().find(|n| n.contains(what)) {
+            return n.clone();
+        }
+        assert!(Instant::now() < end, "no note says {what:?}: {notes:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The window's note of a command its reader left unanswered: which, and what ends it.
+fn stall_told(a: &ApduStudio, when: &str) {
+    let m = messages(a);
+    let told = m.iter().find(|m| {
+        m.starts_with("Test Reader 0 hasn't answered the command 00 B0 00 00 02, sent ")
+            && m.contains(&format!("ApduStudio stopped waiting {when}."))
+            && m.contains("taking the card out, or unplugging the reader, ends it.")
+            && m.contains("Until then, what needs Test Reader 0 says it is busy")
+    });
+    assert!(told.is_some(), "{m:?}");
+    assert_eq!(
+        a.status,
+        "Test Reader 0 hasn't answered the command 00 B0 00 00 02: take the card out, or \
+         unplug the reader, to end it."
+    );
+}
+
+/// Stop ends a run whose command the reader never answers half a second later: the window is
+/// free, and says which reader hasn't answered which command and what ends it. What needs the
+/// reader then says at once that it is busy, and the connection stays. The reader's answer at
+/// last is told, and the connection works again.
+#[test]
+fn stop_gives_up_a_command_the_reader_never_answers() {
+    let f = hanging_reader();
+    let mut a = connected(&f);
+    a.scenario = script("card: 00B0000002\ncard: 0084000008\n");
+    a.start_run();
+    a.step_run(false);
+    assert!(a.worker.busy(), "the command is on its way");
+    std::thread::sleep(Duration::from_millis(50));
+    let t = Instant::now();
+    a.step_run(true);
+    while a.running {
+        assert!(t.elapsed() < Duration::from_secs(5), "the run never ended");
+        a.pump();
+        a.step_run(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let n = last_note(&a);
+    assert!(n.contains(runner::STOPPED_BY_USER), "{n}");
+    assert!(n.contains("Result: 1 command, 0 passed, 1 failed"), "{n}");
+    let (reply, _) = last_reply(&a).expect("the command shows");
+    assert!(
+        reply
+            .as_ref()
+            .is_err_and(|e| e.starts_with("The reader didn't answer in ")),
+        "{reply:?}"
+    );
+    look(&mut a);
+    stall_told(&a, "when the run was stopped");
+    assert!(a.idle() && a.card_open, "{}", a.status);
+
+    // What needs the reader says, at once, that it is busy; the connection stays.
+    let t = Instant::now();
+    a.command_text = "00 84 00 00 08".into();
+    a.do_transmit();
+    a.settle();
+    let (reply, _) = last_reply(&a).expect("the command shows");
+    assert!(
+        reply
+            .as_ref()
+            .is_err_and(|e| e.starts_with("The reader is still busy")),
+        "{reply:?}"
+    );
+    a.do_card_state();
+    a.settle();
+    assert_eq!(a.status, card::STALLED_TEXT);
+    a.do_get_status();
+    a.settle();
+    assert!(
+        last_note(&a).contains("Busy: it hasn't answered the command 00 B0 00 00 02, sent "),
+        "{}",
+        last_note(&a)
+    );
+    a.start_run();
+    assert!(!a.running);
+    assert!(
+        a.status.starts_with(
+            "Test Reader 0 is still busy: it hasn't answered the command 00 B0 00 00 02"
+        ),
+        "{}",
+        a.status
+    );
+    a.do_disconnect(Disp::Leave);
+    a.settle();
+    assert!(a.card_open, "the connection stays");
+    assert_eq!(a.status, card::STALLED_TEXT);
+    look(&mut a);
+    assert!(a.card_open && !a.card_removed, "{}", a.status);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(
+        !f.sent().contains(&Sent::Transmit(CHALLENGE.to_vec())),
+        "nothing went"
+    );
+
+    // The reader answers at last: told, and the connection works again.
+    f.release();
+    let n = look_until(&mut a, "answered at last");
+    assert!(
+        n.starts_with(
+            "Test Reader 0 answered at last the command 00 B0 00 00 02, which ApduStudio had \
+             stopped waiting for, "
+        ) && n.contains("the status word")
+            && n.ends_with("the reader is free again."),
+        "{n}"
+    );
+    assert_eq!(a.status, "Test Reader 0 is free again.");
+    a.do_transmit();
+    a.settle();
+    assert_eq!(
+        last_reply(&a).map(|(r, _)| r),
+        Some(Ok(vec![1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]))
+    );
+}
+
+/// Esc gives up a command sent from the command line that the reader never answers; after a
+/// second, the status says Esc does. Taking the card out ends the command: the window says
+/// the card is gone, and the reader free.
+#[test]
+fn esc_gives_up_a_command_and_taking_the_card_out_ends_it() {
+    let f = hanging_reader();
+    let mut a = connected(&f);
+    a.command_text = "00 B0 00 00 02".into();
+    a.do_transmit();
+    std::thread::sleep(SLOW + Duration::from_millis(50));
+    frames_with_keys(&mut a, &[None]);
+    assert_eq!(
+        a.status,
+        "Waiting for Test Reader 0 to answer: Esc stops waiting."
+    );
+    let t = Instant::now();
+    frames_with_keys(&mut a, &[Some(egui::Key::Escape)]);
+    while a.worker.busy() {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the command never ended"
+        );
+        frames_with_keys(&mut a, &[None]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let (reply, _) = last_reply(&a).expect("the command shows");
+    assert!(
+        reply
+            .as_ref()
+            .is_err_and(|e| e.starts_with("The reader didn't answer in ")),
+        "{reply:?}"
+    );
+    look(&mut a);
+    stall_told(&a, "when Esc was pressed");
+
+    f.set_card(None);
+    let n = look_until(&mut a, "answered at last");
+    assert!(n.contains("SCARD_F_INTERNAL_ERROR"), "{n}");
+    assert!(
+        a.transcript
+            .notes(Level::Info)
+            .iter()
+            .any(|n| n == "Card removed from Test Reader 0"),
+        "{:?}",
+        a.transcript.notes(Level::Info)
+    );
+    assert!(a.card_removed, "{}", a.status);
+}
+
+/// The person's Esc on a command the reader still answers in time leaves no stall. An agent's
+/// call that stalls before the window looks at the reader again is the agent's: told as its
+/// call's, and its late answer left to the agent; the window says only that the reader is free.
+#[test]
+fn an_agent_s_stall_after_the_person_s_esc_is_the_agent_s() {
+    let f = hanging_reader();
+    f.state.lock().unwrap().delay = Duration::from_millis(200);
+    let mut a = connected(&f);
+    a.command_text = "00 84 00 00 08".into();
+    a.do_transmit();
+    a.give_up_waiting("when Esc was pressed");
+    a.settle();
+    assert_eq!(
+        last_reply(&a).map(|(r, _)| r),
+        Some(Ok(vec![1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00])),
+        "answered within the grace"
+    );
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 B0 00 00 02", "timeout": 0.3 }),
+    );
+    assert!(r.text.contains("The reader didn't answer in"), "{}", r.text);
+    look(&mut a);
+    stall_told(&a, "when the agent's call was stopped");
+
+    f.release();
+    let n = look_until(&mut a, "answered at last");
+    assert!(
+        n.ends_with("which ApduStudio had stopped waiting for: the reader is free again."),
+        "{n}"
+    );
+    let r = agent(&mut a, "readers", serde_json::json!({}));
+    assert!(
+        r.text
+            .contains("Test Reader 0 answered at last the command 00 B0 00 00 02")
+            && r.text.contains("the status word"),
+        "the agent is told: {}",
+        r.text
+    );
+}
+
+/// Stop ends a JavaScript run, and Esc the console's entry, whose command the reader never
+/// answers.
+#[test]
+fn stop_gives_up_a_javascript_command_the_reader_never_answers() {
+    let f = hanging_reader();
+    let mut a = connected(&f);
+    let p = js_script(
+        "hang",
+        "import { reader } from \"apdustudio\";\n\
+         export default function () { reader().send(\"00B0000002\"); }\n",
+    );
+    a.open_path(p.clone());
+    a.start_js_run();
+    let t = Instant::now();
+    while !a.worker.busy() {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the command never went"
+        );
+        a.step_js(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let t = Instant::now();
+    a.step_js(true);
+    while a.running {
+        assert!(t.elapsed() < Duration::from_secs(5), "the run never ended");
+        a.pump();
+        a.step_js(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    look(&mut a);
+    stall_told(&a, "when the run was stopped");
+    f.release();
+    look_until(&mut a, "answered at last");
+    if let Some(d) = p.parent() {
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // The console's entry.
+    let f = hanging_reader();
+    let mut a = connected(&f);
+    let t = Instant::now();
+    console_eval(&mut a, "reader().send('00B0000002')", Some(50));
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    look(&mut a);
+    stall_told(&a, "when the console's entry was stopped");
     f.release();
 }
 

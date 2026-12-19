@@ -18,7 +18,7 @@ impl ApduStudio {
             self.message("The script has no command to run.");
             return;
         }
-        if !self.need_card() {
+        if !self.need_card() || self.reader_busy() {
             return;
         }
         let Some(exp) = self
@@ -160,7 +160,8 @@ impl ApduStudio {
 
     /// Runs the scenario's next commands, as many as fit in the frame's share
     /// (`Options::run_share`); called each frame while running. `stop` (Escape, or the Stop
-    /// button) ends the run, after the command on its way if any.
+    /// button) ends the run, after the command on its way if any: given up half a second
+    /// later if the reader doesn't answer it (`reader::stall`).
     pub(super) fn step_run(&mut self, stop: bool) {
         let end = Instant::now() + self.opts.run_share;
         self.step_run_once(stop);
@@ -188,6 +189,10 @@ impl ApduStudio {
         }
         if stop {
             self.stop_requested = true;
+        }
+        if self.stop_requested {
+            // A command the reader doesn't answer is given up, not waited for.
+            self.give_up_waiting("when the run was stopped");
         }
         if self.worker.busy() {
             return;

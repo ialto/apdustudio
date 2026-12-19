@@ -194,7 +194,7 @@ What changes from one system to another:
 | Enter | Transmit the command line |
 | Up, Down | The command line's history, kept from one session to the next with the CCID escape's and the chosen reader |
 | F5, F6 | Run the script, Step |
-| Esc | Stop the run, stop waiting for a card, or close the help |
+| Esc | Stop the run, stop waiting for a card or for a reader's answer, or close the help |
 | Ctrl+O, Ctrl+S | Open, save the script |
 | Shift+Enter | A new line in the JavaScript console (Enter evaluates) |
 | F1 | The help: functions, scripts, options, keys |
@@ -578,7 +578,12 @@ says so; it never keeps logging with lines missing. Errors of the smart card ser
 PC/SC constant and code, such as "The reader has no card (SCARD_E_NO_SMARTCARD, 0x8010000C)".
 
 The window never freezes: every reader call runs on a thread of its own, and Stop or Esc ends a
-run after the command in progress.
+run after the command in progress. A command the reader doesn't answer is given up half a second
+after Stop or Esc (Esc for one sent from the command line, which the status bar says after a
+second): the window says which reader hasn't answered which command, and what ends it (taking
+the card out, or unplugging the reader). Until the reader answers, what needs it says it is busy,
+Readers' state marks it busy, and the connection stays; the reader's late answer is told, and the
+connection works again.
 
 ## Contributing
 

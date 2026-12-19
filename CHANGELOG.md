@@ -7,6 +7,19 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [Unreleased]
+
+### Fixed
+
+- In the window, Stop or Esc waited for a command the reader doesn't answer, as long as the
+  reader took: the run, the console's entry, or a command sent from the command line held the
+  window until the card was taken out. They give it up now half a second after Stop or Esc, as
+  an agent's call does, and the window says which reader hasn't answered which command and what
+  ends it (taking the card out, or unplugging the reader). Until the reader answers, what needs
+  it says it is busy, Readers' state marks it busy, a run doesn't start on it, and the
+  connection stays; the reader's late answer is told. A command that waits a second says in
+  the status bar that Esc stops waiting.
+
 ## [1.4.0] - 2026-12-19
 
 ### Added
@@ -301,5 +314,6 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[Unreleased]: https://github.com/ialto/apdustudio/compare/v1.4.0...main
 [1.4.0]: https://github.com/ialto/apdustudio/releases/tag/v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0

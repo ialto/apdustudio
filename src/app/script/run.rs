@@ -16,7 +16,7 @@ impl ApduStudio {
             self.alert(format!("The script can't run: {e}"));
             return;
         }
-        if !self.need_card() {
+        if !self.need_card() || self.reader_busy() {
             return;
         }
         let Some(js) = self.js.as_mut() else {
@@ -77,6 +77,12 @@ impl ApduStudio {
             self.stop_requested = false;
             r.stopped = true;
             r.handle.stop();
+            // A command the reader doesn't answer is given up, not waited for.
+            self.give_up_waiting(if r.console.is_some() {
+                "when the console's entry was stopped"
+            } else {
+                "when the run was stopped"
+            });
             // Its questions are dropped unanswered: the script stops there.
             let before = self.dialogs.len();
             self.dialogs.retain(|d| !d.is_script_question());

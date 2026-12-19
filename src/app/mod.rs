@@ -96,6 +96,9 @@ const MAX_HISTORY: usize = 200;
 /// disconnection.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 
+/// How long a job of the person's waits for the reader before the status says Esc stops it.
+const SLOW: Duration = Duration::from_secs(1);
+
 /// The open connection, as the connection bar shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CardInfo {
@@ -179,6 +182,16 @@ pub struct ApduStudio {
     seen: Option<(String, bool)>,
     /// The connected card was taken out: the connection is lost until Reconnect.
     card_removed: bool,
+    /// The commands ApduStudio stopped waiting for that the window told of, while their
+    /// readers haven't answered (`reader::stall`), and whether each was the person's.
+    stalls: Vec<(crate::reader::stall::Stall, bool)>,
+    /// The window's last give-up of a wait for a reader, until a look at the readers tells the
+    /// stall it left: why ("when the run was stopped"), when the jobs it gave up were sent, and
+    /// when. A stall is the person's only if its command was sent in between: an agent's call
+    /// stalled before or after (the reader thread does one job at a time) is the agent's.
+    gave_up: Option<(&'static str, Instant, Instant)>,
+    /// A command of the person's has waited long enough for the status to say Esc stops it.
+    slow_said: bool,
     /// What the exchanges list shows (Find, Problems only).
     filter: transcript::Filter,
     last_presence_check: Option<Instant>,
@@ -366,6 +379,9 @@ impl ApduStudio {
             card_seen: false,
             seen: None,
             card_removed: false,
+            stalls: Vec::new(),
+            gave_up: None,
+            slow_said: false,
             filter: transcript::Filter::default(),
             last_presence_check: None,
             scenario_layout: ScenarioLayout::default(),
@@ -615,6 +631,38 @@ impl ApduStudio {
         self.wind_down(ctx);
     }
 
+    /// Gives up the waits for a reader of what the reader thread is doing: a command the reader
+    /// doesn't answer ends half a second later (`reader::stall`), and the window is free again.
+    /// `when` says why, in the note that tells the command the reader left unanswered.
+    pub(super) fn give_up_waiting(&mut self, when: &'static str) {
+        if let Some(from) = self.worker.pending_since() {
+            self.worker.stop_waiting();
+            self.gave_up = Some((when, from, Instant::now()));
+            // The next look at the reader, as soon as the thread is free, tells what is left.
+            self.last_presence_check = None;
+        }
+    }
+
+    /// A job of the person's that the reader takes long to answer: the status says, once, that
+    /// Esc stops waiting.
+    fn say_slow(&mut self) {
+        let slow = !self.running
+            && self.agent_busy().is_none()
+            && self
+                .worker
+                .busy_since()
+                .is_some_and(|t| t.elapsed() >= SLOW);
+        if slow && !self.slow_said {
+            self.slow_said = true;
+            self.status = format!(
+                "Waiting for {} to answer: Esc stops waiting.",
+                self.reader_name()
+            );
+        } else if !self.worker.busy() {
+            self.slow_said = false;
+        }
+    }
+
     /// The reader thread failed a job (a panic in the PC/SC layer, say): said in the status
     /// bar, the exchanges and the log, so a run stopped by it leaves a trace.
     pub(super) fn reader_failed(&mut self, e: &crate::worker::WorkerError) {
@@ -684,7 +732,11 @@ impl ApduStudio {
             self.stop_agent();
         } else if esc && self.help.open {
             self.help.open = false;
+        } else if esc && self.worker.busy() {
+            // A command of the person's that the reader doesn't answer: Esc stops waiting.
+            self.give_up_waiting("when Esc was pressed");
         }
+        self.say_slow();
         if self.waiting.is_some() {
             self.wait_for_card();
             ctx.request_repaint_after(actions::WAIT_POLL);

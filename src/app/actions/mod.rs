@@ -15,6 +15,7 @@ mod readings;
 mod send;
 use crate::card;
 use crate::card::ExchangeError;
+use crate::reader::stall::{Late, Stall};
 use crate::reader::{self, CardStatus, Disp, Proto, Share, State};
 use crate::runner::{self, time_taken, Mark};
 use crate::scenario::{self, HexError, Target};

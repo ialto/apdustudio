@@ -14,7 +14,8 @@
 //!
 //! So each connection makes its PC/SC calls on a thread of its own, and the thread that asks
 //! waits for the answer. When its call is stopped (`stop_when`: an agent's cancel or time
-//! limit), it waits a moment more (`GRACE`), then stops waiting: the command is "stalled".
+//! limit, the person's Stop or Esc in the window, `run --timeout`), it waits a moment more
+//! (`GRACE`), then stops waiting: the command is "stalled".
 //! The connection's thread keeps the handle until PC/SC answers. Meanwhile the connection's
 //! calls answer at once that the reader is busy (`STALLED`), a new connection to that reader
 //! is refused, and the service's other calls go through a new context. Once the reader
@@ -225,14 +226,25 @@ impl CardSystem for Service {
     }
 
     fn answered_late(&mut self) -> Vec<Late> {
+        self.take_late(|_| true)
+    }
+
+    fn answered_late_of(&mut self, stalls: &[Stall]) -> Vec<Late> {
+        self.take_late(|s| stalls.contains(s))
+    }
+}
+
+impl Service {
+    /// Takes the stalled calls of `which` the readers answered at last.
+    fn take_late(&mut self, which: impl Fn(&Stall) -> bool) -> Vec<Late> {
         let mut b = book(&self.shared);
-        let (ended, waiting) = std::mem::take(&mut b.entries)
+        let (ended, rest) = std::mem::take(&mut b.entries)
             .into_iter()
-            .partition(|e| e.ended.is_some());
-        b.entries = waiting;
+            .partition(|e| e.ended.is_some() && which(&e.stall));
+        b.entries = rest;
         ended
             .into_iter()
-            .filter_map(|e| {
+            .filter_map(|e: Entry| {
                 let (at, answer) = e.ended?;
                 Some(Late {
                     after: at.saturating_duration_since(e.stall.since),

@@ -203,6 +203,11 @@ pub trait CardSystem: Send {
     fn answered_late(&mut self) -> Vec<stall::Late> {
         Vec::new()
     }
+    /// Those of `stalls` the readers answered at last, each once: the window takes those it
+    /// stopped waiting for, and leaves an agent's to the agent.
+    fn answered_late_of(&mut self, _stalls: &[stall::Stall]) -> Vec<stall::Late> {
+        Vec::new()
+    }
 }
 
 /// An open connection to a card (or to a reader, in direct mode).

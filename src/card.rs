@@ -18,9 +18,9 @@ pub enum ExchangeError {
     Direct,
     /// The reader or the card refused: the smart card service's error.
     Reader(Error),
-    /// The reader didn't answer, and ApduStudio stopped waiting when the call was stopped
-    /// (`reader::stall`): this command (`earlier` false), or an earlier one the reader still
-    /// hasn't answered, asked `waited` ago.
+    /// The reader didn't answer, and ApduStudio stopped waiting when asked to (an agent's call
+    /// stopped, the person's Stop or Esc: `reader::stall`): this command (`earlier` false), or
+    /// an earlier one the reader still hasn't answered, asked `waited` ago.
     Stalled { waited: Duration, earlier: bool },
 }
 
@@ -42,8 +42,8 @@ impl fmt::Display for ExchangeError {
                 earlier: false,
             } => write!(
                 f,
-                "The reader didn't answer in {}, and ApduStudio stopped waiting when the call \
-                 was stopped. The command may still be in the reader: taking the card out, or \
+                "The reader didn't answer in {}, and ApduStudio stopped waiting, as it was \
+                 asked to. The command may still be in the reader: taking the card out, or \
                  unplugging the reader, ends it.",
                 waited_text(*waited)
             ),
@@ -84,6 +84,43 @@ pub fn waited_text(d: Duration) -> String {
         60..=3599 => format!("{} min {} s", s / 60, s % 60),
         _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
     }
+}
+
+/// What the person or the agent reads of a command ApduStudio stopped waiting for: which
+/// reader, which command, and what ends it. `when` says why it stopped waiting: "when the run
+/// was stopped".
+pub fn stall_note(s: &crate::reader::stall::Stall, when: &str) -> String {
+    format!(
+        "{reader} hasn't answered {what}, sent {waited} ago: ApduStudio stopped waiting {when}. \
+         The reader may still be working on it, or be stuck: taking the card out, or unplugging \
+         the reader, ends it.",
+        reader = s.reader,
+        what = s.what,
+        waited = waited_text(s.since.elapsed()),
+    )
+}
+
+/// What the person or the agent reads of a command ApduStudio stopped waiting for, that the
+/// reader answered at last.
+pub fn late_note(l: &crate::reader::stall::Late) -> String {
+    let answer = match &l.answer {
+        Ok(Some(b)) if b.len() >= 2 && l.stall.what.starts_with("the command") => format!(
+            "an answer ending with the status word {:02X}{:02X}",
+            b[b.len() - 2],
+            b[b.len() - 1]
+        ),
+        Ok(Some(b)) => format!("an answer of {} bytes", b.len()),
+        Ok(None) => "done".into(),
+        Err(e) => error_text(*e),
+    };
+    format!(
+        "{reader} answered at last {what}, which ApduStudio had stopped waiting for, {after} \
+         after it was sent: {answer}. Its answer isn't in the exchanges; the reader is free \
+         again.",
+        reader = l.stall.reader,
+        what = l.stall.what,
+        after = waited_text(l.after),
+    )
 }
 
 /// The protocol a card uses, as the window, the API and agents write it: "T0", "T1", or

@@ -595,8 +595,9 @@ The whole design, with these differences.
   contactless reader once held a command 19 minutes, until its card was taken out. So each
   connection makes its PC/SC calls on a thread of its own (`reader::stall`), a few
   microseconds a command, and the thread that asks waits for the answer. When the call is
-  stopped (its time limit, the client's cancel, Esc or Stop on an agent's call in the window,
-  or `--timeout` in a terminal), it waits half a second more, for an answer on its way, then
+  stopped (its time limit, the client's cancel, Esc or Stop in the window, on an agent's call
+  or the person's run, console entry or command, or `--timeout` in a terminal), it waits half a
+  second more, for an answer on its way, then
   stops waiting and answers. The connection's thread keeps the handle until PC/SC answers
   (the card taken out, the reader unplugged), and the connection works again then. Meanwhile
   its calls answer at once that the reader is busy, a new connection to that reader is
@@ -604,9 +605,10 @@ The whole design, with these differences.
   told once which reader hasn't answered which command and what ends it, `readers` marks the
   reader busy, and the late answer is told with the next call. This touches no handle from
   another thread, so it holds on both systems; its cost is a thread left waiting on a reader
-  that may never answer, until the program ends. Not covered yet: a connect or a reader list
-  that PC/SC doesn't answer, and the person's own run in the window, whose Stop still waits
-  for the command on its way.
+  that may never answer, until the program ends. In the window, the reader thread runs each
+  job in a scope of its own (`Worker::stop_waiting`), and its look at the reader, every half
+  second, tells the person of a command left unanswered and of the late answer. Not covered
+  yet: a connect or a reader list that PC/SC doesn't answer.
 - The end of the standard input cancels nothing: the calls already read are served, then the
   server exits. A client may write its requests and close its input (`printf ... |
   apdustudio-cli mcp`, a test bench), and MCP's own shutdown closes the input first, then stops

@@ -7,17 +7,22 @@
 //! The thread owns the smart card service and the open card connection (`Devices`). The window
 //! hands it a job (a closure over `Devices`) together with what to do with the answer; answers
 //! come back in the order the jobs were sent, and the window applies them on its own thread.
+//!
+//! A reader that doesn't answer holds the job that waits for it until the window gives the
+//! wait up (`stop_waiting`, `reader::stall`): the job then goes on, and the thread is free.
 
 use std::any::Any;
 use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::reader::{CardLink, CardSystem, Error, SystemOpener};
+use crate::reader::{stall, CardLink, CardSystem, Error, SystemOpener};
 
 /// What the worker thread owns.
 pub struct Devices {
@@ -91,6 +96,8 @@ struct Pending<A> {
     then: Then<A>,
     /// A background job (a poll): it doesn't make the window busy.
     quiet: bool,
+    /// When it was sent.
+    since: Instant,
 }
 
 pub struct Worker<A> {
@@ -100,6 +107,10 @@ pub struct Worker<A> {
     pending: VecDeque<Pending<A>>,
     /// Jobs that could not be sent (no thread): they are answered with an error.
     failed: VecDeque<Then<A>>,
+    /// The number of the last job sent.
+    sent: u64,
+    /// The number of the last job whose wait for a reader is given up (`stop_waiting`).
+    given_up: Arc<AtomicU64>,
 }
 
 impl<A> Worker<A> {
@@ -130,7 +141,26 @@ impl<A> Worker<A> {
             answers: answer_rx,
             pending: VecDeque::new(),
             failed: VecDeque::new(),
+            sent: 0,
+            given_up: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Gives up the waits for a reader of the jobs sent so far: a command the reader doesn't
+    /// answer ends `stall::GRACE` after this, with `stall::STALLED`, and the job goes on. The
+    /// jobs sent after it wait as usual.
+    pub fn stop_waiting(&self) {
+        self.given_up.store(self.sent, Ordering::Relaxed);
+    }
+
+    /// When the oldest job the person started, still unanswered, was sent.
+    pub fn busy_since(&self) -> Option<Instant> {
+        self.pending.iter().find(|p| !p.quiet).map(|p| p.since)
+    }
+
+    /// When the oldest job still unanswered was sent, a quiet one too.
+    pub fn pending_since(&self) -> Option<Instant> {
+        self.pending.front().map(|p| p.since)
     }
 
     /// Sends `job` to the reader thread; `then` gets its answer on the window's thread. The
@@ -160,7 +190,14 @@ impl<A> Worker<A> {
         then: impl FnOnce(&mut A, Result<T, WorkerError>) + 'static,
         quiet: bool,
     ) {
-        let wrapped: Job = Box::new(move |d: &mut Devices| Box::new(job(d)) as Answer);
+        self.sent += 1;
+        let (number, given_up) = (self.sent, self.given_up.clone());
+        let wrapped: Job = Box::new(move |d: &mut Devices| {
+            stall::stop_when(
+                move || given_up.load(Ordering::Relaxed) >= number,
+                || Box::new(job(d)) as Answer,
+            )
+        });
         let then: Then<A> = Box::new(move |a: &mut A, answer: Result<Answer, WorkerError>| {
             let result = answer.and_then(|any| match any.downcast::<T>() {
                 Ok(t) => Ok(*t),
@@ -176,7 +213,11 @@ impl<A> Worker<A> {
             .as_ref()
             .is_some_and(|tx| tx.send(wrapped).is_ok());
         if sent {
-            self.pending.push_back(Pending { then, quiet });
+            self.pending.push_back(Pending {
+                then,
+                quiet,
+                since: Instant::now(),
+            });
         } else {
             self.jobs = None;
             self.failed.push_back(then);

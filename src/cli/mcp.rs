@@ -20,7 +20,7 @@ use crate::js::engine::Console;
 use crate::js::host::Served;
 use crate::mcp::guard::{self, Guard as Reading};
 use crate::mcp::{self as protocol, channel, Reply, Tools};
-use crate::reader::stall::{self, Late, Stall};
+use crate::reader::stall::{self, Stall};
 use crate::reader::{Error, ReaderStatus};
 use crate::scenario::parse_hex;
 
@@ -1192,7 +1192,7 @@ impl Local {
             .map(|s| s.answered_late())
             .unwrap_or_default()
             .iter()
-            .map(late_text)
+            .map(card::late_note)
             .collect();
         let stalls = self.stalls();
         self.told.retain(|t| stalls.contains(t));
@@ -1300,14 +1300,10 @@ fn stall_text(s: &Stall, cancel: &Cancel) -> String {
         "when an earlier call was stopped"
     };
     format!(
-        "{reader} hasn't answered {what}, sent {waited} ago: ApduStudio stopped waiting {when}. \
-         The reader may still be working on it, or be stuck: taking the card out, or unplugging \
-         the reader, ends it. Until then, a call that needs {reader} answers that it is busy; \
-         readers, exchanges, describe and reference answer, and connect can choose another \
-         reader.",
+        "{} Until then, a call that needs {reader} answers that it is busy; readers, \
+         exchanges, describe and reference answer, and connect can choose another reader.",
+        card::stall_note(s, when),
         reader = s.reader,
-        what = s.what,
-        waited = card::waited_text(s.since.elapsed()),
     )
 }
 
@@ -1319,28 +1315,6 @@ fn busy_text(s: &Stall, meanwhile: &str) -> String {
         reader = s.reader,
         what = s.what,
         waited = card::waited_text(s.since.elapsed()),
-    )
-}
-
-/// What the agent reads of a stalled command the reader answered at last.
-fn late_text(l: &Late) -> String {
-    let answer = match &l.answer {
-        Ok(Some(b)) if b.len() >= 2 && l.stall.what.starts_with("the command") => format!(
-            "an answer ending with the status word {:02X}{:02X}",
-            b[b.len() - 2],
-            b[b.len() - 1]
-        ),
-        Ok(Some(b)) => format!("an answer of {} bytes", b.len()),
-        Ok(None) => "done".into(),
-        Err(e) => card::error_text(*e),
-    };
-    format!(
-        "{reader} answered at last {what}, which ApduStudio had stopped waiting for, {after} \
-         after it was sent: {answer}. Its answer isn't in the exchanges; the reader is free \
-         again.",
-        reader = l.stall.reader,
-        what = l.stall.what,
-        after = card::waited_text(l.after),
     )
 }
 
