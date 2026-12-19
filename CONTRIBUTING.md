@@ -108,8 +108,11 @@ scripts/check.sh --cross --release  # and the release build
 ```
 
 `--cross` checks the targets rustup has (`rustup target add x86_64-unknown-linux-gnu
-aarch64-apple-darwin x86_64-pc-windows-msvc`); clippy doesn't link, so no PC/SC library for the
-other system is needed.
+aarch64-apple-darwin x86_64-pc-windows-msvc`). Clippy doesn't link, so no PC/SC library for the
+other system is needed, but each target needs a C compiler: QuickJS is C, and its build script
+compiles it even for clippy, with the compiler that `CC_<target>` names
+(`CC_x86_64_unknown_linux_gnu`, `CC_aarch64_apple_darwin`), or `x86_64-linux-gnu-gcc` for Linux.
+A target without one is skipped, and the checks end by naming it.
 
 Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `main`:
 
