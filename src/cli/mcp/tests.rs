@@ -115,7 +115,7 @@ fn the_session_keeps_its_connection_and_sends_reading_commands_only() {
     let r = call(&mut s, "send", json!({ "apdu": "00 84 00 00 08" }));
     assert_eq!(
         r.text,
-        "unknown argument of send: apdu (its arguments: code, command, follow_up, to)"
+        "unknown argument of send: apdu (its arguments: code, command, follow_up, timeout, to)"
     );
     let r = call(&mut s, "readers", json!({ "all": true }));
     assert_eq!(r.text, "readers takes no argument: all");
@@ -695,4 +695,240 @@ fn the_agent_is_told_what_goes_without_approval() {
         "{here}"
     );
     assert!(!here.contains("waits for the person's approval"), "{here}");
+}
+
+// ---------------------------------------------------------- a reader that doesn't answer
+
+const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x02];
+
+/// A reader whose card never answers READ BINARY, as a contactless reader did for 19
+/// minutes, until its card was taken out; and another reader.
+fn hanging() -> FakeSystem {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader("Other Reader 1", &[0x3B, 0x00]);
+    f.hang_on(&READ);
+    f
+}
+
+/// An eval whose command the reader never answers ends at its time limit, and says why and
+/// what to do. The calls after it answer at once: readers says the reader is busy, those that
+/// need the reader say it is busy, another reader connects. The card taken out ends the
+/// command, whose late answer is told.
+#[test]
+fn a_reader_that_doesnt_answer_holds_no_call() {
+    let f = hanging();
+    let mut s = session(&f, false);
+    assert!(!call(&mut s, "connect", json!({})).error);
+    let t = Instant::now();
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send(\"00 B0 00 00 02\")", "timeout": 0.3 }),
+    );
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.contains("The code passed its time limit (0.3 s)"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("Test Reader 0 hasn't answered the command 00 B0 00 00 02, sent "),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("ApduStudio stopped waiting when the call passed its time limit."),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("taking the card out, or unplugging the reader, ends it"),
+        "{}",
+        r.text
+    );
+
+    // What doesn't need the reader answers, and readers says it is busy.
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        r.text.contains(
+            "0  Test Reader 0  (card, ATR 3B 02 14 50, busy: it hasn't answered the command \
+             00 B0 00 00 02, sent "
+        ),
+        "{}",
+        r.text
+    );
+    assert_eq!(r.data.as_ref().unwrap()["readers"][0]["busy"], true);
+    assert_eq!(r.data.as_ref().unwrap()["readers"][1]["busy"], false);
+    assert!(
+        !r.text.contains("stopped waiting when"),
+        "told once: {}",
+        r.text
+    );
+    let r = call(&mut s, "exchanges", json!({}));
+    assert!(
+        r.text.contains("The reader didn't answer in"),
+        "the exchange says it: {}",
+        r.text
+    );
+    assert!(!call(&mut s, "reference", json!({ "module": "apdustudio/ui" })).error);
+
+    // What needs it says, at once, that it is busy.
+    let t = Instant::now();
+    let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    assert!(
+        r.error && r.text.contains("No answer: The reader is still busy"),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "disconnect", json!({}));
+    assert!(
+        r.error && r.text.starts_with("Test Reader 0 is still busy"),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "connect", json!({ "reader": "Test Reader" }));
+    assert!(
+        r.error && r.text.starts_with("Test Reader 0 is still busy"),
+        "{}",
+        r.text
+    );
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert_eq!(transmits(&f), Vec::<Vec<u8>>::new(), "nothing went");
+
+    // Another reader connects; the card taken out ends the command, and the agent is told.
+    let r = call(&mut s, "connect", json!({ "reader": "Other" }));
+    assert!(!r.error, "{}", r.text);
+    f.set_card(None);
+    let end = Instant::now() + Duration::from_secs(5);
+    let r = loop {
+        let r = call(&mut s, "readers", json!({}));
+        if r.text.contains("answered at last") || Instant::now() > end {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        r.text
+            .contains("Test Reader 0 answered at last the command 00 B0 00 00 02"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("SCARD_F_INTERNAL_ERROR"), "{}", r.text);
+    assert!(r.text.contains("0  Test Reader 0  (no card)"), "{}", r.text);
+}
+
+/// send has a time limit of its own, and says so.
+#[test]
+fn send_stops_waiting_at_its_time_limit() {
+    let f = hanging();
+    let mut s = session(&f, false);
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "00 B0 00 00 02", "timeout": 0.2 }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.contains("No answer: The reader didn't answer in "),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("The command passed its time limit (0.2 s): timeout sets another."),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("ApduStudio stopped waiting when the call passed its time limit"),
+        "{}",
+        r.text
+    );
+    let r = call(&mut s, "send", json!({ "command": "00 B0", "timeout": 0 }));
+    assert!(
+        r.text.starts_with("timeout is a number of seconds above 0"),
+        "{}",
+        r.text
+    );
+    f.release();
+}
+
+/// An input fed line by line, as a client writes.
+struct Fed(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>);
+
+impl std::io::Read for Fed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.is_empty() {
+            match self.0.recv() {
+                Ok(b) => self.1 = b,
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.1.len());
+        buf[..n].copy_from_slice(&self.1[..n]);
+        self.1.drain(..n);
+        Ok(n)
+    }
+}
+
+/// Through the protocol: the client cancels a send that the reader never answers, and its
+/// next call, readers, is answered at once, and says why the reader is busy.
+#[test]
+fn a_cancelled_call_frees_the_server_for_the_next() {
+    let f = hanging();
+    let mut tools = session(&f, false);
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let output: protocol::Output = out.clone();
+    let server = std::thread::spawn(move || {
+        protocol::serve(
+            Box::new(BufReader::new(Fed(rx, Vec::new()))),
+            output,
+            &mut tools,
+        )
+    });
+    let line = |s: &str| tx.send(format!("{s}\n").into_bytes()).unwrap();
+    line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{"command":"00 B0 00 00 02"}}}"#,
+    );
+    // The call waits for the reader.
+    let end = Instant::now() + Duration::from_secs(5);
+    while connects(&f) == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    line(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#);
+    line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"readers"}}"#);
+    let written = || -> Vec<Value> {
+        String::from_utf8(out.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("one JSON message per line"))
+            .collect()
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while written().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let m = written();
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert_eq!(m[0]["id"], 2, "the cancelled call gets no answer: {m:?}");
+    let text = m[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("busy: it hasn't answered the command 00 B0 00 00 02"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ApduStudio stopped waiting when an earlier call was stopped"),
+        "told with the next call: {text}"
+    );
+    drop(tx);
+    server.join().unwrap();
+    f.release();
 }

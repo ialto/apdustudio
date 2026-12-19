@@ -340,7 +340,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("--log FILE", "Write the log to FILE."),
                 ("--disconnect D", "leave (default), reset or unpower the card at the end."),
                 ("--json", "JSON lines instead of the report: exchanges, messages, checks, files, summary."),
-                ("--timeout SECONDS", "Stop the run after that time."),
+                ("--timeout SECONDS", "Stop the run after that time, a command the reader hasn't answered too."),
                 ("--param NAME=VALUE", "A JavaScript script's parameter, or the answer to its question."),
                 ("--lib DIR", "A folder of JavaScript libraries."),
                 ("--decoder MODULE", "A JavaScript module that decodes every exchange; those set in the window follow."),

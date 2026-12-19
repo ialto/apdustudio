@@ -18,6 +18,10 @@ pub enum ExchangeError {
     Direct,
     /// The reader or the card refused: the smart card service's error.
     Reader(Error),
+    /// The reader didn't answer, and ApduStudio stopped waiting when the call was stopped
+    /// (`reader::stall`): this command (`earlier` false), or an earlier one the reader still
+    /// hasn't answered, asked `waited` ago.
+    Stalled { waited: Duration, earlier: bool },
 }
 
 /// Why a command can't go out: no connection is open.
@@ -33,7 +37,52 @@ impl fmt::Display for ExchangeError {
             ExchangeError::NoCard => f.write_str(NO_CONNECTION),
             ExchangeError::Direct => f.write_str(DIRECT),
             ExchangeError::Reader(e) => f.write_str(&error_text(*e)),
+            ExchangeError::Stalled {
+                waited,
+                earlier: false,
+            } => write!(
+                f,
+                "The reader didn't answer in {}, and ApduStudio stopped waiting when the call \
+                 was stopped. The command may still be in the reader: taking the card out, or \
+                 unplugging the reader, ends it.",
+                waited_text(*waited)
+            ),
+            ExchangeError::Stalled {
+                waited,
+                earlier: true,
+            } => write!(
+                f,
+                "The reader is still busy: it hasn't answered an earlier command, sent {} ago, \
+                 that ApduStudio stopped waiting for. Take the card out, or unplug the reader, \
+                 to end it, then connect again.",
+                waited_text(*waited)
+            ),
         }
+    }
+}
+
+/// A connection's error `e`, as an exchange's: the stall it stands for when ApduStudio stopped
+/// waiting for the reader (`reader::stall`), for this command (asked at `asked`) or an
+/// earlier one.
+pub fn exchange_error(link: &dyn CardLink, e: Error, asked: Instant) -> ExchangeError {
+    match link.stall() {
+        Some(s) if e == crate::reader::stall::STALLED => ExchangeError::Stalled {
+            waited: s.since.elapsed(),
+            earlier: s.since < asked,
+        },
+        _ => ExchangeError::Reader(e),
+    }
+}
+
+/// How long ApduStudio waited, as the person reads it: "0.6 s", "45 s", "2 min 5 s",
+/// "1 h 3 min".
+pub fn waited_text(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=9 => format!("{:.1} s", d.as_secs_f64()),
+        10..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -64,7 +113,7 @@ pub fn transmit(
     let t = Instant::now();
     match link.transmit(apdu, response_buffer + 2) {
         Ok(r) => Ok((r, t.elapsed())),
-        Err(e) => Err(ExchangeError::Reader(e)),
+        Err(e) => Err(exchange_error(link, e, t)),
     }
 }
 
@@ -395,9 +444,19 @@ fn error_name(e: Error) -> (&'static str, &'static str) {
     }
 }
 
+/// What a connection's call or a connection gives while its reader hasn't answered a command
+/// ApduStudio stopped waiting for (`reader::stall::STALLED`).
+pub const STALLED_TEXT: &str = "The reader is still busy with a command it hasn't answered, \
+    that ApduStudio stopped waiting for: take the card out, or unplug the reader, to end it";
+
 /// An error of the smart card service as the person reads it: "The reader has no card
 /// (SCARD_E_NO_SMARTCARD, 0x8010000C)".
 pub fn error_text(e: Error) -> String {
+    if e == crate::reader::stall::STALLED {
+        // ApduStudio never calls SCardCancel, so the service never gives SCARD_E_CANCELLED:
+        // the code stands for ApduStudio's own stop (`reader::stall`), and isn't shown.
+        return STALLED_TEXT.into();
+    }
     let code = e as u32;
     match error_name(e) {
         ("", text) => format!("{text} (0x{code:08X})"),

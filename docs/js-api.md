@@ -723,7 +723,7 @@ apdustudio-cli run read-application.js --param aid=F04150445501 --lib ~/cards --
 | `--allow-read PATH`, `--allow-write PATH` | Paths allowed beyond the defaults |
 | `--no-input` | Never ask: what isn't given takes its default, else stops the run |
 | `--json` | JSON lines instead of the report (also for `.apdu` scripts) |
-| `--timeout SECONDS` | Stop the run after that time (also for `.apdu` scripts) |
+| `--timeout SECONDS` | Stop the run after that time, a command the reader hasn't answered too (also for `.apdu` scripts) |
 | `--watch` | Run again each time the script, or a module it imports, is saved (also for `.apdu` scripts); Ctrl+C ends |
 
 With a terminal, a parameter without `--param` is asked, its default offered; without one (a

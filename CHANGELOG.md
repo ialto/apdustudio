@@ -9,8 +9,22 @@ major number.
 
 ## [Unreleased]
 
+### Added
+
+- The MCP server's `send` has a `timeout`, 60 seconds by default, as `run` and `eval` have.
+
 ### Fixed
 
+- A reader that doesn't answer a command held every call behind it: a contactless reader kept
+  one waiting 19 minutes, until its card was taken out, through `eval`'s time limit and the
+  client's cancel, and the next `readers` waited too. PC/SC can't end that wait, so ApduStudio
+  stops waiting now when the call passes its time limit, when the client cancels it, or with
+  Esc or Stop on an agent's call in the window, and `apdustudio-cli run --timeout` does the
+  same. The agent is told which reader hasn't answered which command and what ends it (taking
+  the card out, or unplugging the reader). Until the reader answers, the calls that need it
+  say it is busy, `readers` marks it busy, `exchanges`, `describe` and `reference` answer,
+  and `connect` can choose another reader; the reader's late answer is told with the next
+  call.
 - The detail read the last historical byte of a type B contactless card's ATR as "MBLI and
   CID", but PC/SC part 3 has the reader put only the MBLI there, its low nibble reserved (0):
   the detail says "MBLI" now. Eight historical bytes with another value in that nibble don't

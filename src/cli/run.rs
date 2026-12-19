@@ -356,9 +356,21 @@ pub(super) fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Resu
         None => None,
     };
     let c = connect(a, a.reader.as_deref(), open)?;
-    let (ran, _, link) = run_apdu_on(a, &sc, c, journal, out, None);
+    let (ran, _, link) = within_time(a, || run_apdu_on(a, &sc, c, journal, out, None));
     finish(link, a.disconnect, out);
     ran
+}
+
+/// Runs `f`; with `--timeout`, a command the reader doesn't answer is given up once the run
+/// passes its time limit (`reader::stall`).
+fn within_time<T>(a: &RunArgs, f: impl FnOnce() -> T) -> T {
+    match a.timeout {
+        Some(limit) => {
+            let started = Instant::now();
+            reader::stall::stop_when(move || started.elapsed() >= limit, f)
+        }
+        None => f(),
+    }
 }
 
 /// Why an agent's run stopped early (`mcp`).
@@ -567,7 +579,7 @@ pub(super) fn run_js<'a, 'i>(
         guard: None,
         cancel: None,
     };
-    let (code, _, link) = run_js_on(a, opts, c, lent, out, err);
+    let (code, _, link) = within_time(a, || run_js_on(a, opts, c, lent, out, err));
     if let Ok(f) = loaded.lock() {
         files.extend(f.iter().cloned());
     }

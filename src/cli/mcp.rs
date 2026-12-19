@@ -20,6 +20,7 @@ use crate::js::engine::Console;
 use crate::js::host::Served;
 use crate::mcp::guard::{self, Guard as Reading};
 use crate::mcp::{self as protocol, channel, Reply, Tools};
+use crate::reader::stall::{self, Late, Stall};
 use crate::reader::{Error, ReaderStatus};
 use crate::scenario::parse_hex;
 
@@ -293,11 +294,14 @@ pub(crate) struct Local {
     trusted: Vec<String>,
     /// The commands that go besides the reading ones (`--allow`).
     pub(super) allowed: Vec<String>,
+    /// The stalled commands the agent was told of (`tell_stalls`).
+    told: Vec<Stall>,
 }
 
-/// The default time limits of `run` and `eval`, in seconds.
+/// The default time limits of `run`, `eval` and `send`, in seconds.
 const RUN_LIMIT: f64 = 300.0;
 const EVAL_LIMIT: f64 = 60.0;
+const SEND_LIMIT: f64 = 60.0;
 
 impl Local {
     pub(super) fn new(base: RunArgs, permit: Permit, open: SystemOpener) -> Local {
@@ -315,6 +319,7 @@ impl Local {
             watch: None,
             trusted: Vec::new(),
             allowed: Vec::new(),
+            told: Vec::new(),
         }
     }
 
@@ -474,6 +479,9 @@ impl Local {
         // The reader first: a wrong name keeps the connection there is.
         let names = self.reader_names()?;
         let name = pick_reader(&names, wanted)?;
+        if let Some(s) = self.stalls().into_iter().find(|s| s.reader == name) {
+            return Err(busy_text(&s, "connect can choose another reader meanwhile"));
+        }
         self.close();
         let system = self.system()?;
         let link = system
@@ -548,6 +556,7 @@ impl Local {
         let names = self.reader_names()?;
         let states: Vec<ReaderStatus> = self.system()?.reader_states(&names).unwrap_or_default();
         let connected = self.card.as_ref().map(|c| c.name.clone());
+        let stalls = self.stalls();
         let mut text = String::new();
         let mut list = Vec::new();
         for (i, name) in names.iter().enumerate() {
@@ -566,11 +575,21 @@ impl Local {
                 _ => "state unknown".into(),
             };
             let here = connected.as_deref() == Some(name.as_str());
+            let stalled = stalls.iter().find(|s| &s.reader == name);
+            let busy = stalled
+                .map(|s| {
+                    format!(
+                        ", busy: it hasn't answered {}, sent {} ago",
+                        s.what,
+                        card::waited_text(s.since.elapsed())
+                    )
+                })
+                .unwrap_or_default();
             text.push_str(&format!(
-                "{i}  {name}  ({card}){}\n",
+                "{i}  {name}  ({card}{busy}){}\n",
                 if here { "  <- connected" } else { "" }
             ));
-            list.push(json!({ "number": i, "name": name, "card": present, "atr": atr, "connected": here }));
+            list.push(json!({ "number": i, "name": name, "card": present, "atr": atr, "connected": here, "busy": stalled.is_some() }));
         }
         if names.is_empty() {
             text.push_str("No reader.\n");
@@ -627,6 +646,13 @@ impl Local {
 
     fn disconnect(&mut self, args: &Map<String, Value>) -> Result<Reply, String> {
         let disp = disposition(text(args, "disposition")?)?;
+        if let Some(s) = self.card.as_ref().and_then(|c| c.link.stall()) {
+            return Err(busy_text(
+                &s,
+                "the connection can't end before the reader answers, and connect can choose \
+                 another reader meanwhile",
+            ));
+        }
         let Some(c) = self.card.take() else {
             return Ok(Reply::text("The session has no connection."));
         };
@@ -641,8 +667,9 @@ impl Local {
         }
     }
 
-    fn send(&mut self, args: &Map<String, Value>) -> Result<Reply, String> {
+    fn send(&mut self, args: &Map<String, Value>, cancel: &Cancel) -> Result<Reply, String> {
         let command = text(args, "command")?.ok_or("send needs a command, in hex")?;
+        let limit = limit(args, SEND_LIMIT)?;
         let apdu = parse_hex(command).map_err(|e| {
             format!(
                 "the command {}",
@@ -681,7 +708,9 @@ impl Local {
         let connected = self.ensure_card()?;
         let card = self.card.as_mut().expect("connected above");
         let (mut session, _) = Session::start("agent", 1, settings(&self.base));
+        let watchdog = cancel.after(Duration::from_secs_f64(limit));
         let (ex, done) = session.send(&out, Some(card.link.as_mut()), &mut |_| {});
+        drop(watchdog);
         let number = self.next_exchange();
         let line = exchange_json(1, &done, "", None, None, None);
         self.show(&line);
@@ -701,6 +730,11 @@ impl Local {
         match &ex.reply {
             Err(e) => {
                 text.push_str(&format!("No answer: {e}"));
+                if cancel.timed_out() {
+                    text.push_str(&format!(
+                        "\nThe command passed its time limit ({limit} s): timeout sets another."
+                    ));
+                }
                 return Ok(Reply {
                     text,
                     data: Some(data),
@@ -953,8 +987,12 @@ impl Local {
         self.system = Some(system);
         match link {
             Some(link) => {
-                // A script may have connected again (reconnect()): the card says how it is now.
-                let (atr, protocol) = card_state(link.as_ref());
+                // A script may have connected again (reconnect()): the card says how it is now,
+                // unless it can't (its reader busy, say).
+                let (atr, protocol) = match card_state(link.as_ref()) {
+                    (Some(a), p) => (Some(a), p),
+                    (None, _) => (card.atr.clone(), card.protocol.clone()),
+                };
                 self.card = Some(Card {
                     link,
                     atr,
@@ -1132,6 +1170,48 @@ impl Local {
         })
     }
 
+    /// The commands ApduStudio stopped waiting for that the readers haven't answered: the
+    /// service's, and the connection's.
+    fn stalls(&self) -> Vec<Stall> {
+        let mut stalls = self.system.as_ref().map(|s| s.stalls()).unwrap_or_default();
+        if let Some(s) = self.card.as_ref().and_then(|c| c.link.stall()) {
+            if !stalls.contains(&s) {
+                stalls.push(s);
+            }
+        }
+        stalls
+    }
+
+    /// Tells the agent, after the reply `r`, of a command ApduStudio stopped waiting for in
+    /// this call (or in one whose reply the client didn't take), once, and of those the readers
+    /// answered at last.
+    fn tell_stalls(&mut self, r: &mut Reply, cancel: &Cancel) {
+        let mut notes: Vec<String> = self
+            .system
+            .as_mut()
+            .map(|s| s.answered_late())
+            .unwrap_or_default()
+            .iter()
+            .map(late_text)
+            .collect();
+        let stalls = self.stalls();
+        self.told.retain(|t| stalls.contains(t));
+        // The client gets no reply to a call it cancelled: the next one tells it.
+        let replied = !cancel.cancelled() || cancel.timed_out();
+        for s in stalls {
+            if self.told.contains(&s) {
+                continue;
+            }
+            notes.push(stall_text(&s, cancel));
+            if replied {
+                self.told.push(s);
+            }
+        }
+        if !notes.is_empty() {
+            r.text = format!("{}\n\n{}", r.text.trim_end(), notes.join("\n\n"));
+        }
+    }
+
     /// The number the session's next exchange gets.
     fn next_exchange(&self) -> usize {
         self.dropped + self.exchanges.len() + 1
@@ -1175,19 +1255,27 @@ impl Tools for Local {
         if let Err(e) = known(name, args) {
             return Reply::error(e);
         }
-        let r = match name {
-            "readers" => self.readers(),
-            "connect" => self.connect(args),
-            "disconnect" => self.disconnect(args),
-            "send" => self.send(args),
-            "describe" => self.describe(args),
-            "run" => self.run(args, cancel),
-            "eval" => self.eval(args, cancel),
-            "exchanges" => self.exchanges_from(args),
-            "reference" => reference(args),
-            _ => Err(format!("unknown tool: {name}")),
-        };
-        r.unwrap_or_else(Reply::error)
+        // A reader that doesn't answer is given up once the call is cancelled or passes its
+        // time limit (`reader::stall`).
+        let stop = cancel.clone();
+        let r = stall::stop_when(
+            move || stop.cancelled(),
+            || match name {
+                "readers" => self.readers(),
+                "connect" => self.connect(args),
+                "disconnect" => self.disconnect(args),
+                "send" => self.send(args, cancel),
+                "describe" => self.describe(args),
+                "run" => self.run(args, cancel),
+                "eval" => self.eval(args, cancel),
+                "exchanges" => self.exchanges_from(args),
+                "reference" => reference(args),
+                _ => Err(format!("unknown tool: {name}")),
+            },
+        );
+        let mut r = r.unwrap_or_else(Reply::error);
+        self.tell_stalls(&mut r, cancel);
+        r
     }
 
     fn recover(&mut self) -> Option<String> {
@@ -1200,6 +1288,60 @@ impl Tools for Local {
             format!("Its connection to {n} was closed, to be safe: connect again to go on.")
         })
     }
+}
+
+/// What the agent reads of a command ApduStudio stopped waiting for, the first time.
+fn stall_text(s: &Stall, cancel: &Cancel) -> String {
+    let when = if cancel.timed_out() {
+        "when the call passed its time limit"
+    } else if cancel.cancelled() {
+        "when the call was stopped"
+    } else {
+        "when an earlier call was stopped"
+    };
+    format!(
+        "{reader} hasn't answered {what}, sent {waited} ago: ApduStudio stopped waiting {when}. \
+         The reader may still be working on it, or be stuck: taking the card out, or unplugging \
+         the reader, ends it. Until then, a call that needs {reader} answers that it is busy; \
+         readers, exchanges, describe and reference answer, and connect can choose another \
+         reader.",
+        reader = s.reader,
+        what = s.what,
+        waited = card::waited_text(s.since.elapsed()),
+    )
+}
+
+/// Why a call that needs the reader of `s` can't go: it is busy. `meanwhile` says what can.
+fn busy_text(s: &Stall, meanwhile: &str) -> String {
+    format!(
+        "{reader} is still busy: it hasn't answered {what}, sent {waited} ago, which ApduStudio \
+         stopped waiting for. Take the card out, or unplug the reader, to end it; {meanwhile}.",
+        reader = s.reader,
+        what = s.what,
+        waited = card::waited_text(s.since.elapsed()),
+    )
+}
+
+/// What the agent reads of a stalled command the reader answered at last.
+fn late_text(l: &Late) -> String {
+    let answer = match &l.answer {
+        Ok(Some(b)) if b.len() >= 2 && l.stall.what.starts_with("the command") => format!(
+            "an answer ending with the status word {:02X}{:02X}",
+            b[b.len() - 2],
+            b[b.len() - 1]
+        ),
+        Ok(Some(b)) => format!("an answer of {} bytes", b.len()),
+        Ok(None) => "done".into(),
+        Err(e) => card::error_text(*e),
+    };
+    format!(
+        "{reader} answered at last {what}, which ApduStudio had stopped waiting for, {after} \
+         after it was sent: {answer}. Its answer isn't in the exchanges; the reader is free \
+         again.",
+        reader = l.stall.reader,
+        what = l.stall.what,
+        after = card::waited_text(l.after),
+    )
 }
 
 /// The share mode and protocol the first reader was connected with.

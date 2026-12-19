@@ -491,7 +491,7 @@ impl Run {
                         let r = link
                             .control(code, &apdu, settings.response_buffer)
                             .map(|r| (r, t.elapsed()))
-                            .map_err(card::ExchangeError::Reader);
+                            .map_err(|e| card::exchange_error(link, e, t));
                         (r, Vec::new())
                     }
                 };

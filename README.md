@@ -368,7 +368,7 @@ is judged by its status word, and the report, the log and `--json` are a run's.
 | `--log FILE` | Write the log to FILE |
 | `--disconnect leave\|reset\|unpower` | What to do with the card at the end (default leave) |
 | `--json` | JSON lines instead of the report: exchanges, messages, checks, files, summary |
-| `--timeout SECONDS` | Stop the run after that time |
+| `--timeout SECONDS` | Stop the run after that time, a command the reader hasn't answered too |
 | `--param NAME=VALUE` | A JavaScript script's parameter, or the answer to its question |
 | `--lib DIR` | A folder of JavaScript libraries, before those set in the window |
 | `--decoder MODULE` | A JavaScript module that decodes every exchange, before those set in the window: a file, from the current folder, or a module of the library folders |
@@ -504,9 +504,18 @@ and sends reading commands only.
 | `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
 
 Test cards only: the commands, the answers and what a script prints (keys included) reach the
-agent's model. `run` stops after 300 seconds and `eval` after 60, unless their `timeout` says
-otherwise. The agent's scripts ask no question: `params` gives the values, the defaults the
-rest.
+agent's model. `run` stops after 300 seconds, `eval` and `send` after 60, unless their
+`timeout` says otherwise. The agent's scripts ask no question: `params` gives the values, the
+defaults the rest.
+
+**A reader that doesn't answer** holds no call. A card may keep its reader waiting, and a reader
+may stop answering, until the card is taken out; PC/SC documents no way to end that wait. When the
+call passes its time limit, or the agent's client cancels it (or the person stops it in the
+window), ApduStudio stops waiting and tells the agent which reader hasn't answered which
+command, and what ends it: taking the card out, or unplugging the reader. Until the reader
+answers, the calls that need it say that it is busy, while `readers` (which marks it busy),
+`exchanges`, `describe` and `reference` answer, and `connect` can choose another reader. The
+reader's late answer is told with the next call.
 
 ## Settings
 

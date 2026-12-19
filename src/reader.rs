@@ -6,6 +6,11 @@
 //!
 //! Errors stay `pcsc::Error`: the texts and return codes shown to the person come from it
 //! (see `card::error_text`), whichever implementation produced them.
+//!
+//! The openers wrap the service (`stall::opener`): a connection makes its calls on a thread of
+//! its own, so a call that is stopped stops waiting for a reader that doesn't answer.
+
+pub mod stall;
 
 use std::ffi::CString;
 use std::time::Duration;
@@ -189,6 +194,15 @@ pub trait CardSystem: Send {
         share: Share,
         proto: Proto,
     ) -> Result<Box<dyn CardLink>, Error>;
+    /// The commands ApduStudio stopped waiting for that their readers haven't answered yet
+    /// (`stall`).
+    fn stalls(&self) -> Vec<stall::Stall> {
+        Vec::new()
+    }
+    /// Those the readers answered at last since the last time asked, each once.
+    fn answered_late(&mut self) -> Vec<stall::Late> {
+        Vec::new()
+    }
 }
 
 /// An open connection to a card (or to a reader, in direct mode).
@@ -207,6 +221,11 @@ pub trait CardLink: Send {
     /// Connects again (SCardReconnect), the card left, reset or unpowered first, with this
     /// share mode and protocol.
     fn reconnect(&mut self, share: Share, proto: Proto, disp: Disp) -> Result<(), Error>;
+    /// The command ApduStudio stopped waiting for, while the reader hasn't answered it: the
+    /// connection's calls answer `stall::STALLED` meanwhile.
+    fn stall(&self) -> Option<stall::Stall> {
+        None
+    }
 }
 
 /// True for the errors of a service context that no longer works: the service stopped
@@ -262,7 +281,9 @@ impl PcscSystem {
 
     /// The opener the app uses outside tests.
     pub fn opener() -> SystemOpener {
-        Box::new(|| Ok(Box::new(PcscSystem::establish()?) as Box<dyn CardSystem>))
+        stall::opener(Box::new(|| {
+            Ok(Box::new(PcscSystem::establish()?) as Box<dyn CardSystem>)
+        }))
     }
 }
 
@@ -689,6 +710,10 @@ pub mod fake {
         pub delay: Duration,
         /// APDUs the fake panics on, as a driver's bug would.
         pub panics: Vec<Vec<u8>>,
+        /// APDUs the reader doesn't answer until `release` (`hang_on`).
+        pub hangs: Vec<Vec<u8>>,
+        /// How many times `release` was called.
+        pub released: u64,
         /// Readers a Direct connection holds: their state can't be read meanwhile, as on Windows.
         pub held_direct: Vec<String>,
         /// How many times the service stopped: a context opened before fails.
@@ -775,6 +800,25 @@ pub mod fake {
                 .panics
                 .push(apdu.to_vec());
             self
+        }
+
+        /// The reader doesn't answer `apdu`: its SCardTransmit waits until `release`, or until
+        /// the card is taken out, which ends it with SCARD_F_INTERNAL_ERROR, as a contactless
+        /// reader did.
+        pub fn hang_on(&self, apdu: &[u8]) -> &Self {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .hangs
+                .push(apdu.to_vec());
+            self
+        }
+
+        /// The reader answers the commands it held (`hang_on`), and the next ones at once.
+        pub fn release(&self) {
+            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            s.hangs.clear();
+            s.released += 1;
         }
 
         /// Answers `response` the next time `apdu` is sent, before the other answers: several
@@ -870,10 +914,11 @@ pub mod fake {
                 .clone()
         }
 
-        /// The opener to hand to the app.
+        /// The opener to hand to the app: as the real one's, its connections make their calls
+        /// on a thread of their own (`stall`).
         pub fn opener(&self) -> SystemOpener {
             let me = self.clone();
-            Box::new(move || {
+            stall::opener(Box::new(move || {
                 let s = me.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(e) = s.open_error {
                     return Err(e);
@@ -883,7 +928,7 @@ pub mod fake {
                     opened_at: s.stops,
                 };
                 Ok(Box::new(opened) as Box<dyn CardSystem>)
-            })
+            }))
         }
 
         /// The service stops and starts again, as Windows' does when its readers go and come:
@@ -1104,13 +1149,18 @@ pub mod fake {
             }
             self.same_card()?;
             self.system.failing(Op::Transmit)?;
-            let (delay, panics) = {
+            let (delay, panics, hangs, released) = {
                 let s = self
                     .system
                     .state
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                (s.delay, s.panics.iter().any(|a| a == apdu))
+                (
+                    s.delay,
+                    s.panics.iter().any(|a| a == apdu),
+                    s.hangs.iter().any(|a| a == apdu),
+                    s.released,
+                )
             };
             if panics {
                 panic!(
@@ -1120,6 +1170,23 @@ pub mod fake {
             }
             if !delay.is_zero() {
                 std::thread::sleep(delay);
+            }
+            if hangs {
+                loop {
+                    if self.same_card().is_err() {
+                        return Err(Error::InternalError);
+                    }
+                    let now = self
+                        .system
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .released;
+                    if now != released {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
             let mut s = self
                 .system

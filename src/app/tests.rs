@@ -2989,6 +2989,76 @@ fn a_command_that_doesnt_only_read_waits_for_the_person() {
     assert!(agent_reply(&mut a, &rx).error);
 }
 
+/// In the window too, an agent's command the reader never answers ends at the call's time
+/// limit, or when the agent cancels it: the window is free again, and serves the agent's next
+/// calls, which say the reader is busy.
+#[test]
+fn an_agent_s_command_the_reader_never_answers_frees_the_window() {
+    const READ: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x02];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader("Other Reader 1", &[0x3B, 0x00]);
+    f.hang_on(&READ);
+    let mut a = connected(&f);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 B0 00 00 02", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.contains("passed its time limit (0.3 s)"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("Test Reader 0 hasn't answered the command 00 B0 00 00 02"),
+        "{}",
+        r.text
+    );
+    assert!(
+        a.agent_busy().is_none() && !a.worker.busy(),
+        "the window is free"
+    );
+    let r = agent(&mut a, "readers", serde_json::json!({}));
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("busy: it hasn't answered"), "{}", r.text);
+    let r = agent(&mut a, "exchanges", serde_json::json!({}));
+    assert!(r.text.contains("The reader didn't answer in"), "{}", r.text);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(r.text.contains("The reader is still busy"), "{}", r.text);
+    f.release();
+
+    // The agent cancels a command that waits.
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.hang_on(&READ);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": "00 B0 00 00 02" }));
+    let end = Instant::now() + Duration::from_secs(10);
+    while a.agent_busy().is_none() {
+        assert!(Instant::now() < end, "the call never started: {}", a.status);
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    a.agent_test_cancel();
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.text.contains("The reader didn't answer in"), "{}", r.text);
+    assert!(
+        r.text
+            .contains("ApduStudio stopped waiting when the call was stopped"),
+        "{}",
+        r.text
+    );
+    assert!(a.agent_busy().is_none(), "the window is free");
+    f.release();
+}
+
 #[test]
 fn the_agent_s_connection_is_the_window_s() {
     let f = FakeSystem::with_card(READER, &ATR);

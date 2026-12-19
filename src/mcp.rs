@@ -577,7 +577,8 @@ pub const TOOLS: &[Tool] = &[
             "command": { "type": "string", "description": "The command in hex, spaces allowed: 00 A4 04 00 06 F04150445501 00" },
             "to": { "type": "string", "enum": ["card", "reader"], "description": "Default card." },
             "code": { "type": "integer", "description": "An escape command's control code. Default: the one the reader lists." },
-            "follow_up": { "type": "boolean", "description": "Send GET RESPONSE after 61xx, and the command again with the right Le after 6Cxx, giving the whole answer. Default true; in ApduStudio's window, as its \"Follow 61xx / 6Cxx\" box says." }
+            "follow_up": { "type": "boolean", "description": "Send GET RESPONSE after 61xx, and the command again with the right Le after 6Cxx, giving the whole answer. Default true; in ApduStudio's window, as its \"Follow 61xx / 6Cxx\" box says." },
+            "timeout": { "type": "number", "description": "Seconds to wait for the answer: then ApduStudio stops waiting, and says so. Default 60." }
         }"#,
         required: &["command"],
         read_only: false,
@@ -609,7 +610,7 @@ pub const TOOLS: &[Tool] = &[
             "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Parameters and answers to questions, by name, as text: { \"aid\": \"F04150445501\" }" },
             "readers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The reader of each alias of a script's meta.readers but the first: { \"sam\": \"SAM\" }" },
             "iterations": { "type": "integer", "minimum": 1, "description": "Default 1." },
-            "timeout": { "type": "number", "description": "Seconds before the run stops. Default 300." }
+            "timeout": { "type": "number", "description": "Seconds before the run stops, a command the reader hasn't answered too. Default 300." }
         }"#,
         required: &["script"],
         read_only: false,
@@ -630,7 +631,7 @@ pub const TOOLS: &[Tool] = &[
             send's.",
         properties: r#"{
             "code": { "type": "string", "description": "JavaScript: let r = reader().send(\"00 84 00 00 08\"); r.data" },
-            "timeout": { "type": "number", "description": "Seconds before it stops. Default 60." }
+            "timeout": { "type": "number", "description": "Seconds before it stops, a command the reader hasn't answered too. Default 60." }
         }"#,
         required: &["code"],
         read_only: false,

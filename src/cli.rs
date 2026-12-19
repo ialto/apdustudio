@@ -97,7 +97,8 @@ Options of run:
   --disconnect D       leave (default), reset or unpower the card at the end
   --json               Write the run as JSON lines (exchanges, messages, checks,
                        files, summary) instead of the report
-  --timeout SECONDS    Stop the run after that time (exit code 3)
+  --timeout SECONDS    Stop the run after that time (exit code 3), a command the reader
+                       hasn't answered too
   --decoder MODULE     A JavaScript module that decodes every exchange (a file, from
                        here, or a path in the library folders); those set in the window
                        follow
@@ -504,6 +505,42 @@ mod tests {
             "{out}"
         );
         for p in [good, bad, error, warning] {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// --timeout ends a run whose command the reader never answers, as it ends one that loops,
+    /// and says which command waits and what ends it.
+    #[test]
+    fn the_time_limit_ends_a_command_the_reader_never_answers() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        let apdu = scenario_file("hang", "card: 00B0000002\nexpect: 9000\n");
+        let js = js_file(
+            "hang",
+            "import { reader } from \"apdustudio\";\n\
+             export default function () { reader().send(\"00 B0 00 00 02\"); }\n",
+        );
+        for p in [&apdu, &js] {
+            f.hang_on(&[0x00, 0xB0, 0x00, 0x00, 0x02]);
+            let t = Instant::now();
+            let (got, out, err) = run_line(&f, p, "--timeout 0.3");
+            assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+            assert_eq!(got, SCRIPT_ERROR, "{out}{err}");
+            assert!(out.contains("passed its time limit"), "{out}");
+            assert!(
+                out.contains("The reader didn't answer in "),
+                "{}: {out}{err}",
+                p.display()
+            );
+            assert!(
+                out.contains("taking the card out, or unplugging the reader, ends it"),
+                "{out}"
+            );
+            f.release();
+        }
+        for p in [apdu, js] {
             if let Some(d) = p.parent() {
                 let _ = std::fs::remove_dir_all(d);
             }
