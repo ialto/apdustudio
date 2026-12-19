@@ -1,8 +1,8 @@
 # Contributing to ApduStudio
 
 What the README leaves to those who change ApduStudio: how the code is laid out, the tests, the
-checks before pushing, the workflows, and how a release is published. Rust's version is the one
-in `rust-toolchain.toml`.
+checks before pushing, the workflows, how a release is published, and where the studies of a
+feature go. Rust's version is the one in `rust-toolchain.toml`.
 
 ## Code
 
@@ -152,3 +152,21 @@ The release holds the three archives and `SHA256SUMS.txt`, their SHA-256.
 
 To move to a newer Rust: set its version in `rust-toolchain.toml`, run `scripts/check.sh
 --cross`, and fix what its lints find, before a tag rather than on its day.
+
+## Studies
+
+A study weighs a feature before it is built: what people need, what the platforms allow, the
+options, the one chosen and why, what was measured. Each is a Markdown file in `docs/studies/`,
+written for a visitor of this repository and kept factual: it cites its sources, says what
+wasn't verified, and uses made-up values in its examples, as the rest of the repository does.
+Under its title, a line gives its status:
+
+- `**Status:** proposed on <date>.` while it waits for a decision;
+- `**Status:** decided on <date>; not implemented.` once its choices are made;
+- `**Status:** implemented in X.Y.Z.` once the feature has shipped;
+- `**Status:** replaced by <its successor>.` when another study or document takes over.
+
+A study is never the reference. When the feature ships, what must last (how to use it, its
+limits, its rules) goes into the README, `docs/` or AGENTS.md, and the study stays as the record
+of the choices, its status updated. The site doesn't publish the studies:
+`site/scripts/sync-docs.mjs` takes a fixed list of files.
