@@ -1415,6 +1415,7 @@ fn notes_with_an_atr_open_its_decoding_and_other_notes_open_nothing() {
 #[test]
 #[ignore]
 fn the_real_service_through_the_reader_thread() {
+    let _live = reader::live_test();
     let mut a = ApduStudio::create(opts(), reader::PcscSystem::opener());
     a.settle();
     eprintln!("start: {}", a.status);
@@ -1443,6 +1444,7 @@ fn the_real_service_through_the_reader_thread() {
 #[test]
 #[ignore]
 fn a_real_card_read_only() {
+    let _live = reader::live_test();
     let mut a = ApduStudio::create(opts(), reader::PcscSystem::opener());
     a.settle();
     let Some(name) = a.readers.first().cloned() else {
@@ -1452,7 +1454,9 @@ fn a_real_card_read_only() {
     a.do_connect(Share::Shared, Proto::Any);
     a.settle();
     if !a.card_open {
-        // An empty reader waits for a card instead.
+        // An empty reader waits for a card instead; any other reason is a failure, not a pass
+        // that read nothing.
+        assert!(a.waiting.is_some(), "{name}: not connected: {}", a.status);
         eprintln!("{name}: no card connected ({})", a.status);
         return;
     }

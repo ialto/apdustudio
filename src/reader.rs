@@ -585,6 +585,16 @@ mod fake_tests {
     }
 }
 
+/// Taken by each live test: they share the real readers, and a direct connection held by one
+/// keeps another from reading the card (SCARD_E_SHARING_VIOLATION). The tests run in parallel
+/// by default, so they wait for each other here.
+#[cfg(test)]
+pub(crate) fn live_test() -> std::sync::MutexGuard<'static, ()> {
+    static LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LIVE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod live {
     use super::*;
@@ -594,6 +604,7 @@ mod live {
     #[test]
     #[ignore]
     fn the_real_service_answers() {
+        let _live = live_test();
         match PcscSystem::establish() {
             Err(e) => assert!(
                 matches!(e, Error::NoService | Error::ServiceStopped),
@@ -616,6 +627,7 @@ mod live {
     #[test]
     #[ignore]
     fn a_real_direct_connection_reconnects() {
+        let _live = live_test();
         let Ok(mut s) = PcscSystem::establish() else {
             return;
         };
