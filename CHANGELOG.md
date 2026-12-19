@@ -7,6 +7,15 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [Unreleased]
+
+### Fixed
+
+- The detail read the last historical byte of a type B contactless card's ATR as "MBLI and
+  CID", but PC/SC part 3 has the reader put only the MBLI there, its low nibble reserved (0):
+  the detail says "MBLI" now. Eight historical bytes with another value in that nibble don't
+  follow the type B layout, and they are read as a type A card's, from its ATS.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
@@ -278,4 +287,5 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[Unreleased]: https://github.com/ialto/apdustudio/compare/v1.3.0...main
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0

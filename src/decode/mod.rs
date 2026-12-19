@@ -393,6 +393,24 @@ mod tests {
         assert!(find(&cl.children, "Protocol info")
             .meaning
             .contains("frame size index 7"));
+        assert!(find(&cl.children, "MBLI").meaning.starts_with("MBLI 0:"));
+        let mut b8 = b;
+        (b8[11], b8[12]) = (0x80, b8[12] ^ 0x80);
+        let f = atr(&b8);
+        let cl = find(&f, "Contactless card");
+        assert!(find(&cl.children, "MBLI").meaning.starts_with("MBLI 8:"));
+        assert!(find(&f, "TCK").meaning.contains("correct"));
+        // PC/SC part 3 reserves the last byte's low nibble for type B, 0: 8 bytes with another
+        // value there are a type A card's, from its ATS.
+        let mut a8 = b;
+        (a8[11], a8[12]) = (0x81, a8[12] ^ 0x81);
+        let f = atr(&a8);
+        let cl = find(&f, "Contactless card");
+        assert!(
+            cl.meaning.contains("type A") && cl.children.is_empty(),
+            "{cl:#?}"
+        );
+        assert!(!find(&f, "Historical bytes").children.is_empty());
         // A MIFARE Classic 1K: storage card with PC/SC's RID.
         let m = [
             0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, 0x03, 0x00,

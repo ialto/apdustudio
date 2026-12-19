@@ -605,7 +605,11 @@ fn contactless(atr: &[u8]) -> Option<Contactless> {
             field(at(12, 1), "Standard (SS)", storage_standard(*ss), PCSC3_SUP),
             field(at(13, 2), "Card name (NN)", storage_card(nn), PCSC3_SUP),
         ];
-    } else if let [_, _, _, _, p0, p1, p2, mbli] = h {
+    } else if let Some(&[_, _, _, _, p0, p1, p2, mbli]) =
+        // A type B card's 8 bytes end with the MBLI and a reserved nibble, 0: with another
+        // value there, they are a type A card's.
+        <&[u8; 8]>::try_from(h).ok().filter(|b| b[7] & 0x0F == 0)
+    {
         f.meaning = "ISO/IEC 14443-4 card, probably type B: the reader copied the ATQB".into();
         f.children = vec![
             field(at(4, 4), "Application data", "From the ATQB", PCSC3),
@@ -622,8 +626,12 @@ fn contactless(atr: &[u8]) -> Option<Contactless> {
             ),
             field(
                 at(11, 1),
-                "MBLI and CID",
-                format!("MBLI {}, CID {}", mbli >> 4, mbli & 0x0F),
+                "MBLI",
+                format!(
+                    "MBLI {}: the card's buffer, from its answer to ATTRIB (0: not given); \
+                     the low nibble is reserved, 0",
+                    mbli >> 4
+                ),
                 PCSC3,
             ),
         ];
