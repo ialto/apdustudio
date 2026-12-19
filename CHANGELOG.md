@@ -7,24 +7,6 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
-## [Unreleased]
-
-### Fixed
-
-- In the window, Stop or Esc waited for a command the reader doesn't answer, as long as the
-  reader took: the run, the console's entry, or a command sent from the command line held the
-  window until the card was taken out. They give it up now half a second after Stop or Esc, as
-  an agent's call does, and the window says which reader hasn't answered which command and what
-  ends it (taking the card out, or unplugging the reader). Until the reader answers, what needs
-  it says it is busy, Readers' state marks it busy, a run doesn't start on it, and the
-  connection stays; the reader's late answer is told. A command that waits a second says in
-  the status bar that Esc stops waiting.
-- `THIRD-PARTY-NOTICES.txt` left out 125 crates built for Linux or macOS (the window's Wayland,
-  X11, D-Bus and AppKit layers, among others), listed 21 that no system builds, and gave no
-  licence text to the crates whose package holds none but which are offered under MIT or
-  Apache-2.0. It now lists the 336 crates the three systems build, as `cargo tree` gives them,
-  with their licences' texts. The Linux and macOS archives of 1.3.0 and 1.4.0 missed them.
-
 ## [1.4.0] - 2026-12-19
 
 ### Added
@@ -47,6 +29,20 @@ major number.
   CID", but PC/SC part 3 has the reader put only the MBLI there, its low nibble reserved (0):
   the detail says "MBLI" now. Eight historical bytes with another value in that nibble don't
   follow the type B layout, and they are read as a type A card's, from its ATS.
+- In the window, Stop or Esc waited for a command the reader doesn't answer, as long as the
+  reader took: the run, the console's entry, or a command sent from the command line held the
+  window until the card was taken out. They give it up now half a second after Stop or Esc, as
+  an agent's call does, and the window says which reader hasn't answered which command and what
+  ends it (taking the card out, or unplugging the reader). Until the reader answers, what needs
+  it says it is busy, Readers' state marks it busy, a run doesn't start on it, and the
+  connection stays; the reader's late answer is told. A command that waits a second says in
+  the status bar that Esc stops waiting.
+- `THIRD-PARTY-NOTICES.txt` left out 125 crates built for Linux or macOS (the window's Wayland,
+  X11, D-Bus and AppKit layers, among others), listed 21 that no system builds, and gave no
+  licence text to the crates whose package holds none but which are offered under MIT or
+  Apache-2.0. It now lists the 336 crates the three systems build, as `cargo tree` gives them,
+  with their licences' texts. The archives of 1.3.0, and those 1.4.0 was first published with
+  on 2026-12-19, lacked them; 1.4.0's were built again.
 
 ## [1.3.0] - 2026-12-13
 
@@ -319,6 +315,5 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
-[Unreleased]: https://github.com/ialto/apdustudio/compare/v1.4.0...main
 [1.4.0]: https://github.com/ialto/apdustudio/releases/tag/v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0
