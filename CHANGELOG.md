@@ -19,6 +19,11 @@ major number.
   it says it is busy, Readers' state marks it busy, a run doesn't start on it, and the
   connection stays; the reader's late answer is told. A command that waits a second says in
   the status bar that Esc stops waiting.
+- `THIRD-PARTY-NOTICES.txt` left out 125 crates built for Linux or macOS (the window's Wayland,
+  X11, D-Bus and AppKit layers, among others), listed 21 that no system builds, and gave no
+  licence text to the crates whose package holds none but which are offered under MIT or
+  Apache-2.0. It now lists the 336 crates the three systems build, as `cargo tree` gives them,
+  with their licences' texts. The Linux and macOS archives of 1.3.0 and 1.4.0 missed them.
 
 ## [1.4.0] - 2026-12-19
 
