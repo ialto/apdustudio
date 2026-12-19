@@ -7,7 +7,7 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-19
 
 ### Added
 
@@ -17,14 +17,14 @@ major number.
 
 - A reader that doesn't answer a command held every call behind it: a contactless reader kept
   one waiting 19 minutes, until its card was taken out, through `eval`'s time limit and the
-  client's cancel, and the next `readers` waited too. PC/SC can't end that wait, so ApduStudio
-  stops waiting now when the call passes its time limit, when the client cancels it, or with
-  Esc or Stop on an agent's call in the window, and `apdustudio-cli run --timeout` does the
-  same. The agent is told which reader hasn't answered which command and what ends it (taking
-  the card out, or unplugging the reader). Until the reader answers, the calls that need it
-  say it is busy, `readers` marks it busy, `exchanges`, `describe` and `reference` answer,
-  and `connect` can choose another reader; the reader's late answer is told with the next
-  call.
+  client's cancel, and the next `readers` waited too. PC/SC documents no way to end that wait,
+  so ApduStudio stops waiting now when the call passes its time limit, when the client cancels
+  it, or with Esc or Stop on an agent's call in the window, and `apdustudio-cli run --timeout`
+  does the same. The agent is told which reader hasn't answered which command and what ends it
+  (taking the card out, or unplugging the reader). Until the reader answers, the calls that
+  need it say it is busy, `readers` marks it busy, `exchanges`, `describe` and `reference`
+  answer, and `connect` can choose another reader; the reader's late answer is told with the
+  next call.
 - The detail read the last historical byte of a type B contactless card's ATR as "MBLI and
   CID", but PC/SC part 3 has the reader put only the MBLI there, its low nibble reserved (0):
   the detail says "MBLI" now. Eight historical bytes with another value in that nibble don't
@@ -301,5 +301,5 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
-[Unreleased]: https://github.com/ialto/apdustudio/compare/v1.3.0...main
+[1.4.0]: https://github.com/ialto/apdustudio/releases/tag/v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0

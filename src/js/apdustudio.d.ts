@@ -1,4 +1,4 @@
-// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.3.0).
+// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.4.0).
 // `apdustudio-cli init` writes this file with a jsconfig.json, so an editor such as VS Code
 // completes and checks scripts (add `// @ts-check` at the top of a script).
 // Reference: https://github.com/ialto/apdustudio/blob/main/docs/js-api.md
