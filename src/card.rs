@@ -539,7 +539,7 @@ pub fn status_names(s: Status) -> String {
     }
 }
 
-/// GET DATA, UID (PC/SC part 3 supplement): the reader answers the contactless card's UID.
+/// GET DATA, UID (PC/SC part 3, §3.2.2.1): the reader answers the contactless card's UID.
 pub const GET_UID: [u8; 5] = [0xFF, 0xCA, 0x00, 0x00, 0x00];
 
 /// What the answer to `GET_UID` says.

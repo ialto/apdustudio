@@ -535,9 +535,11 @@ fn bits(b: u8, flags: &[(u8, &str)]) -> String {
     }
 }
 
-/// Standards of a contactless storage card, by PC/SC part 3's SS byte.
+/// The standard a contactless storage card works under, by its SS byte (PC/SC part 3's
+/// supplemental document, table 2).
 fn storage_standard(ss: u8) -> &'static str {
     match ss {
+        0x00 => "No information given",
         0x01 => "ISO/IEC 14443 A, part 1",
         0x02 => "ISO/IEC 14443 A, part 2",
         0x03 => "ISO/IEC 14443 A, part 3",
@@ -548,23 +550,31 @@ fn storage_standard(ss: u8) -> &'static str {
         0x0A => "ISO/IEC 15693, part 2",
         0x0B => "ISO/IEC 15693, part 3",
         0x0C => "ISO/IEC 15693, part 4",
+        0x0D..=0x10 => "A synchronous contact card, of a kind ISO/IEC 7816-10 defines",
         0x11 => "FeliCa",
-        _ => "not in PC/SC part 3's list",
+        0x40 => "A low-frequency contactless card",
+        _ => "Not in the supplemental document's table 2",
     }
 }
 
-/// Card names of PC/SC part 3's NN NN bytes (the common ones).
+/// A contactless storage card's name, by its NN NN bytes (PC/SC part 3's supplemental
+/// document, table 3, revision 2.01.09: `00 01` to `00 3D`). The common ones are named; a
+/// number past the list isn't PC/SC's, whatever a reader means by it.
 fn storage_card(nn: u16) -> &'static str {
     match nn {
+        0x0000 => "No name given",
         0x0001 => "MIFARE Classic 1K",
         0x0002 => "MIFARE Classic 4K",
         0x0003 => "MIFARE Ultralight",
         0x0026 => "MIFARE Mini",
+        0x002F => "Jewel",
+        0x0030 => "Topaz",
         0x003A => "MIFARE Ultralight C",
-        0xF004 => "Topaz / Jewel",
-        0xF011 => "FeliCa 212 kbit/s",
-        0xF012 => "FeliCa 424 kbit/s",
-        _ => "not in this list",
+        0x003B => "FeliCa",
+        0x0004..=0x003D => {
+            "A name of the supplemental document's table 3 that ApduStudio doesn't give"
+        }
+        _ => "Not in the supplemental document's table 3 (revision 2.01.09)",
     }
 }
 
@@ -594,16 +604,32 @@ fn contactless(atr: &[u8]) -> Option<Contactless> {
     let h = hist.get(..n)?;
     let mut f = field(at(0, 4), "Contactless card", "", PCSC3);
     let mut iso_historical = false;
-    if let [0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, ss, n1, n2, ..] = h {
+    if let [0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, ss, n1, n2, rest @ ..] = h {
         let nn = u16::from_be_bytes([*n1, *n2]);
         f.meaning = format!(
-            "Storage card (PC/SC RID A0 00 00 03 06): {}, {}",
+            "Storage card (PC/SC RID A0 00 00 03 06): {}; {}",
             storage_standard(*ss),
             storage_card(nn)
         );
+        let mut reserved = field(
+            at(15, rest.len()),
+            "Reserved",
+            "Zero, as PC/SC part 3 asks",
+            PCSC3,
+        );
+        if rest != [0, 0, 0, 0] {
+            reserved.meaning = "Four bytes of zero, which PC/SC part 3 reserves".into();
+            reserved.problem = Some("Not four bytes of zero".into());
+        }
         f.children = vec![
-            field(at(12, 1), "Standard (SS)", storage_standard(*ss), PCSC3_SUP),
-            field(at(13, 2), "Card name (NN)", storage_card(nn), PCSC3_SUP),
+            field(
+                at(12, 1),
+                "Standard (SS)",
+                storage_standard(*ss),
+                PCSC3_SUP_SS,
+            ),
+            field(at(13, 2), "Card name (NN)", storage_card(nn), PCSC3_SUP_NN),
+            reserved,
         ];
     } else if let Some(&[_, _, _, _, p0, p1, p2, mbli]) =
         // A type B card's 8 bytes end with the MBLI and a reserved nibble, 0: with another

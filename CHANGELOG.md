@@ -7,6 +7,31 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [Unreleased]
+
+### Fixed
+
+- The detail of a contactless storage card's ATR follows tables 2 and 3 of PC/SC part 3's
+  supplemental document:
+  - Jewel (`00 2F`), Topaz (`00 30`) and FeliCa (`00 3B`) are named by PC/SC's numbers. The
+    detail used to name numbers that aren't PC/SC's, and now says they aren't in its table.
+  - `00 00` and SS `00` read "no information given".
+  - SS `0D` to `10` (synchronous contact cards, ISO/IEC 7816-10) and `40` (low-frequency cards)
+    are named.
+  - A name of PC/SC's table that ApduStudio doesn't give says so.
+  - The four reserved bytes are checked to be zero.
+- Class FF commands are named by the document that defines them. The detail used to say "PC/SC
+  part 3 supplement" for GET DATA, LOAD KEYS, GENERAL AUTHENTICATE, READ BINARY and UPDATE
+  BINARY, which are part 3's own. These now have names, where the detail said "Not a PC/SC
+  part 3 command" and the window's approval "a command FF xx":
+  - part 3's VERIFY (`FF 20`) and obsolete AUTHENTICATE (`FF 88`);
+  - MANAGE SESSION, TRANSPARENT EXCHANGE and SWITCH PROTOCOL (`FF C2` by P2), from part 3's
+    supplemental document for contactless ICCs;
+  - INCREMENT / DECREMENT VALUE (`FF C2 00 03`) and a reader maker's command (`FF 70`), from
+    part 3's amendment 1.
+
+  What an agent may send without the person's approval doesn't change.
+
 ## [1.4.0] - 2026-12-19
 
 ### Added

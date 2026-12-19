@@ -97,26 +97,43 @@ pub fn interindustry(cla: u8) -> bool {
     cla < 0x20 || (0x40..0x80).contains(&cla)
 }
 
-/// PC/SC part 3's commands to the reader (class FF), by their instruction.
-fn pcsc_name(ins: u8) -> Option<&'static str> {
-    Some(match ins {
-        0xCA => "GET DATA",
-        0xB0 => "READ BINARY",
-        0xD6 => "UPDATE BINARY",
-        0x82 => "LOAD KEYS",
-        0x86 => "GENERAL AUTHENTICATE",
+/// PC/SC part 3's commands to the reader (class FF), by their instruction: part 3's own, its
+/// amendment 1's and its supplemental document for contactless ICCs' (`FF C2`, by P2). A name
+/// only: what reads is `PCSC_READING`.
+fn pcsc_name(ins: u8, p2: Option<u8>) -> Option<&'static str> {
+    Some(match (ins, p2) {
+        (0xCA, _) => "GET DATA",
+        (0xB0, _) => "READ BINARY",
+        (0xD6, _) => "UPDATE BINARY",
+        (0x82, _) => "LOAD KEYS",
+        (0x86, _) => "GENERAL AUTHENTICATE",
+        (0x88, _) => "AUTHENTICATE",
+        (0x20, _) => "VERIFY",
+        (0xC2, Some(0x00)) => "MANAGE SESSION",
+        (0xC2, Some(0x01)) => "TRANSPARENT EXCHANGE",
+        (0xC2, Some(0x02)) => "SWITCH PROTOCOL",
+        (0xC2, Some(0x03)) => "INCREMENT / DECREMENT VALUE",
         _ => return None,
     })
 }
 
-/// A command's name for a person: "VERIFY (00 20)", "PC/SC UPDATE BINARY (FF D6)", "a command
-/// 80 60", "a CCID escape command".
+/// A command's name for a person: "VERIFY (00 20)", "PC/SC UPDATE BINARY (FF D6)", "PC/SC
+/// TRANSPARENT EXCHANGE (FF C2 00 01)", "a command 80 60", "a CCID escape command".
 pub fn name(target: Target, apdu: &[u8]) -> String {
     if target == Target::Reader {
         return "a CCID escape command".into();
     }
     match apdu {
-        [0xFF, ins, ..] => match pcsc_name(*ins) {
+        // The supplemental document's commands share their instruction: P1 and P2 say which.
+        [0xFF, 0xC2, p1, p2, ..] => match pcsc_name(0xC2, Some(*p2)) {
+            Some(n) => format!("PC/SC {n} (FF C2 {p1:02X} {p2:02X})"),
+            None => format!("a command FF C2 {p1:02X} {p2:02X}"),
+        },
+        // Amendment 1's: a reader maker's own, named by its USB vendor ID.
+        [0xFF, 0x70, p1, p2, ..] => {
+            format!("a reader maker's command, USB vendor ID {p1:02X}{p2:02X} (FF 70)")
+        }
+        [0xFF, ins, ..] => match pcsc_name(*ins, None) {
             Some(n) => format!("PC/SC {n} (FF {ins:02X})"),
             None => format!("a command FF {ins:02X}"),
         },
@@ -346,7 +363,34 @@ mod tests {
             name(Target::Card, &cmd("FF 82 00 00 06 010203040506")),
             "PC/SC LOAD KEYS (FF 82)"
         );
-        assert_eq!(name(Target::Card, &cmd("FF 70 00 00")), "a command FF 70");
+        // Part 3's VERIFY and obsolete AUTHENTICATE, the supplemental document's commands by
+        // P2, a reader maker's: names, which change nothing of what reads.
+        for (apdu, named) in [
+            ("FF 20 00 00 02 1234", "PC/SC VERIFY (FF 20)"),
+            ("FF 88 00 04", "PC/SC AUTHENTICATE (FF 88)"),
+            ("FF C2 00 00 02 8100", "PC/SC MANAGE SESSION (FF C2 00 00)"),
+            (
+                "FF C2 00 01 03 950130",
+                "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01)",
+            ),
+            ("FF C2 00 02 00", "PC/SC SWITCH PROTOCOL (FF C2 00 02)"),
+            (
+                "FF C2 00 03 00",
+                "PC/SC INCREMENT / DECREMENT VALUE (FF C2 00 03)",
+            ),
+            ("FF C2 00 09 00", "a command FF C2 00 09"),
+            (
+                "FF 70 07 2F 00",
+                "a reader maker's command, USB vendor ID 072F (FF 70)",
+            ),
+            ("FF 12 00 00", "a command FF 12"),
+        ] {
+            assert_eq!(name(Target::Card, &cmd(apdu)), named);
+            assert!(
+                Guard::default().reading(Target::Card, &cmd(apdu)).is_none(),
+                "{apdu}"
+            );
+        }
     }
 
     /// The whole table: every class and instruction, decided as the module says. A change to

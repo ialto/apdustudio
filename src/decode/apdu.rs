@@ -48,17 +48,39 @@ fn class(cla: u8) -> Field {
     field(at(0, 1), "CLA", meaning, ISO4_CLA)
 }
 
-fn pcsc_pseudo(ins: u8, p1: u8) -> Option<String> {
+fn pcsc_pseudo(ins: u8, p1: u8, p2: u8) -> Option<(String, &'static str)> {
     Some(match ins {
-        0xCA => match p1 {
-            0x00 => "GET DATA: the card's UID".into(),
-            0x01 => "GET DATA: the historical bytes of the ATS (type A)".into(),
-            _ => format!("GET DATA, P1 0x{p1:02X}"),
+        0xCA => (
+            match p1 {
+                0x00 => "GET DATA: the card's UID".into(),
+                0x01 => "GET DATA: the historical bytes of the ATS (type A)".into(),
+                _ => format!("GET DATA, P1 0x{p1:02X}"),
+            },
+            PCSC3_CMD,
+        ),
+        0x82 => ("LOAD KEYS: a key into the reader".into(), PCSC3_CMD),
+        0x88 => (
+            "AUTHENTICATE (obsolete: part 3 says to use GENERAL AUTHENTICATE)".into(),
+            PCSC3_CMD,
+        ),
+        0x86 => ("GENERAL AUTHENTICATE".into(), PCSC3_CMD),
+        0x20 => ("VERIFY (storage card): a PIN or password".into(), PCSC3_CMD),
+        0xB0 => ("READ BINARY (storage card)".into(), PCSC3_CMD),
+        0xD6 => ("UPDATE BINARY (storage card)".into(), PCSC3_CMD),
+        0xC2 => match p2 {
+            0x00 => ("MANAGE SESSION".into(), PCSC3_SUP2),
+            0x01 => (
+                "TRANSPARENT EXCHANGE: a frame to the card as it is".into(),
+                PCSC3_SUP2,
+            ),
+            0x02 => ("SWITCH PROTOCOL".into(), PCSC3_SUP2),
+            0x03 => ("INCREMENT / DECREMENT VALUE".into(), PCSC3_AMD1),
+            _ => return None,
         },
-        0x82 => "LOAD KEYS".into(),
-        0x86 => "GENERAL AUTHENTICATE".into(),
-        0xB0 => "READ BINARY (storage card)".into(),
-        0xD6 => "UPDATE BINARY (storage card)".into(),
+        0x70 => (
+            format!("A reader maker's own command, USB vendor ID 0x{p1:02X}{p2:02X}"),
+            PCSC3_AMD1,
+        ),
         _ => return None,
     })
 }
@@ -214,8 +236,18 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
         )];
     };
     let mut out = vec![class(c.cla)];
+    let mut ins_reference = ISO4_CMD;
     let ins_meaning = if c.cla == 0xFF {
-        pcsc_pseudo(c.ins, c.p1).unwrap_or_else(|| "Not a PC/SC part 3 command".into())
+        match pcsc_pseudo(c.ins, c.p1, c.p2) {
+            Some((name, reference)) => {
+                ins_reference = reference;
+                name
+            }
+            None => {
+                ins_reference = PCSC3_CMD;
+                "Not a PC/SC part 3 command".into()
+            }
+        }
     } else if c.ins >> 4 == 6 || c.ins >> 4 == 9 {
         "Invalid instruction (6X and 9X are T=0 procedure bytes)".into()
     } else {
@@ -230,12 +262,7 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
             name.to_string()
         }
     };
-    out.push(field(
-        at(1, 1),
-        "INS",
-        ins_meaning,
-        if c.cla == 0xFF { PCSC3_SUP } else { ISO4_CMD },
-    ));
+    out.push(field(at(1, 1), "INS", ins_meaning, ins_reference));
     out.extend(p1p2(c.cla, c.ins, c.p1, c.p2));
     let case = match (c.lc.is_some(), c.le.is_some()) {
         (false, false) => 1,

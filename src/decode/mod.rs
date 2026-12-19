@@ -276,7 +276,14 @@ const ISO4_CLA: &str = "ISO/IEC 7816-4 §5.4.1";
 const ISO4_CMD: &str = "ISO/IEC 7816-4 §5.1";
 const ISO4_SW: &str = "ISO/IEC 7816-4 §5.6";
 const PCSC3: &str = "PC/SC part 3, §3.1.3.2.3";
-const PCSC3_SUP: &str = "PC/SC part 3 supplement";
+/// The contactless storage cards' standards and names.
+const PCSC3_SUP_SS: &str = "PC/SC part 3, supplemental document, table 2";
+const PCSC3_SUP_NN: &str = "PC/SC part 3, supplemental document, table 3";
+/// The commands for storage cards.
+const PCSC3_CMD: &str = "PC/SC part 3, §3.2.2.1";
+const PCSC3_AMD1: &str = "PC/SC part 3, amendment 1, §3.2.2.1";
+/// MANAGE SESSION, TRANSPARENT EXCHANGE and SWITCH PROTOCOL.
+const PCSC3_SUP2: &str = "PC/SC part 3, supplemental document for contactless ICCs";
 
 mod apdu;
 mod atr;
@@ -423,6 +430,50 @@ mod tests {
                 .contains("MIFARE Classic 1K"),
             "{cl:#?}"
         );
+        let card = find(&cl, "Contactless card");
+        assert_eq!(
+            find(&card.children, "Standard (SS)").meaning,
+            "ISO/IEC 14443 A, part 3"
+        );
+        assert!(find(&card.children, "Reserved").problem.is_none());
+        // PC/SC's names, and what it gives none for: an ATR with SS, NN NN and its TCK.
+        let storage = |ss: u8, nn: u16, reserved: u8| {
+            let mut a = m;
+            a[12] = ss;
+            [a[13], a[14]] = nn.to_be_bytes();
+            a[18] = reserved;
+            a[19] = a[1..19].iter().fold(0, |x, b| x ^ b);
+            atr(&a)
+        };
+        let named = |ss, nn| {
+            let f = storage(ss, nn, 0);
+            let c = find(&f, "Contactless card");
+            (
+                find(&c.children, "Standard (SS)").meaning.clone(),
+                find(&c.children, "Card name (NN)").meaning.clone(),
+            )
+        };
+        assert_eq!(named(0x11, 0x003B), ("FeliCa".into(), "FeliCa".into()));
+        assert_eq!(named(0x03, 0x002F).1, "Jewel");
+        assert_eq!(named(0x03, 0x0030).1, "Topaz");
+        assert_eq!(named(0x03, 0x0003).1, "MIFARE Ultralight");
+        assert_eq!(
+            named(0x00, 0x0000),
+            ("No information given".into(), "No name given".into())
+        );
+        assert!(named(0x0D, 0x0000).0.contains("ISO/IEC 7816-10"));
+        assert!(named(0x40, 0x0000).0.contains("low-frequency"));
+        assert!(named(0x04, 0x0000).0.starts_with("Not in"));
+        // A name in PC/SC's list that ApduStudio doesn't give, and numbers that aren't in it:
+        // no reader's own number is taken for PC/SC's.
+        assert!(named(0x03, 0x0010).1.contains("table 3"));
+        for nn in [0x003E, 0xF004, 0xF011, 0xF012] {
+            assert!(named(0x03, nn).1.starts_with("Not in"), "{nn:04X}");
+        }
+        // The four reserved bytes are zero.
+        let f = storage(0x03, 0x0001, 0x01);
+        let c = find(&f, "Contactless card");
+        assert!(find(&c.children, "Reserved").problem.is_some(), "{c:#?}");
         // The reader builds a storage card's historical bytes: no ISO/IEC 7816-4 reading.
         let h = find(&cl, "Historical bytes");
         assert!(h.meaning.contains("see Contactless card"), "{h:#?}");
@@ -538,6 +589,60 @@ mod tests {
         let f = command(&[0xFF, 0xCA, 0x00, 0x00, 0x00]);
         assert!(find(&f, "CLA").meaning.contains("PC/SC part 3"));
         assert_eq!(find(&f, "INS").meaning, "GET DATA: the card's UID");
+        assert_eq!(find(&f, "INS").reference, "PC/SC part 3, §3.2.2.1");
+        // Class FF: each command by the document that defines it.
+        let ins = |apdu: &[u8]| {
+            let f = command(apdu);
+            let i = find(&f, "INS");
+            (i.meaning.clone(), i.reference.to_string())
+        };
+        for (apdu, name, reference) in [
+            (
+                &[0xFF, 0x20, 0x00, 0x00, 0x02, 0x12, 0x34][..],
+                "VERIFY",
+                "§3.2.2.1",
+            ),
+            (&[0xFF, 0x88, 0x00, 0x04][..], "AUTHENTICATE", "§3.2.2.1"),
+            (
+                &[0xFF, 0xC2, 0x00, 0x00, 0x02, 0x81, 0x00][..],
+                "MANAGE SESSION",
+                "contactless",
+            ),
+            (
+                &[0xFF, 0xC2, 0x00, 0x01, 0x03, 0x95, 0x01, 0x30][..],
+                "TRANSPARENT EXCHANGE",
+                "contactless",
+            ),
+            (
+                &[0xFF, 0xC2, 0x00, 0x02, 0x00][..],
+                "SWITCH PROTOCOL",
+                "contactless",
+            ),
+            (
+                &[0xFF, 0xC2, 0x00, 0x03, 0x00][..],
+                "INCREMENT / DECREMENT VALUE",
+                "amendment 1",
+            ),
+            (
+                &[0xFF, 0x70, 0x07, 0x2F, 0x00][..],
+                "USB vendor ID 0x072F",
+                "amendment 1",
+            ),
+        ] {
+            let (meaning, at) = ins(apdu);
+            assert!(meaning.contains(name), "{apdu:02X?}: {meaning}");
+            assert!(at.contains(reference), "{apdu:02X?}: {at}");
+        }
+        // AUTHENTICATE is obsolete; an FF C2 that no document defines isn't named.
+        assert!(ins(&[0xFF, 0x88, 0x00, 0x04]).0.contains("obsolete"));
+        assert_eq!(
+            ins(&[0xFF, 0xC2, 0x00, 0x09, 0x00]).0,
+            "Not a PC/SC part 3 command"
+        );
+        assert_eq!(
+            ins(&[0xFF, 0x12, 0x00, 0x00]).0,
+            "Not a PC/SC part 3 command"
+        );
         let f = command(&[0x80, 0xCA, 0xDF, 0x20, 0x00]);
         assert!(find(&f, "CLA").meaning.starts_with("Proprietary"));
         let f = command(&[0x00, 0x20, 0x00, 0x81, 0x02, 0x12, 0x34]);
