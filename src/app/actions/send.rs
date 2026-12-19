@@ -336,7 +336,10 @@ impl ApduStudio {
                 // Looked up once per connection: the reader's own code, or the system's.
                 let code = known.unwrap_or_else(|| card::escape_code(link));
                 let t = Instant::now();
-                let r = link.control(code.code(), &bytes, max);
+                // A refusal in the connection's own words when it has some (a phone's).
+                let r = link
+                    .control(code.code(), &bytes, max)
+                    .map_err(|e| (e, link.explain(e)));
                 let elapsed = t.elapsed();
                 d.escape = Some(code);
                 Some((r, elapsed, known.is_none().then_some(code)))
@@ -361,7 +364,7 @@ impl ApduStudio {
     /// nothing expected, any answer passes.
     pub(super) fn escaped(
         &mut self,
-        r: Result<Vec<u8>, reader::Error>,
+        r: Result<Vec<u8>, (reader::Error, Option<String>)>,
         d: Duration,
         sent: Vec<u8>,
         text: String,
@@ -398,9 +401,12 @@ impl ApduStudio {
                     .exchange(Channel::Escape, sent, Ok(resp), Some(d), verdict);
                 self.log(&l);
             }
-            Err(e) => {
+            Err((e, said)) => {
                 let name = self.reader_name();
-                self.status = card::error_text(e);
+                self.status = match &said {
+                    Some(words) => card::said_text(e, words),
+                    None => card::error_text(e),
+                };
                 self.transcript.exchange(
                     Channel::Escape,
                     sent,
@@ -413,11 +419,15 @@ impl ApduStudio {
                 }
                 let l = format!("failed  {}\n", self.status);
                 self.log(&l);
+                // The hint is a USB reader's driver's: not for a connection that said why.
+                let hint = match said {
+                    Some(_) => String::new(),
+                    None => format!(" {}", card::ESCAPE_HINT),
+                };
                 self.message(format!(
-                    "{name} refused the escape command {}: {}. {}",
+                    "{name} refused the escape command {}: {}.{hint}",
                     text.trim(),
                     self.status,
-                    card::ESCAPE_HINT
                 ));
             }
         }

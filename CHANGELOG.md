@@ -9,6 +9,23 @@ major number.
 
 ## [Unreleased]
 
+### Added
+
+- A phone as a contactless reader, over the local network: a phone with NFC and ApduStudio for
+  Android is listed after the PC/SC readers (`Phone Pixel 6 (NFC)`), in the window, in
+  `apdustudio-cli` and for agents alike, with the contactless card's ATR built as PC/SC part 3
+  does. ApduStudio listens for phones only when you say so: the **Phones...** dialog in the
+  window, `--phones` for `apdustudio-cli readers`, `send` and `run`; listening stops when
+  ApduStudio closes, takes the local network only, and lets only a paired phone past its TLS
+  1.3 handshake. **Pair a phone...**, or `apdustudio-cli phone pair`, shows a code to scan;
+  `phone list` and `phone forget` follow. The settings keep the paired phones (`[phones]`) and
+  the port (`phone_port`, 47400 by default); ApduStudio's key and certificate are beside them.
+  A phone refuses Power down and CCID escape commands, saying why. An agent's commands to a
+  phone wait for the same approval as to any reader; `apdustudio-cli mcp` alone lists no phone.
+- `--demo` adds a simulated phone holding a contactless card, `Phone Demo (NFC)`, after the
+  simulated card's and SAM's readers; `--show phones` and `--show pairing` open the Phones
+  dialog at start.
+
 ### Fixed
 
 - In the window, Stop or Esc waited for a command the reader doesn't answer, as long as the

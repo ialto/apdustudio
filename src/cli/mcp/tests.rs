@@ -932,3 +932,47 @@ fn a_cancelled_call_frees_the_server_for_the_next() {
     server.join().unwrap();
     f.release();
 }
+
+/// Without the window, an agent's commands to a phone are held to the same guard as to any
+/// reader: reading goes, VERIFY is refused and never reaches the phone, which approves
+/// nothing.
+#[test]
+fn a_phone_reader_is_guarded_as_any_reader() {
+    let phones = crate::reader::phone::Phones::default();
+    let mut s = Local::new(
+        RunArgs::new(PathBuf::new()),
+        Permit::Reading,
+        crate::demo::opener(&phones),
+    );
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let r = call(&mut s, "send", json!({ "command": "FF CA 00 00 00" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("< 08 A1 23 45 90 00"), "{}", r.text);
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "00 20 00 80 04 31323334" }),
+    );
+    assert!(r.error);
+    assert!(
+        r.text
+            .contains("didn't send 00 20 00 80 04 31 32 33 34, VERIFY (00 20):"),
+        "{}",
+        r.text
+    );
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "01 02", "to": "reader" }),
+    );
+    assert!(
+        r.error && r.text.contains("a CCID escape command"),
+        "{}",
+        r.text
+    );
+}

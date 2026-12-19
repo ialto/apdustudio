@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::reader::{Attribute, CardLink, Error, State, Status};
 
 /// Why an exchange with the card failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExchangeError {
     /// No card connection is open.
     NoCard,
@@ -18,6 +18,9 @@ pub enum ExchangeError {
     Direct,
     /// The reader or the card refused: the smart card service's error.
     Reader(Error),
+    /// The same, with the connection's own words for it (`CardLink::explain`: a phone's say
+    /// what happened and what to do).
+    Said(Error, String),
     /// The reader didn't answer, and ApduStudio stopped waiting when asked to (an agent's call
     /// stopped, the person's Stop or Esc: `reader::stall`): this command (`earlier` false), or
     /// an earlier one the reader still hasn't answered, asked `waited` ago.
@@ -37,6 +40,7 @@ impl fmt::Display for ExchangeError {
             ExchangeError::NoCard => f.write_str(NO_CONNECTION),
             ExchangeError::Direct => f.write_str(DIRECT),
             ExchangeError::Reader(e) => f.write_str(&error_text(*e)),
+            ExchangeError::Said(e, words) => f.write_str(&said_text(*e, words)),
             ExchangeError::Stalled {
                 waited,
                 earlier: false,
@@ -70,7 +74,30 @@ pub fn exchange_error(link: &dyn CardLink, e: Error, asked: Instant) -> Exchange
             waited: s.since.elapsed(),
             earlier: s.since < asked,
         },
-        _ => ExchangeError::Reader(e),
+        _ => match link.explain(e) {
+            Some(words) => ExchangeError::Said(e, words),
+            None => ExchangeError::Reader(e),
+        },
+    }
+}
+
+/// A connection's error with its own words for it (`CardLink::explain`), and the service's
+/// code: "The phone lost the card. ... then Reconnect (SCARD_W_REMOVED_CARD, 0x80100069)".
+pub fn said_text(e: Error, words: &str) -> String {
+    // The code ends the last sentence, as in `error_text`'s: its full stop goes.
+    let words = words.trim_end().trim_end_matches('.');
+    let code = e as u32;
+    match error_name(e) {
+        ("", _) => format!("{words} (0x{code:08X})"),
+        (name, _) => format!("{words} ({name}, 0x{code:08X})"),
+    }
+}
+
+/// `e`'s text, or the connection's own words for it when it has some.
+pub fn link_error_text(link: &dyn CardLink, e: Error) -> String {
+    match link.explain(e) {
+        Some(words) => said_text(e, &words),
+        None => error_text(e),
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Ialto
 
-//! The command line: `run`, `send`, `readers`, `init` and `mcp`, with their options.
+//! The command line: `run`, `send`, `readers`, `init`, `mcp` and `phone`, with their options.
 
 use super::*;
 
@@ -88,6 +88,8 @@ pub(super) enum Command {
     Readers(bool),
     /// The folder, and the library folders its editor resolves imports in.
     Init(PathBuf, Vec<PathBuf>),
+    /// `phone pair`, `phone list`, `phone forget`.
+    Phone(PhoneCommand),
     Help,
     Version,
 }
@@ -141,6 +143,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, String> {
         }
         Some("run" | "send") => {}
         Some("mcp") => return parse_mcp(it),
+        Some("phone") => return parse_phone(it),
         Some(other) => return Err(format!("unknown command: {other}")),
     }
     let sending = first == Some("send");

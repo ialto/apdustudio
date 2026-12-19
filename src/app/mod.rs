@@ -14,6 +14,7 @@
 //! - `view`: the window's panels (`view/`: the connection bar, the Script panel of each kind of
 //!   script, the exchanges, the command bar);
 //! - `dialogs`: the few questions that need an answer before going on;
+//! - `phones`: phones as readers: the Phones dialog, the pairing;
 //! - `help`: the help window (F1), its topics as data (`help/topics.rs`);
 //! - `widgets`: the theme and small drawing helpers.
 
@@ -27,6 +28,7 @@ mod editing;
 mod editor;
 mod files;
 mod help;
+mod phones;
 mod run;
 mod script;
 #[cfg(test)]
@@ -40,6 +42,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::journal::Journal;
+use crate::reader::phone::Phones;
 use crate::reader::{Disp, Proto, Share, SystemOpener};
 use crate::runner::{time_taken, Mark, Run};
 use crate::scenario::{Command, Scenario, Target};
@@ -215,6 +218,8 @@ pub struct ApduStudio {
     decoders: decoders::DecoderState,
     /// The agents' calls.
     agent: agent::AgentState,
+    /// The phones: listening for them, pairing them.
+    phone: phones::PhoneState,
 
     frames: u32,
     shot_requested: bool,
@@ -244,9 +249,18 @@ impl Default for ScenarioLayout {
 }
 
 impl ApduStudio {
-    pub fn new(cc: &eframe::CreationContext<'_>, opts: Options, open_system: SystemOpener) -> Self {
+    /// The window, on the smart card service `open_system` gives, which lists the phones
+    /// `phones` lists after its readers (`reader::phone::opener`).
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        opts: Options,
+        open_system: SystemOpener,
+        phones: Phones,
+    ) -> Self {
         widgets::apply_style(&cc.egui_ctx);
-        let mut app = Self::create(opts, open_system);
+        let ctx = cc.egui_ctx.clone();
+        phones.on_change(move || ctx.request_repaint());
+        let mut app = Self::create_with(opts, open_system, phones);
         app.apply_theme(&cc.egui_ctx);
         if app.serves_agents() {
             let name = crate::mcp::channel::default_name();
@@ -296,6 +310,7 @@ impl ApduStudio {
         if reader.is_some() {
             s.last_reader = reader;
         }
+        self.phones_from_disk();
         if let Some(path) = &self.opts.settings {
             if !self.settings.is_newer() && !self.settings_unreadable {
                 let _ = settings::save(path, &self.settings);
@@ -304,8 +319,15 @@ impl ApduStudio {
     }
 
     /// Writes the settings for the next runs; `what` names the change in the message if it
-    /// can't be kept.
+    /// can't be kept. The paired phones are the file's: `apdustudio-cli phone` changes them
+    /// too.
     fn keep_settings(&mut self, what: &str) {
+        self.phones_from_disk();
+        self.write_settings(what);
+    }
+
+    /// Writes the settings as they are.
+    fn write_settings(&mut self, what: &str) {
         let Some(path) = self.opts.settings.clone() else {
             return;
         };
@@ -333,6 +355,11 @@ impl ApduStudio {
 
     /// The app state without a window: `open_system` gives it the smart card service.
     pub fn create(opts: Options, open_system: SystemOpener) -> Self {
+        Self::create_with(opts, open_system, Phones::default())
+    }
+
+    /// As `create`, with the phones `open_system` lists after its readers.
+    pub fn create_with(opts: Options, open_system: SystemOpener, phones: Phones) -> Self {
         let (kept, unreadable) = match &opts.settings {
             Some(p) => settings::load(p),
             None => (Settings::default(), None),
@@ -393,6 +420,7 @@ impl ApduStudio {
             help: help::HelpState::default(),
             decoders: decoders::DecoderState::default(),
             agent: agent::AgentState::default(),
+            phone: phones::PhoneState::new(phones),
             frames: 0,
             shot_requested: false,
         };
@@ -420,6 +448,12 @@ impl ApduStudio {
             Some(crate::Show::Approval) if app.opts.demo => app.show_sample_approval(),
             Some(crate::Show::Approval) => app.message(
                 "--show approval shows a sample of an agent's approval with --demo only: it was \
+                 left aside.",
+            ),
+            Some(crate::Show::Phones) => app.open_phones(),
+            Some(crate::Show::Pairing) if app.opts.demo => app.show_pairing(),
+            Some(crate::Show::Pairing) => app.message(
+                "--show pairing shows a sample of the pairing's code with --demo only: it was \
                  left aside.",
             ),
             None => {}
@@ -706,6 +740,7 @@ impl ApduStudio {
         let ctx = ui.ctx().clone();
         self.pump();
         self.serve_agents();
+        self.phones_tick(&ctx);
         let (esc, f1, f5) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),

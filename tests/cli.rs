@@ -104,14 +104,20 @@ fn the_demo_readers_are_listed() {
         "{out}"
     );
     assert!(out.contains("1  ApduStudio Demo SAM 0"), "{out}");
+    // The simulated phone, after them, holding a contactless card (PC/SC part 3's ATR).
+    assert!(
+        out.contains("2  Phone Demo (NFC)  (card, ATR 3B 84 80 01 41 50 44 55 05)"),
+        "{out}"
+    );
     let (code, out, _) = run(&home, &["readers", "--json", "--demo"]);
     assert_eq!(code, 0);
     let lines: Vec<serde_json::Value> = out
         .lines()
         .map(|l| serde_json::from_str(l).expect("a JSON line"))
         .collect();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[1]["name"], "ApduStudio Demo SAM 0");
+    assert_eq!(lines[2]["name"], "Phone Demo (NFC)");
     // A reader no name or number matches: the readers are listed to choose from.
     let (code, _, err) = run(
         &home,
@@ -119,7 +125,9 @@ fn the_demo_readers_are_listed() {
     );
     assert_eq!(code, 2);
     assert!(
-        err.contains("The readers: 0 ApduStudio Demo Reader 0, 1 ApduStudio Demo SAM 0."),
+        err.contains(
+            "The readers: 0 ApduStudio Demo Reader 0, 1 ApduStudio Demo SAM 0, 2 Phone Demo (NFC)."
+        ),
         "{err}"
     );
     let _ = std::fs::remove_dir_all(&home);

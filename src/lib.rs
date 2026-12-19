@@ -43,6 +43,10 @@ pub enum Show {
     About,
     /// With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it.
     Approval,
+    /// The Phones dialog.
+    Phones,
+    /// With `--demo`: the Phones dialog with a sample of the pairing's code.
+    Pairing,
 }
 
 /// Command line options of the window.
@@ -64,8 +68,9 @@ pub struct Options {
     pub theme: Option<egui::Theme>,
     /// A script given on the command line, opened at start.
     pub open_file: Option<PathBuf>,
-    /// `--show help|about|approval`: opens the help, About or (with `--demo`) a sample of an
-    /// agent's approval at start (with `--screenshot`, to capture them).
+    /// `--show help|about|approval|phones|pairing`: opens the help, About, (with `--demo`) a
+    /// sample of an agent's approval, the Phones dialog or (with `--demo`) a sample of the
+    /// pairing's code at start (with `--screenshot`, to capture them).
     pub show: Option<Show>,
     /// The settings file (`settings::default_path`); None keeps nothing, as in the tests.
     pub settings: Option<PathBuf>,

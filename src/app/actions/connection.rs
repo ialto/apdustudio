@@ -259,8 +259,10 @@ impl ApduStudio {
                 match c.disconnect(mode) {
                     Ok(()) => Ok(t.elapsed()),
                     Err((c, e)) => {
+                        // In the connection's own words when it has some (a phone's).
+                        let text = card::link_error_text(c.as_ref(), e);
                         d.card = Some(c);
-                        Err(Some(e))
+                        Err(Some(text))
                     }
                 }
             },
@@ -273,10 +275,14 @@ impl ApduStudio {
                     let l = format!("Disconnected ({mode:?}){}\n", app.timed(elapsed));
                     app.log(&l);
                 }
-                Ok(Err(Some(e))) => {
-                    app.status = card::error_text(e);
+                Ok(Err(Some(text))) => {
+                    app.status = text;
                     app.transcript
                         .note(Level::Error, format!("Disconnect failed: {}", app.status));
+                    // Closing: waiting longer wouldn't help; the window goes all the same.
+                    if app.quitting.is_some() {
+                        app.closed();
+                    }
                 }
                 Ok(Err(None)) => {
                     app.closed();

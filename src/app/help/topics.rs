@@ -61,6 +61,33 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         ],
     },
     Topic {
+        title: "Phones",
+        blocks: &[
+            P("A phone with NFC and ApduStudio for Android acts as a contactless reader over the \
+               local network: hold a card against its back. It is listed after the PC/SC \
+               readers, as Phone Pixel 6 (NFC), once it links. Phones... at the top opens the \
+               Phones dialog."),
+            List(&[
+                "Listen for the paired phones: off until you tick it, and off again when ApduStudio closes. A green dot beside Phones... says ApduStudio listens, on port 47400 (phone_port in the settings), for the local network only.",
+                "Pair a phone...: a code for the app to scan, valid once, for two minutes. The phone then asks to pair, and you answer here. The settings keep it; Forget ends the pairing.",
+                "On Windows, the first listening may bring the firewall's question: allow ApduStudio on private networks.",
+            ]),
+            P("Only a paired phone gets past the TLS 1.3 handshake, each end checking the \
+               other's certificate. ApduStudio builds the card's ATR as PC/SC part 3 does; the \
+               phone answers GET DATA FF CA (the UID) itself and sends the card the rest."),
+            H("What a phone does differently"),
+            Rows(&[
+                ("Power down", "Refused: no call turns the phone's field off. Take the card away and lay it back, or choose Leave or Reset."),
+                ("Reset", "Turns the phone's reader mode off and on: the card is found again."),
+                ("CCID escape", "A USB reader's own: a phone refuses it."),
+                ("Long commands", "One longer than the phone sends, or an extended APDU when it takes none, is refused before it goes."),
+                ("Card moved away", "The connection is lost: Reconnect once the card is back."),
+            ]),
+            P("Agents reach phones through this window only, with the same approval as for any \
+               reader. With --demo, a simulated phone is listed, and nothing listens."),
+        ],
+    },
+    Topic {
         title: "Sending a command",
         blocks: &[
             P("Type an APDU in hex in the command line at the bottom; spaces are allowed."),
@@ -286,8 +313,9 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         title: "Settings",
         blocks: &[
             P("The theme chosen in the top right (System, Light or Dark), the Follow 61xx / \
-               6Cxx box, the JavaScript library folders, the editor scripts open in and the \
-               registered decoders are kept for the next runs, in ApduStudio.toml; so are, \
+               6Cxx box, the JavaScript library folders, the editor scripts open in, the \
+               registered decoders and the paired phones are kept for the next runs, in \
+               ApduStudio.toml; so are, \
                when the window closes, the last 50 commands of the command line and of the \
                CCID escape field, the chosen reader, chosen again at start, and the recent \
                scripts:"),
@@ -297,7 +325,8 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("macOS", "~/Library/Application Support/ApduStudio/ApduStudio.toml"),
             ]),
             P("--theme light or --theme dark sets the theme for one run and leaves the file \
-               alone."),
+               alone. ApduStudio's key and certificate for the phones are beside it, in \
+               ApduStudio-phone-link.pem."),
         ],
     },
     Topic {
@@ -309,12 +338,17 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("--no-times", "No durations in the log."),
                 ("--command-buffer N", "The longest command, 1000 to 65536 bytes (65536)."),
                 ("--response-buffer N", "The longest answer, 1000 to 65536 bytes (65536)."),
-                ("--demo", "Simulated readers instead of PC/SC: a card's and a SAM's."),
+                ("--demo", "Simulated readers instead of PC/SC: a card's, a SAM's and a phone's."),
                 ("--theme light|dark", "The theme for this run only."),
                 (
                     "--show help|about|approval",
                     "Opens the help, or About, at start; with --demo, approval shows the \
                      approval an agent's VERIFY asks (nothing is sent).",
+                ),
+                (
+                    "--show phones|pairing",
+                    "Opens the Phones dialog at start; with --demo, pairing shows a sample of \
+                     the pairing's code.",
                 ),
                 ("--help, --version", "Open the help, or About (the version), at start."),
                 ("script.apdu, script.js", "Opens this script at start."),
@@ -349,8 +383,12 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("--allow-read, --allow-write", "Let a JavaScript script read or write a path beyond its folders."),
                 ("--no-input", "Never ask: what isn't given takes its default, else stops the run."),
                 ("--watch", "Run again each time the script, or a module it imports, is saved; Ctrl+C ends."),
-                ("--demo", "The simulated readers: a card's and a SAM's."),
+                ("--demo", "The simulated readers: a card's, a SAM's and a phone's."),
+                ("--phones", "Listen for the paired phones while readers, send or run works (not mcp: agents reach phones through this window)."),
             ]),
+            P("apdustudio-cli phone pair shows a code for a phone to scan and asks in the \
+               terminal before pairing it; phone list lists the paired phones, phone forget \
+               forgets one."),
             P("It prints the report as it goes and ends with an exit code: 0 no command or check \
                failed (warnings don't fail a run), 1 a command or a check failed, 2 the run \
                couldn't start (no service, reader or card, a .apdu script unreadable or with a \
@@ -390,7 +428,8 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                commands only, unless --allow \"80 60\" (the commands of a pattern) or \
                --dangerously-allow-all-commands (every one: the agent is told that nothing \
                stops a wrong PIN or key). Test cards only: the commands, the answers and what \
-               a script prints reach the agent's model."),
+               a script prints reach the agent's model. A phone is a reader like the others, \
+               which agents reach through this window only."),
             H("Task prompts"),
             P("A prompt starts a task with its method. Copy one into the agent, changed as you \
                need. A client that lists a server's prompts also offers them as commands, and \

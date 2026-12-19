@@ -67,6 +67,8 @@ fn parse_args() -> Options {
                     Some("help") => Some(Show::Help),
                     Some("about") => Some(Show::About),
                     Some("approval") => Some(Show::Approval),
+                    Some("phones") => Some(Show::Phones),
+                    Some("pairing") => Some(Show::Pairing),
                     _ => None,
                 };
                 i += 1;
@@ -139,7 +141,7 @@ fn main() -> eframe::Result<()> {
     // The version is in the title, so it shows in the taskbar and in screenshots.
     let name = format!("{} {}", app::APP_NAME, app::APP_VERSION);
     let title = if opts.demo {
-        format!("{} (demo: simulated reader)", name)
+        format!("{} (demo: simulated readers)", name)
     } else {
         name
     };
@@ -159,14 +161,17 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
+    // The phones, after PC/SC's readers: the paired ones while the window listens for them,
+    // the simulated one with --demo.
+    let phones = reader::phone::Phones::default();
     let opener = if opts.demo {
-        demo::system().opener()
+        demo::opener(&phones)
     } else {
-        reader::PcscSystem::opener()
+        reader::phone::opener(reader::PcscSystem::raw_opener(), phones.clone())
     };
     eframe::run_native(
         app::APP_NAME,
         native,
-        Box::new(move |cc| Ok(Box::new(app::ApduStudio::new(cc, opts, opener)))),
+        Box::new(move |cc| Ok(Box::new(app::ApduStudio::new(cc, opts, opener, phones)))),
     )
 }

@@ -45,6 +45,15 @@ p384 = { version = "0.14", default-features = false, features = ["std", "arithme
 p521 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "ecdh", "pkcs8"] }
 bp256 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "sha256", "pkcs8"] }
 bp384 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdsa", "sha384", "pkcs8"] }
+# The phone link (src/reader/phone): TLS 1.3 only (no "tls12"), with rustls's default provider,
+# aws-lc-rs, and its default key exchange groups, the post-quantum one first. rcgen makes
+# ApduStudio's certificate, once; qrcode draws the pairing code, in the window and in a
+# terminal, without its image feature.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "aws_lc_rs"] }
+qrcode = { version = "0.15", default-features = false }
+# The certificate and its key kept as PEM text: already built in, through der (RustCrypto).
+pem-rfc7468 = { version = "1", features = ["alloc"] }
 
 # Puts the icon into the Windows executable (build.rs; does nothing for other systems).
 [build-dependencies]

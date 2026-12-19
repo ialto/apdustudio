@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 use egui::ThemePreference;
 
+use crate::reader::phone::pairing::Paired;
+use crate::reader::phone::tls::Fingerprint;
+
 /// The version this ApduStudio reads and writes.
 pub const VERSION: u32 = 1;
 
@@ -45,6 +48,10 @@ pub struct Settings {
     pub log_file: Option<PathBuf>,
     /// The scripts opened or saved last, the latest first.
     pub recent: Vec<PathBuf>,
+    /// The phones paired as readers (`reader::phone`), in the order they were paired.
+    pub phones: Vec<Paired>,
+    /// The port ApduStudio listens for phones on; None: `listener::DEFAULT_PORT`.
+    pub phone_port: Option<u16>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
 }
@@ -70,6 +77,8 @@ impl Default for Settings {
             last_reader: None,
             log_file: None,
             recent: Vec::new(),
+            phones: Vec::new(),
+            phone_port: None,
             version: VERSION,
         }
     }
@@ -161,6 +170,20 @@ pub fn parse(text: &str) -> Settings {
             section = name.trim().to_string();
             continue;
         }
+        if section == "phones" {
+            // 'Pixel 6' = ['9F86D0...', '2026-12-19']
+            let quoted = strings(line);
+            if let [device, fingerprint, rest @ ..] = quoted.as_slice() {
+                if let Some(fingerprint) = Fingerprint::parse(fingerprint) {
+                    s.phones.push(Paired {
+                        device: device.clone(),
+                        fingerprint,
+                        paired: rest.first().cloned().unwrap_or_default(),
+                    });
+                }
+            }
+            continue;
+        }
         if section == "readers" {
             // 'C:\cards\sam.js' = ['sam=Reader B', 'pin=Reader C']
             let mut quoted = strings(line).into_iter();
@@ -210,6 +233,7 @@ pub fn parse(text: &str) -> Settings {
             "last_reader" => s.last_reader = strings(raw).into_iter().next(),
             "log_file" => s.log_file = strings(raw).into_iter().next().map(PathBuf::from),
             "recent" => s.recent = strings(raw).into_iter().map(PathBuf::from).collect(),
+            "phone_port" => s.phone_port = value.parse().ok().filter(|p: &u16| *p != 0),
             _ => {}
         }
     }
@@ -293,7 +317,26 @@ pub fn to_text(s: &Settings) -> String {
             text.push_str(&format!("# {what}\n{key} = [{}]\n", list.join(", ")));
         }
     }
-    // A table, last: the keys that follow its header are its own.
+    if let Some(p) = s.phone_port {
+        text.push_str(&format!(
+            "# the port ApduStudio listens for phones on\nphone_port = {p}\n"
+        ));
+    }
+    // Tables, last: the keys that follow a table's header are its own.
+    if !s.phones.is_empty() {
+        text.push_str(
+            "# the phones paired as readers: name = [its certificate's SHA-256, the day paired]\n\
+             [phones]\n",
+        );
+        for p in &s.phones {
+            text.push_str(&format!(
+                "{} = [{}, {}]\n",
+                quoted(Path::new(&p.device)),
+                quoted(Path::new(&p.fingerprint.hex())),
+                quoted(Path::new(&p.paired))
+            ));
+        }
+    }
     if !s.script_readers.is_empty() {
         text.push_str("# the readers chosen for each JavaScript script's aliases\n[readers]\n");
         let mut scripts: Vec<&PathBuf> = Vec::new();
@@ -462,6 +505,19 @@ pub mod tests {
                         PathBuf::from(r"C:\cards\read.apdu"),
                         PathBuf::from("/opt/x.js"),
                     ],
+                    phones: vec![
+                        Paired {
+                            device: "Pixel 6".into(),
+                            fingerprint: Fingerprint([0xA1; 32]),
+                            paired: "2026-12-19".into(),
+                        },
+                        Paired {
+                            device: "O'Neil's phone (2)".into(),
+                            fingerprint: Fingerprint([0x07; 32]),
+                            paired: "2026-12-20".into(),
+                        },
+                    ],
+                    phone_port: Some(47_401),
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -529,6 +585,35 @@ pub mod tests {
     }
 
     #[test]
+    fn paired_phones_are_read_back_and_a_bad_record_is_left_out() {
+        let (a, b) = ("A1".repeat(32), "07".repeat(32));
+        let t = parse(&format!(
+            "phone_port = 47401\n[phones]\n'Pixel 6' = ['{a}', '2026-12-19']\n\
+             'short' = ['A1A1', '2026-12-19']\n'no day' = ['{b}']\n'none' = []\n\
+             [readers]\n'x.js' = ['sam=R']\n"
+        ));
+        assert_eq!(t.phone_port, Some(47_401));
+        assert_eq!(
+            t.phones,
+            [
+                Paired {
+                    device: "Pixel 6".into(),
+                    fingerprint: Fingerprint([0xA1; 32]),
+                    paired: "2026-12-19".into(),
+                },
+                Paired {
+                    device: "no day".into(),
+                    fingerprint: Fingerprint([0x07; 32]),
+                    paired: String::new(),
+                }
+            ]
+        );
+        assert_eq!(t.script_readers.len(), 1, "the readers' table after it");
+        assert_eq!(parse("phone_port = 0").phone_port, None);
+        assert_eq!(parse("phone_port = 70000").phone_port, None);
+    }
+
+    #[test]
     fn a_newer_file_is_read_but_flagged() {
         let s = parse("version = 7\ntheme = \"dark\"\nzoom = 2\n");
         assert_eq!(s.theme, ThemePreference::Dark);
@@ -554,6 +639,8 @@ pub mod tests {
             last_reader: None,
             log_file: None,
             recent: Vec::new(),
+            phones: Vec::new(),
+            phone_port: None,
             version: VERSION,
         };
         save(&path, &s).expect("save");

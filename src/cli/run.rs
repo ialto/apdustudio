@@ -749,7 +749,11 @@ pub(super) fn open_log(p: &Path) -> Result<Journal, String> {
 
 /// Ends the connection; a failure is said, not fatal.
 pub(super) fn finish(link: Box<dyn CardLink>, disp: Disp, out: &mut dyn Write) {
-    if let Err((_, e)) = link.disconnect(disp) {
-        let _ = writeln!(out, "Disconnect: {}", card::error_text(e));
+    if let Err((link, e)) = link.disconnect(disp) {
+        let _ = writeln!(
+            out,
+            "Disconnect: {}",
+            card::link_error_text(link.as_ref(), e)
+        );
     }
 }

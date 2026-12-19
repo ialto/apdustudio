@@ -198,8 +198,9 @@ impl Readers {
             return Ok(());
         };
         link.disconnect(disp).map_err(|(link, e)| {
+            let text = card::link_error_text(link.as_ref(), e);
             *slot = Some(link);
-            format!("{name}: {}", card::error_text(e))
+            format!("{name}: {text}")
         })
     }
 
@@ -208,12 +209,12 @@ impl Readers {
         let mut failed = Vec::new();
         for e in self.extras.drain(..) {
             if let Some(link) = e.link {
-                if let Err((_, err)) = link.disconnect(disp) {
+                if let Err((link, err)) = link.disconnect(disp) {
                     failed.push(format!(
                         "{} ({}): {}",
                         e.alias,
                         e.conn.name,
-                        card::error_text(err)
+                        card::link_error_text(link.as_ref(), err)
                     ));
                 }
             }

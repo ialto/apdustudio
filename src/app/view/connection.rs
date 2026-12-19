@@ -36,6 +36,22 @@ impl ApduStudio {
             {
                 self.refresh_readers();
             }
+            // Phones as readers; the dot says ApduStudio listens on the network.
+            if let Some(port) = self.phones_listening() {
+                dot(ui, p.ok);
+                ui.label("")
+                    .on_hover_text(format!("Listening for phones on port {port}"));
+            }
+            if ui
+                .add_enabled(idle, egui::Button::new("Phones..."))
+                .on_hover_text(
+                    "A phone as a contactless reader, over the local network: listen for the \
+                     paired phones, pair one",
+                )
+                .clicked()
+            {
+                self.open_phones();
+            }
             ui.separator();
 
             let connected = self.card_open;

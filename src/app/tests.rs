@@ -4015,3 +4015,267 @@ fn recent_scripts_are_kept_and_opened_again() {
     assert_eq!(kept.recent, vec![one]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------------------------------------------------- phones
+
+/// The demo's readers, the simulated phone last, in the window.
+fn with_demo_phone() -> ApduStudio {
+    let phones = crate::reader::phone::Phones::default();
+    let mut a = ApduStudio::create_with(opts(), crate::demo::opener(&phones), phones);
+    a.settle();
+    a
+}
+
+/// Connects to the demo's phone.
+fn on_the_phone() -> ApduStudio {
+    let mut a = with_demo_phone();
+    a.choose_reader(2);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "not connected: {}", a.status);
+    a
+}
+
+#[test]
+fn the_demo_s_phone_is_a_reader_after_the_others_and_its_card_answers() {
+    let a = with_demo_phone();
+    assert_eq!(
+        a.readers,
+        [
+            crate::demo::READER,
+            crate::demo::SAM_READER,
+            crate::demo::PHONE_READER
+        ]
+    );
+    let mut a = {
+        drop(a);
+        on_the_phone()
+    };
+    // PC/SC part 3's ATR for a contactless card, its historical bytes "APDU".
+    assert_eq!(
+        a.card_info.as_ref().map(|c| c.atr.clone()),
+        Some(vec![0x3B, 0x84, 0x80, 0x01, 0x41, 0x50, 0x44, 0x55, 0x05])
+    );
+    // The phone answers PC/SC's GET DATA itself.
+    a.do_get_uid();
+    a.settle();
+    assert_eq!(
+        last_reply(&a).map(|(r, _)| r),
+        Some(Ok(vec![0x08, 0xA1, 0x23, 0x45, 0x90, 0x00]))
+    );
+    // The card answers as the demo card does.
+    a.command_text = "00 A4 04 00 06 F0 41 50 44 55 01".into();
+    a.do_transmit();
+    a.settle();
+    let Some((Ok(fci), _)) = last_reply(&a) else {
+        panic!("no answer: {}", a.status)
+    };
+    assert_eq!(fci[..2], [0x6F, 0x0E]);
+    assert!(messages(&a).is_empty(), "{:?}", messages(&a));
+}
+
+/// A phone can't unpower the card: the window says why in the phone's words, keeps the
+/// connection, and closing goes all the same, without waiting.
+#[test]
+fn unpowering_on_a_phone_is_refused_in_its_words_and_closing_goes_anyway() {
+    let mut a = on_the_phone();
+    a.do_disconnect(Disp::PowerDown);
+    a.settle();
+    assert!(a.card_open, "the connection stays");
+    assert!(
+        a.status
+            .starts_with("A phone can't turn its NFC field off, so it can't unpower the card"),
+        "{}",
+        a.status
+    );
+    assert!(
+        a.status
+            .ends_with("(SCARD_E_UNSUPPORTED_FEATURE, 0x80100022)"),
+        "{}",
+        a.status
+    );
+    // The escape field's commands are a USB reader's: refused, without the driver's hint.
+    a.escape_text = "01 02".into();
+    a.do_escape();
+    a.settle();
+    let m = messages(&a);
+    assert!(
+        m.iter().any(|n| n
+            == "Phone Demo (NFC) refused the escape command 01 02: A phone takes no CCID escape \
+                command: those are a USB reader's own (SCARD_E_UNSUPPORTED_FEATURE, \
+                0x80100022)."),
+        "{m:?}"
+    );
+    // Closing with the window's choice, Unpower: refused, and the window closes at once.
+    a.begin_quit();
+    let t = Instant::now();
+    draw(&mut a, false, 3);
+    a.settle();
+    draw(&mut a, false, 2);
+    assert!(a.may_close, "{}", a.status);
+    assert!(t.elapsed() < QUIT_WAIT, "{:?}", t.elapsed());
+}
+
+/// The Phones dialog: listening lists the paired phones as readers, unavailable until they
+/// link; Forget takes one away; stopping takes them all away. The settings keep the phones.
+#[test]
+fn listening_lists_the_paired_phones_and_forget_takes_one_away() {
+    use crate::reader::phone::pairing::Paired;
+    use crate::reader::phone::tls::Fingerprint;
+    let dir = std::env::temp_dir().join(format!("apdu-studio-phones-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("ApduStudio.toml");
+    let paired = Settings {
+        phones: vec![Paired {
+            device: "Pixel 6".into(),
+            fingerprint: Fingerprint([0xA1; 32]),
+            paired: "2026-12-19".into(),
+        }],
+        ..Settings::default()
+    };
+    settings::save(&path, &paired).expect("saved");
+    let f = FakeSystem::with_card(READER, &ATR);
+    let phones = crate::reader::phone::Phones::default();
+    let mut o = opts();
+    o.settings = Some(path.clone());
+    let opener = crate::reader::phone::opener(f.raw_opener(), phones.clone());
+    let mut a = ApduStudio::create_with(o, opener, phones);
+    a.settle();
+    assert_eq!(a.readers, [READER], "not listening: no phone");
+    a.phone.bind = (crate::reader::phone::listener::Bind::Loopback, Some(0));
+    a.open_phones();
+    a.listen_for_phones(true);
+    assert!(a.phones_listening().is_some(), "{:?}", messages(&a));
+    // The identity is made once, beside the settings.
+    assert!(dir.join(crate::reader::phone::tls::IDENTITY_FILE).exists());
+    draw(&mut a, true, 2);
+    a.settle();
+    assert_eq!(a.readers, [READER, "Phone Pixel 6 (NFC)"]);
+    a.choose_reader(1);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(!a.card_open, "not linked: no connection");
+
+    a.forget_phone_for_test("Pixel 6");
+    draw(&mut a, false, 2);
+    a.settle();
+    assert_eq!(a.readers, [READER]);
+    assert!(
+        settings::load(&path).0.phones.is_empty(),
+        "forgotten in the file"
+    );
+    a.listen_for_phones(false);
+    assert!(a.phones_listening().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A phone asking to pair: the window asks, and Pair keeps it, under a name of its own; No
+/// refuses it, and the phone is told.
+#[test]
+fn a_phone_asking_to_pair_is_asked_and_kept_once_the_person_says_so() {
+    use crate::reader::phone::tls::Fingerprint;
+    let mut a = with_demo_phone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ask = phones::PairAsk::new("Pixel 6", Fingerprint([7; 32]), tx, &a.settings.phones);
+    assert_eq!(ask.shown, "Pixel 6");
+    a.dialogs.push_front(dialogs::Dialog::Pair(ask));
+    draw(&mut a, false, 2);
+    let d = a.dialogs.pop_front().expect("the question");
+    a.answered(d, true, false);
+    assert_eq!(rx.try_recv(), Ok(true));
+    assert_eq!(a.settings.phones.len(), 1);
+    assert_eq!(a.settings.phones[0].fingerprint, Fingerprint([7; 32]));
+    // Another one asking under the same name gets a name of its own; refused.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ask = phones::PairAsk::new("Pixel 6", Fingerprint([8; 32]), tx, &a.settings.phones);
+    assert_eq!(ask.shown, "Pixel 6 (2)");
+    a.answered(dialogs::Dialog::Pair(ask), false, false);
+    assert_eq!(rx.try_recv(), Ok(false));
+    assert_eq!(a.settings.phones.len(), 1);
+    assert!(
+        messages(&a)
+            .last()
+            .is_some_and(|m| m == "Pixel 6 (2) wasn't paired: you said no."),
+        "{:?}",
+        messages(&a)
+    );
+}
+
+/// An agent's command to a phone goes through the same guard and approval as to any reader:
+/// the phone approves nothing.
+#[test]
+fn an_agent_s_verify_to_a_phone_waits_for_the_person() {
+    let mut a = with_demo_phone();
+    let r = agent(
+        &mut a,
+        "connect",
+        serde_json::json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    // Reading goes at once.
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 A4 04 00 06 F0 41 50 44 55 01" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(a.dialogs.is_empty());
+    // VERIFY waits: refused, then sent.
+    let verify = "00 20 00 80 04 31 32 33 34";
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": verify }));
+    assert_eq!(
+        approve(&mut a, false, false),
+        vec![vec![0x00, 0x20, 0x00, 0x80, 0x04, 0x31, 0x32, 0x33, 0x34]]
+    );
+    let r = agent_reply(&mut a, &rx);
+    assert!(
+        r.error && r.text.contains("The person refused"),
+        "{}",
+        r.text
+    );
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": verify }));
+    approve(&mut a, true, false);
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("Status word 63C2"), "{}", r.text);
+}
+
+/// `--demo --show pairing`: the Phones dialog with a sample code, over the window connected to
+/// the phone, in both themes; without `--demo` the option is said and left aside.
+#[test]
+fn the_phones_dialog_and_the_pairing_draw_in_both_themes() {
+    let phones = crate::reader::phone::Phones::default();
+    let mut o = opts();
+    o.demo = true;
+    o.show = Some(crate::Show::Pairing);
+    let mut a = ApduStudio::create_with(o, crate::demo::opener(&phones), phones);
+    a.settle();
+    assert!(
+        matches!(a.dialogs.front(), Some(dialogs::Dialog::Phones)),
+        "{}",
+        a.status
+    );
+    assert!(a.phone_pairing_shown());
+    a.choose_reader(2);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    for dark in [false, true] {
+        draw(&mut a, dark, 3);
+        draw_at(&mut a, dark, 2, MIN_WINDOW_SIZE);
+    }
+    assert!(a.phone_pairing_shown(), "the sample stays");
+    assert!(a.phones_listening().is_none(), "the demo listens for none");
+    // Closed with Esc: the pairing goes with it.
+    a.answered(dialogs::Dialog::Phones, true, false);
+    a.dialogs.clear();
+    a.open_phones();
+    for dark in [false, true] {
+        draw(&mut a, dark, 2);
+    }
+
+    let mut o = opts();
+    o.show = Some(crate::Show::Pairing);
+    let a = ApduStudio::create(o, FakeSystem::with_card(READER, &ATR).opener());
+    assert!(a.dialogs.is_empty());
+    assert!(messages(&a).iter().any(|m| m.contains("--demo only")));
+}

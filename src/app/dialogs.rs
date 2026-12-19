@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use super::agent::Approval;
+use super::phones::PairAsk;
 use super::widgets::{app_icon, centred_beside, ialto_credit, Palette};
 use super::{build_label, version_line, ApduStudio, APP_NAME, APP_VERSION};
 use crate::js::host::{Field, Kind, Value};
@@ -59,6 +60,10 @@ pub(super) enum Dialog {
     },
     /// An agent's command that doesn't only read, or a `.apdu` script's.
     Agent(Approval),
+    /// Phones as readers: listening, the paired phones, the pairing.
+    Phones,
+    /// A phone asks to pair.
+    Pair(PairAsk),
 }
 
 impl Dialog {
@@ -99,7 +104,7 @@ struct Answer {
     third: bool,
 }
 
-fn dialog_frame(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(super) fn dialog_frame(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
     let p = Palette::of(ctx);
     egui::Modal::new(egui::Id::new(id))
         .frame(
@@ -114,7 +119,7 @@ fn dialog_frame(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mu
         });
 }
 
-fn button(ui: &mut Ui, text: &str) -> bool {
+pub(super) fn button(ui: &mut Ui, text: &str) -> bool {
     ui.add_sized([80.0, 24.0], egui::Button::new(text))
         .clicked()
 }
@@ -453,6 +458,12 @@ impl ApduStudio {
                 confirm_ui(ctx, &text, false, &mut a);
             }
             Dialog::Agent(ap) => agent_ui(ctx, ap, &mut a),
+            Dialog::Phones => {
+                if self.phones_dialog(ctx) {
+                    a.result = Some(true);
+                }
+            }
+            Dialog::Pair(ask) => a.result = ApduStudio::pair_question(ctx, ask),
             Dialog::About => {
                 about_ui(ctx, &about_rows(self), &mut a);
                 // The service's version is looked up on a thread: look again until it's known.
@@ -481,7 +492,8 @@ impl ApduStudio {
                 return self.allow_answered(write, path, reply, ok)
             }
             Dialog::Agent(ap) => return self.agent_answered(ap, ok, third),
-            Dialog::About => return,
+            Dialog::Pair(ask) => return self.pair_answered(ask, ok),
+            Dialog::About | Dialog::Phones => return,
         };
         match what {
             Confirm::ContinueLog if !third => self.open_log(ok),

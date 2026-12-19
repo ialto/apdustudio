@@ -34,7 +34,8 @@ With your reader and a card:
    exchange to see the command and the answer decoded. Keep what writes, presents a PIN or
    authenticates for test cards: a wrong PIN or key counts against the card's tries.
 
-Without a card, `--demo` gives two simulated readers, a card's and a SAM's:
+Without a card, `--demo` gives simulated readers, a card's and a SAM's, and a simulated phone
+holding a contactless card:
 
 ```sh
 ./ApduStudio --demo examples/first-steps.apdu
@@ -55,7 +56,9 @@ Then, with your reader:
 - [write a `.apdu` script](#scripts-apdu), a fixed sequence that checks each answer;
 - [write a JavaScript script](#javascript-scripts-js) when commands must be computed;
 - [run scripts from a terminal](#running-scripts-from-a-terminal), on a test bench or in its CI, with exit codes and JSON lines;
-- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval.
+- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval;
+- [use a phone as a contactless reader](#a-phone-as-a-contactless-reader), over the local
+  network.
 
 ## Download
 
@@ -141,10 +144,11 @@ What changes from one system to another:
 | `--expert` | A run doesn't check the card's ATR against the script's `atr:` line |
 | `--no-times` | No durations in the log |
 | `--command-buffer N`, `--response-buffer N` | The longest command / answer, 1000–65536 bytes (default 65536) |
-| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. A demo window takes no agent's calls |
+| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. After them, a simulated phone, `Phone Demo (NFC)`, holds a contactless card whose application answers as the demo card. A demo window takes no agent's calls, and listens for no phone |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
 | `--show approval` | With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it; nothing is sent |
+| `--show phones`, `--show pairing` | Opens the Phones dialog at start; `pairing`, with `--demo`, with a sample of the pairing's code |
 | `--help`, `--version` | Open the help, or About with the version, at start: the window has no console. An option it doesn't know is said in the exchanges |
 | `script.apdu`, `script.js` | Opens this script at start |
 
@@ -206,6 +210,48 @@ palettes are checked by a test for contrast (text 7:1, marks 4.5:1). In the ligh
 panels are a step darker than the white tables and fields they hold. The interface's text is set
 in Ubuntu Regular; a command or description too long for its row ends with "…", and the row's
 tooltip shows it whole.
+
+## A phone as a contactless reader
+
+A phone with NFC and ApduStudio for Android acts as a contactless reader over the local
+network: hold a card against its back. The phone is listed after PC/SC's readers, as
+`Phone Pixel 6 (NFC)`, in the window, in `apdustudio-cli` and for agents alike. It sends the
+card the commands and brings back the answers; ApduStudio builds the contactless card's ATR as
+PC/SC part 3 does, and the phone answers PC/SC's GET DATA (`FF CA`, the UID) itself. The
+protocol between them is in [docs/phone-link.md](docs/phone-link.md).
+
+**ApduStudio listens on the network only when you say so.** Nothing listens until you tick
+**Listen for the paired phones** in the **Phones...** dialog (a green dot beside the button
+says it listens), or give `--phones` to `apdustudio-cli readers`, `send` or `run`; listening
+stops when the window closes or the command ends. It listens on port 47400 (`phone_port` in
+the [settings](#settings)) and takes connections from the local network only (private IPv4
+ranges, link-local, unique local IPv6): a barrier to a relay through the internet, not proof
+against a VPN or a tunnel. Only a paired phone gets past the TLS 1.3 handshake, each end
+checking the other's certificate. On Windows, the first listening may bring the firewall's
+question: allow ApduStudio on private networks. JavaScript scripts still have no network: a
+script sees a reader, never the link.
+
+**Pairing.** **Pair a phone...** in the Phones dialog, or `apdustudio-cli phone pair`, shows a
+code to scan with the app: the PC's address, the port, the fingerprint of ApduStudio's
+certificate, and a token valid once, for two minutes. The window, or the terminal, then asks:
+"Pair Pixel 6? It will be able to act as a reader for ApduStudio." The settings keep the
+phone's name and its certificate's fingerprint; **Forget**, or `apdustudio-cli phone forget`,
+ends the pairing. ApduStudio makes its key and certificate the first time it listens, and keeps
+them beside its settings, in `ApduStudio-phone-link.pem`.
+
+What a phone does differently from a USB reader:
+
+- **Power down** is refused, as no call turns the phone's field off: take the card away and lay
+  it back, or disconnect with Leave or Reset. Reset turns the phone's reader mode off and on.
+- A CCID escape command is a USB reader's own: a phone refuses it.
+- A command longer than the phone sends, or an extended APDU when it takes none, is refused
+  before it goes, with the phone's limit.
+- A card moved away from the phone is lost: the window says so, and **Reconnect** connects
+  again once it is back.
+
+An agent reaches phones through the window only: its commands to a phone wait for the same
+approval as to any reader, and the phone approves nothing. `apdustudio-cli mcp` alone lists no
+phone and opens no port. With `--demo`, the simulated phone is listed and nothing listens.
 
 ## Scripts (`.apdu`)
 
@@ -351,7 +397,13 @@ apdustudio-cli run tests.apdu --reader Contactless --iterations 3 --log run.log
 apdustudio-cli run examples/demo.apdu --demo # the simulated reader and card
 apdustudio-cli run examples/js/verify-pin.js --demo --param pin=31323335 --json
 apdustudio-cli init --lib ~/cards             # apdustudio.d.ts and jsconfig.json, for an editor
+apdustudio-cli phone pair                    # a code for a phone to scan: it becomes a reader
+apdustudio-cli run read.js --phones --reader "Phone Pixel 6"  # listening while it runs
 ```
+
+`--phones` listens for the paired phones while `readers`, `send` or `run` works, and waits up
+to 10 seconds for one to link; `phone list` lists the paired phones (`--json` too) and
+`phone forget` forgets one. See [A phone as a contactless reader](#a-phone-as-a-contactless-reader).
 
 `send` takes the options of `run` but those for JavaScript scripts and `--watch`; put a command
 written with spaces in quotes. It is a `.apdu` script typed on the command line: each command
@@ -494,7 +546,8 @@ a PIN or authenticates, of a proprietary class, a CCID escape command) waits for
 answer in the window: **Send**, **Allow ... for the session** (that CLA and INS, to that card,
 until ApduStudio closes), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
 commands that don't only read. Without the window, `apdustudio-cli mcp` serves the agent itself
-and sends reading commands only.
+and sends reading commands only. A phone is a reader like the others: its commands go through
+the same approval, and an agent reaches phones through the window only.
 
 | Option of `mcp` | Does |
 |---|---|
@@ -520,8 +573,8 @@ reader's late answer is told with the next call.
 ## Settings
 
 The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box, the
-JavaScript library folders, the editor scripts open in and the registered decoders are kept for
-the next runs, in `ApduStudio.toml`:
+JavaScript library folders, the editor scripts open in, the registered decoders and the paired
+phones are kept for the next runs, in `ApduStudio.toml`:
 
 | System | File |
 |---|---|
@@ -542,6 +595,11 @@ libraries = ['C:\cards\lib']
 editor = 'C:\Program Files\Notepad++\notepad++.exe'
 # the JavaScript modules that decode every exchange
 decoders = ['C:\cards\lib\mycards\decoder.js']
+# the port ApduStudio listens for phones on (47400 when absent)
+phone_port = 47400
+# the phones paired as readers: name = [its certificate's SHA-256, the day paired]
+[phones]
+'Pixel 6' = ['A1234567A1234567A1234567A1234567A1234567A1234567A1234567A1234567', '2026-12-19']
 ```
 
 - The file is written when a setting changes, through a temporary file renamed over the old
@@ -549,6 +607,10 @@ decoders = ['C:\cards\lib\mycards\decoder.js']
 - A missing file, or a value ApduStudio can't read, gives the system's theme. A file that can't be
   read at all is reported at start.
 - `--theme` sets the theme for one run and leaves the file alone.
+- The window and `apdustudio-cli phone` read the paired phones from the file again before they
+  change them, so that one doesn't write over the other's. ApduStudio's key and certificate for
+  the phones are beside the file, in `ApduStudio-phone-link.pem`: removing it makes a new one,
+  and every phone must then be paired again.
 - A file written by a newer ApduStudio (a higher `version`) is read for what this version knows,
   and never written over.
 

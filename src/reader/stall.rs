@@ -505,6 +505,16 @@ impl CardLink for Connection {
         Ok(())
     }
 
+    fn explain(&self, e: Error) -> Option<String> {
+        self.call(
+            || "the error's words".into(),
+            nothing,
+            on(move |l| Ok(l.explain(e))),
+        )
+        .ok()
+        .flatten()
+    }
+
     fn stall(&self) -> Option<Stall> {
         let call = self.stalled.get()?;
         book(&self.shared)

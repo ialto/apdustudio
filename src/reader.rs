@@ -2,14 +2,17 @@
 // Copyright 2026 Ialto
 
 //! Access to smart card readers behind two traits, so the window can work with the real PC/SC
-//! service or with a fake reader (the tests, and `--demo`'s simulated readers).
+//! service, with phones linked over the local network (`phone`), or with a fake reader (the
+//! tests, and `--demo`'s simulated readers).
 //!
 //! Errors stay `pcsc::Error`: the texts and return codes shown to the person come from it
-//! (see `card::error_text`), whichever implementation produced them.
+//! (see `card::error_text`), whichever implementation produced them. A connection may have
+//! words of its own for its last error (`CardLink::explain`): a phone's say what to do with it.
 //!
 //! The openers wrap the service (`stall::opener`): a connection makes its calls on a thread of
 //! its own, so a call that is stopped stops waiting for a reader that doesn't answer.
 
+pub mod phone;
 pub mod stall;
 
 use std::ffi::CString;
@@ -231,6 +234,11 @@ pub trait CardLink: Send {
     fn stall(&self) -> Option<stall::Stall> {
         None
     }
+    /// Words of the connection's own for its last error, when it was `e`: what a phone says of
+    /// a card lost, a command too long. None: the service's text says it all.
+    fn explain(&self, _e: Error) -> Option<String> {
+        None
+    }
 }
 
 /// True for the errors of a service context that no longer works: the service stopped
@@ -284,11 +292,14 @@ impl PcscSystem {
         }
     }
 
-    /// The opener the app uses outside tests.
+    /// The opener the app uses outside tests, without phones.
     pub fn opener() -> SystemOpener {
-        stall::opener(Box::new(|| {
-            Ok(Box::new(PcscSystem::establish()?) as Box<dyn CardSystem>)
-        }))
+        stall::opener(PcscSystem::raw_opener())
+    }
+
+    /// The opener of the service as it is, for `stall::opener` or `phone::opener` to wrap.
+    pub fn raw_opener() -> SystemOpener {
+        Box::new(|| Ok(Box::new(PcscSystem::establish()?) as Box<dyn CardSystem>))
     }
 }
 
@@ -922,8 +933,13 @@ pub mod fake {
         /// The opener to hand to the app: as the real one's, its connections make their calls
         /// on a thread of their own (`stall`).
         pub fn opener(&self) -> SystemOpener {
+            stall::opener(self.raw_opener())
+        }
+
+        /// The opener as it is, for `stall::opener` or `phone::opener` to wrap.
+        pub fn raw_opener(&self) -> SystemOpener {
             let me = self.clone();
-            stall::opener(Box::new(move || {
+            Box::new(move || {
                 let s = me.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(e) = s.open_error {
                     return Err(e);
@@ -933,7 +949,7 @@ pub mod fake {
                     opened_at: s.stops,
                 };
                 Ok(Box::new(opened) as Box<dyn CardSystem>)
-            }))
+            })
         }
 
         /// The service stops and starts again, as Windows' does when its readers go and come:
