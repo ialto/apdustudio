@@ -482,8 +482,12 @@ agent.
 **With the window open**, `apdustudio-cli mcp` passes the agent's calls to it through a local
 channel (a named pipe on Windows, a Unix socket elsewhere; never the network). The agent then
 uses the window's connection, library folders and decoders; its calls and their exchanges show
-in the exchanges, the status bar names it, and Esc (or **Stop**) stops its call. A call waits
-while a run, a dialog or a command of the person's is going on.
+in the exchanges, the status bar names it, and Esc (or **Stop**) stops its call. The person
+comes first: while the window waits for their answer (a script's form or question, a wait for
+a card), a call that needs the card is answered at once that it didn't start, and why; while
+their run or command goes on, it waits up to 5 seconds, then is answered the same. The
+exchanges say so, and the agent calls again later. `readers`, `exchanges`, `describe` and
+`reference` go meanwhile, and About doesn't hold a call.
 
 **Reading only, by default.** Commands that read go at once: SELECT, READ BINARY, READ RECORD,
 GET DATA, GET CHALLENGE and GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET

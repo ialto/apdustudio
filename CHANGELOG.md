@@ -11,6 +11,18 @@ major number.
 
 ### Fixed
 
+- An agent's call through the window waited for the person without a limit or a word: behind a
+  script's form, a dialog, even About, the agent heard nothing for minutes. Now:
+  - while the window waits for the person's answer (a script's form or question, a wait for a
+    card), a call that needs the card is answered at once that it didn't start, and why;
+  - while their run or command goes on, it waits up to 5 seconds, then is answered the same;
+  - `readers`, `exchanges`, `describe` and `reference` go meanwhile, and About holds nothing;
+  - the exchanges tell the person each call that didn't start, and the status bar names a call
+    that waits.
+
+  An approval the agent's call asks shows in front of About. The MCP server's instructions say
+  so.
+
 - The detail of a contactless storage card's ATR follows tables 2 and 3 of PC/SC part 3's
   supplemental document:
   - Jewel (`00 2F`), Topaz (`00 30`) and FeliCa (`00 3B`) are named by PC/SC's numbers. The

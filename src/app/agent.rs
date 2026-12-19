@@ -6,15 +6,21 @@
 //! the agent's session (`cli::mcp::Local`), to which the reader thread lends the window's
 //! service and connection for the call. Its exchanges show as they go, the commands that don't
 //! only read wait for the person's approval, and Esc (or Stop) stops the call.
+//!
+//! A call that needs the card doesn't wait on the person: while the window waits for their
+//! answer (a script's form or question, a wait for a card), it is answered at once that it
+//! didn't start; while their run or command goes on, it waits `AGENT_WAIT`, then the same.
+//! `readers`, `describe` and `exchanges` go whatever the person does.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
+use super::dialogs::Dialog;
 use super::transcript::{Body, Channel, Level, Verdict};
 use super::{ApduStudio, CardInfo};
 use crate::cli::mcp::{known, Ask, Card, Hosted, Local, Watch};
@@ -32,6 +38,29 @@ pub(super) struct Call {
     args: Map<String, Value>,
     client: String,
     reply: Sender<Value>,
+    /// When it first found the person's run or a job of the reader thread's going on.
+    held: Option<Instant>,
+}
+
+/// How long an agent's call waits for the person's run, or a job of theirs on the reader
+/// thread, to end. Then it is answered that the window is busy: a short script of theirs
+/// doesn't refuse an agent, and a long one doesn't leave it without a word.
+pub(super) const AGENT_WAIT: Duration = Duration::from_secs(5);
+
+/// What keeps an agent's call from starting.
+enum Held {
+    /// The window waits for the person's answer, or for them to put a card in: the call is
+    /// answered at once.
+    Person(String),
+    /// The person's run or a job of the reader thread's goes on: the call waits `AGENT_WAIT`.
+    /// What goes on, as the agent is told it: "their run of check.js".
+    Busy(String),
+}
+
+/// A tool that goes whatever the person does: it needs no card, only the reader thread
+/// (`readers`, `describe`) or nothing (`exchanges`). `reference` doesn't reach the window.
+fn beside_the_person(tool: &str) -> bool {
+    matches!(tool, "readers" | "describe" | "exchanges")
 }
 
 /// What the channel's threads pass the window.
@@ -58,6 +87,8 @@ struct Current {
     source: String,
     /// The agent cancelled the call (its client's time limit, for one), not the person.
     by_agent: bool,
+    /// It went beside the person's run, dialog or wait: the status bar stays theirs.
+    aside: bool,
 }
 
 /// The answer of an approval still asked when the person stops the agent's call.
@@ -199,6 +230,7 @@ fn serve_connection(mut s: Stream, tx: Sender<Incoming>, ctx: Option<egui::Conte
                     .unwrap_or("An agent")
                     .to_string(),
                 reply,
+                held: None,
             };
             let id = call.id.clone();
             if tx.send(Incoming::Call(call)).is_err() {
@@ -310,6 +342,7 @@ impl ApduStudio {
             args,
             client: "Test Agent".into(),
             reply,
+            held: None,
         };
         self.agent
             .incoming_tx
@@ -326,6 +359,14 @@ impl ApduStudio {
             .incoming_tx
             .send(Incoming::Cancel(id))
             .expect("the window listens");
+    }
+
+    /// The calls waiting for the person's run or command, as if they had waited `by` longer.
+    #[cfg(test)]
+    pub(super) fn agent_test_wait(&mut self, by: Duration) {
+        for c in &mut self.agent.queue {
+            c.held = c.held.and_then(|t| t.checked_sub(by));
+        }
     }
 
     /// The exchanges the agent's calls made.
@@ -377,15 +418,121 @@ impl ApduStudio {
         while let Ok(a) = self.agent.asks.try_recv() {
             self.agent_asked(a);
         }
-        if self.agent.current.is_none()
-            && self.idle()
-            && self.waiting.is_none()
-            && self.quitting.is_none()
-        {
+        if self.agent.current.is_none() && self.quitting.is_none() {
+            self.next_agent_call();
+        }
+    }
+
+    /// The next call: started when nothing holds it; answered at once that it didn't start
+    /// while the window waits for the person; after `AGENT_WAIT` while their run or a job of
+    /// the reader thread's still goes on.
+    fn next_agent_call(&mut self) {
+        while let Some(tool) = self.agent.queue.front().map(|c| c.tool.clone()) {
+            let held = match tool.as_str() {
+                "exchanges" => None,
+                t if beside_the_person(t) => self.reader_thread_busy(),
+                _ => self.held(),
+            };
+            let Some(held) = held else {
+                if let Some(c) = self.agent.queue.pop_front() {
+                    self.start_agent_call(c);
+                }
+                return;
+            };
+            if let (Held::Busy(_), Some(c)) = (&held, self.agent.queue.front_mut()) {
+                let left =
+                    AGENT_WAIT.saturating_sub(c.held.get_or_insert_with(Instant::now).elapsed());
+                if !left.is_zero() {
+                    if let Some(ctx) = &self.agent.ctx {
+                        ctx.request_repaint_after(left);
+                    }
+                    return;
+                }
+            }
             if let Some(c) = self.agent.queue.pop_front() {
-                self.start_agent_call(c);
+                self.refuse_agent_call(c, held);
             }
         }
+    }
+
+    /// What holds a call that needs the card: the window waits for the person (a dialog that
+    /// asks them, a wait for a card), or their run or a job of the reader thread's goes on.
+    /// About holds nothing: it only shows.
+    fn held(&self) -> Option<Held> {
+        if let Some(what) = self.dialogs.iter().find_map(Dialog::asks) {
+            return Some(Held::Person(what));
+        }
+        if self.waiting.is_some() {
+            return Some(Held::Person(format!(
+                "Connect waits for a card in {}",
+                self.reader_name()
+            )));
+        }
+        if self.running {
+            let what = match (&self.js_run, self.file.as_deref().and_then(Path::file_name)) {
+                (Some(r), _) if r.is_console() => "their code in the console".to_string(),
+                (_, Some(name)) => format!("their run of {}", name.to_string_lossy()),
+                (_, None) => "their run".to_string(),
+            };
+            return Some(Held::Busy(what));
+        }
+        self.reader_thread_busy()
+    }
+
+    /// A job of the person's on the reader thread: a command, a connection.
+    fn reader_thread_busy(&self) -> Option<Held> {
+        self.worker.busy().then(|| {
+            Held::Busy(format!(
+                "their command or connection on {}",
+                self.reader_name()
+            ))
+        })
+    }
+
+    /// Answers a call that didn't start, and tells the person in the exchanges.
+    fn refuse_agent_call(&mut self, c: Call, held: Held) {
+        let meanwhile = if beside_the_person(&c.tool) {
+            "exchanges answers meanwhile"
+        } else {
+            "readers, exchanges and describe answer meanwhile"
+        };
+        let (reply, note) = match held {
+            Held::Person(what) => (
+                format!(
+                    "ApduStudio's window waits for the person: {what}. Your {} didn't start: \
+                     call it again once they have answered; {meanwhile}.",
+                    c.tool
+                ),
+                "the window waits for you".to_string(),
+            ),
+            Held::Busy(what) => {
+                let secs = AGENT_WAIT.as_secs();
+                (
+                    format!(
+                        "ApduStudio's window is busy: {what} still went on after {secs} s. Your \
+                         {} didn't start: call it again once it ends; {meanwhile}.",
+                        c.tool
+                    ),
+                    format!(
+                        "{} still went on after {secs} s",
+                        what.replacen("their", "your", 1)
+                    ),
+                )
+            }
+        };
+        let text = call_text(&c.tool, &c.args);
+        self.transcript.note(
+            Level::Info,
+            format!(
+                "{}: {text}\nNot started, as {note}: it is told to call again.",
+                c.client
+            ),
+        );
+        self.log(&format!(
+            "agent   {}\n        not started: {note}\n",
+            text.replace('\n', "\n        ")
+        ));
+        let _ = c.reply.send(Reply::error(reply).to_json());
     }
 
     /// The status bar's word on agents: the call running and its Stop, or the session's agent.
@@ -403,6 +550,15 @@ impl ApduStudio {
             {
                 self.stop_agent();
             }
+            ui.separator();
+        } else if let Some(c) = self.agent.queue.front() {
+            // A call waiting for the person's run or command to end, `AGENT_WAIT` at most.
+            ui.label(egui::RichText::new(format!("{}: {} waits", c.client, c.tool)).strong())
+                .on_hover_text(format!(
+                    "The agent's call starts once your run or command ends. After {} s, the \
+                     agent is told that the window is busy, and to call again.",
+                    AGENT_WAIT.as_secs()
+                ));
             ui.separator();
         } else if let Some(who) = &self.agent.client {
             ui.label(egui::RichText::new(format!("Agent: {who}")).color(weak))
@@ -512,7 +668,11 @@ impl ApduStudio {
         let before = lent.as_ref().map(|(n, i)| (n.clone(), i.atr.clone()));
         let cancel = Cancel::default();
         let (tool, args, stop) = (c.tool.clone(), c.args, cancel.clone());
-        self.status = format!("{who}: {}. Esc stops it.", c.tool);
+        // Beside the person's run, dialog or wait (`readers`, say), the status bar stays theirs.
+        let aside = self.held().is_some();
+        if !aside {
+            self.status = format!("{who}: {}. Esc stops it.", c.tool);
+        }
         let source = crate::mcp::exchange_source(&c.tool, &args);
         self.agent.current = Some(Current {
             id: c.id,
@@ -524,6 +684,7 @@ impl ApduStudio {
             shown: false,
             exchange: None,
             by_agent: false,
+            aside,
         });
         self.worker.call(
             move |d| {
@@ -608,7 +769,7 @@ impl ApduStudio {
             Err(e) => Reply::error(e.to_string()),
         };
         let first = reply.text.lines().find(|l| !l.trim().is_empty());
-        self.status = if cur.cancel.cancelled() && !cur.cancel.timed_out() {
+        let status = if cur.cancel.cancelled() && !cur.cancel.timed_out() {
             if cur.by_agent {
                 format!("{} cancelled its {}.", cur.client, cur.tool)
             } else {
@@ -624,6 +785,9 @@ impl ApduStudio {
         } else {
             format!("{}'s {} done.", cur.client, cur.tool)
         };
+        if !cur.aside {
+            self.status = status;
+        }
         // The exchange's number is the window's, which the exchanges tool lists.
         if let (Some(id), Some(data)) = (cur.exchange, reply.data.as_mut()) {
             if cur.tool == "send" && data.get("number").is_some() {
@@ -849,7 +1013,13 @@ impl ApduStudio {
                 return;
             }
         }
-        self.dialogs.push_back(super::dialogs::Dialog::Agent(ap));
+        // In front of About, which only shows: the person sees the approval at once.
+        let at = self
+            .dialogs
+            .iter()
+            .position(|d| matches!(d, Dialog::About))
+            .unwrap_or(self.dialogs.len());
+        self.dialogs.insert(at, Dialog::Agent(ap));
     }
 
     /// `--show approval` with `--demo`: the approval an agent's VERIFY asks, to look at it or

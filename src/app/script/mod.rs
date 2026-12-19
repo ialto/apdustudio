@@ -108,6 +108,11 @@ pub(super) struct JsRun {
 }
 
 impl JsRun {
+    /// The run is an entry of the console's, not a script's.
+    pub(in crate::app) fn is_console(&self) -> bool {
+        self.console.is_some()
+    }
+
     /// An entry of the console, evaluated by `engine`.
     pub(super) fn console(engine: Console, session: Session) -> JsRun {
         let Console { handle, input } = engine;

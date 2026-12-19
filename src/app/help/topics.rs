@@ -374,8 +374,11 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                CLI, VS Code, Claude Desktop."),
             P("While this window is open, the agent works here, with its connection, library \
                folders and decoders: its calls and their exchanges show in the exchanges, the \
-               status bar names it, and Esc or Stop stops its call. A call waits while a run, a \
-               dialog or a command of yours is going on. A window started with --demo doesn't \
+               status bar names it, and Esc or Stop stops its call. You come first: while the \
+               window waits for your answer (a script's form or question, a wait for a card), \
+               an agent's call that needs the card is told at once that it didn't start; while \
+               your run or command goes on, it waits up to 5 s, then is told the same. Its \
+               readers, exchanges and describe go meanwhile. A window started with --demo doesn't \
                serve agents, so that they stay on the card: apdustudio-cli mcp --demo serves an \
                agent on the simulated readers."),
             P("Commands that read go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET \

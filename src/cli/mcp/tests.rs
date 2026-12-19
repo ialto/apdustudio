@@ -663,6 +663,14 @@ fn the_agent_is_told_what_goes_without_approval() {
     assert!(default.contains(crate::mcp::ASKED), "{default}");
     assert!(default.contains("Test cards only"), "{default}");
     assert!(default.contains("ApduStudio stays generic"), "{default}");
+    // A call the window holds for the person is told why, at once or after 5 s.
+    assert!(
+        default.contains(
+            "A call that needs the card doesn't start while the window waits for \
+                          their answer"
+        ) && default.contains("it waits up to 5 seconds, then is told the same"),
+        "{default}"
+    );
 
     let all = served(true, &[], false);
     assert!(!all.contains(refused), "{all}");

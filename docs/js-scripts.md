@@ -574,7 +574,10 @@ The whole design, with these differences.
 - In the window, the agent has a session of its own, whose engine isn't the console's: the
   person's variables and the agent's stay apart. The window lends it its service and connection
   on the reader thread for each call; a `connect` or `disconnect` of the agent's is the
-  window's. A call waits until the window is free: no run, dialog or command of the person's.
+  window's. The person comes first: while the window waits for their answer (a script's form
+  or question, a wait for a card), a call that needs the card is answered at once that it
+  didn't start; while their run or command goes on, it waits up to 5 seconds, then is answered
+  the same. `readers`, `exchanges`, `describe` and `reference` go meanwhile.
 - The tools use the window's library folders and decoders there; `apdustudio-cli mcp`'s options
   (`--lib`, `--allow-read`...) apply without the window only.
 - The agent's scripts ask no question, in the window either: `params` gives the values and the

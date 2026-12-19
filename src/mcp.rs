@@ -29,7 +29,7 @@ const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 /// becomes of a command that doesn't only read, as the server was started: `Tools::guard`)
 /// after the reading commands.
 pub fn instructions(guard: &str) -> String {
-    format!("{ABOUT} {guard}{LIBRARIES}")
+    format!("{ABOUT} {guard}{LIBRARIES}{WINDOW}")
 }
 
 /// The instructions up to the rule of the commands that don't only read.
@@ -59,6 +59,15 @@ ApduStudio stays generic: what a family of cards needs (GlobalPlatform, Calypso,
 in JavaScript libraries, in the person's library folders. Use them with import() in eval, or \
 in scripts you run. The API's declarations, with a word on each function: the reference tool; \
 the reference with examples: docs/js-api.md in https://github.com/ialto/apdustudio.";
+
+/// The instructions' end: the person comes first in the window.
+const WINDOW: &str = "
+
+With ApduStudio's window open, your calls go through it, beside the person. A call that needs \
+the card doesn't start while the window waits for their answer (a script's form or question, \
+a wait for a card): it is told so at once. While their run or command goes on, it waits up to \
+5 seconds, then is told the same. Call again once they are done; readers, exchanges, describe \
+and reference answer meanwhile.";
 
 /// A tool's answer.
 #[derive(Clone, Debug, Default, PartialEq)]

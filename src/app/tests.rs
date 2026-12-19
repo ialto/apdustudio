@@ -4019,3 +4019,200 @@ fn recent_scripts_are_kept_and_opened_again() {
     assert_eq!(kept.recent, vec![one]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------------------------------- agents' calls while the person is busy
+
+/// What the window answers an agent's call that didn't start while it waits for the person.
+fn waits_for_the_person(what: &str, tool: &str) -> String {
+    format!(
+        "ApduStudio's window waits for the person: {what}. Your {tool} didn't start: call it \
+         again once they have answered; readers, exchanges and describe answer meanwhile."
+    )
+}
+
+/// About only shows: an agent's call goes while it is open, and the approval the call asks
+/// shows in front of it.
+#[test]
+fn an_agent_s_call_goes_while_about_is_open_and_its_approval_shows_first() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    f.answer(&VERIFY, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    a.dialogs.push_back(dialogs::Dialog::About);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": scenario::hex_spaced(&VERIFY) }),
+    );
+    // `approve` takes the approval from the front.
+    assert_eq!(approve(&mut a, true, false), vec![VERIFY.to_vec()]);
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        matches!(a.dialogs.front(), Some(dialogs::Dialog::About)),
+        "About is still open"
+    );
+}
+
+/// While a run's form waits for the person, an agent's call that needs the card is answered at
+/// once that it didn't start, and why, and the person is told in the exchanges; nothing is
+/// sent. `readers` and `exchanges` go all the same, leaving the status bar as it was. Once the
+/// form is answered and the run ended, the call goes.
+#[test]
+fn an_agent_s_call_is_answered_at_once_while_a_run_s_form_waits_for_the_person() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let mut a = connected(&f);
+    let p = js_script(
+        "agent-form",
+        r#"
+import { reader } from "apdustudio";
+export const params = { code: { label: "Code", type: "text", default: "" } };
+export default function () { reader().send("00 84 00 00 08").expect("90 00"); }
+"#,
+    );
+    a.open_path(p);
+    a.start_js_run();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matches!(a.dialogs.front(), Some(dialogs::Dialog::Form { .. })) {
+        assert!(
+            Instant::now() < end,
+            "the run asked no parameters: {}",
+            a.status
+        );
+        a.step_js(false);
+        a.settle();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let before = transmits(&f);
+    let t = Instant::now();
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "at once: {:?}",
+        t.elapsed()
+    );
+    assert!(r.error);
+    assert_eq!(
+        r.text,
+        waits_for_the_person("their script's form of parameters is open", "send")
+    );
+    assert_eq!(
+        last_note(&a),
+        "Test Agent: send 00 84 00 00 08\nNot started, as the window waits for you: it is told \
+         to call again."
+    );
+    assert_eq!(transmits(&f), before, "nothing was sent");
+    // What needs no card goes, beside the form; the status bar stays the person's.
+    let status = a.status.clone();
+    let r = agent(&mut a, "readers", serde_json::json!({}));
+    assert!(!r.error && r.text.contains(READER), "{}", r.text);
+    let r = agent(&mut a, "exchanges", serde_json::json!({}));
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(a.status, status);
+    assert!(a.running, "the run goes on");
+    // The form's Cancel ends the run; then the call goes.
+    let Some(dialogs::Dialog::Form {
+        fields,
+        texts,
+        reply,
+        ..
+    }) = a.dialogs.pop_front()
+    else {
+        panic!("the form is open");
+    };
+    a.form_answered(fields, texts, reply, false);
+    while a.running {
+        assert!(Instant::now() < end, "the run never ended: {}", a.status);
+        a.step_js(false);
+        a.settle();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 84 00 00 08" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(transmits(&f), before + 1);
+}
+
+/// Connect waiting for a card waits for the person to put it in: an agent's call that needs
+/// the card is answered at once.
+#[test]
+fn an_agent_s_call_is_answered_at_once_while_connect_waits_for_a_card() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.set_card(None);
+    let mut a = app_with(&f);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.waiting.is_some());
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": READER }));
+    assert!(r.error);
+    assert_eq!(
+        r.text,
+        waits_for_the_person("Connect waits for a card in Test Reader 0", "connect")
+    );
+    assert!(a.waiting.is_some(), "the window still waits");
+}
+
+/// A command of the person's that the reader takes a while to answer: an agent's call waits
+/// for it, then goes. One that still goes on after `AGENT_WAIT`: the call is answered that
+/// the window is busy, and the person is told.
+#[test]
+fn an_agent_s_call_waits_for_the_person_s_command_then_goes_or_is_told() {
+    use super::agent::AGENT_WAIT;
+    let f = hanging_reader();
+    let mut a = connected(&f);
+    a.command_text = scenario::hex_spaced(&HANGS);
+    a.do_transmit();
+    assert!(a.worker.busy(), "the person's command is on its way");
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": "00 84 00 00 08" }));
+    for _ in 0..20 {
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rx.try_recv().is_err(), "the call waits");
+    assert!(a.agent_busy().is_none());
+    f.release();
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("01 02 03 04 05 06 07 08"), "{}", r.text);
+
+    // The person's command still goes on after AGENT_WAIT.
+    f.hang_on(&HANGS);
+    a.settle();
+    a.command_text = scenario::hex_spaced(&HANGS);
+    a.do_transmit();
+    let rx = a.agent_test_call("connect", serde_json::json!({ "reader": READER }));
+    a.pump();
+    a.serve_agents();
+    assert!(rx.try_recv().is_err(), "the call waits");
+    a.agent_test_wait(AGENT_WAIT);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error);
+    assert_eq!(
+        r.text,
+        "ApduStudio's window is busy: their command or connection on Test Reader 0 still went \
+         on after 5 s. Your connect didn't start: call it again once it ends; readers, \
+         exchanges and describe answer meanwhile."
+    );
+    assert_eq!(
+        last_note(&a),
+        "Test Agent: connect Test Reader 0\nNot started, as your command or connection on Test \
+         Reader 0 still went on after 5 s: it is told to call again."
+    );
+    f.release();
+    a.settle();
+    assert!(a.card_open, "{}", a.status);
+}

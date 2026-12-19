@@ -88,6 +88,34 @@ impl Dialog {
     pub(super) fn is_agent(&self) -> bool {
         matches!(self, Dialog::Agent(_))
     }
+
+    /// What the dialog waits for the person to answer, as an agent whose call it holds is
+    /// told; None for About, which only shows and holds no call.
+    pub(super) fn asks(&self) -> Option<String> {
+        Some(match self {
+            Dialog::About => return None,
+            Dialog::Confirm { what, .. } => match what {
+                Confirm::ContinueLog => {
+                    "they are asked whether to continue the log file or start it again"
+                }
+                Confirm::OpenDiscarding => {
+                    "they are asked whether to drop the script's unsaved changes"
+                }
+                Confirm::QuitDiscarding => "they are asked whether to close the window",
+            }
+            .to_string(),
+            Dialog::Form {
+                reply: FormReply::Params(_),
+                ..
+            } => "their script's form of parameters is open".to_string(),
+            Dialog::Form { .. } => "their script asks them a question".to_string(),
+            Dialog::Allow { write, .. } => format!(
+                "their script asks whether it may {} a file",
+                if *write { "write" } else { "read" }
+            ),
+            Dialog::Agent(_) => "an agent's command waits for their approval".to_string(),
+        })
+    }
 }
 
 /// What the person did in the dialog shown this frame.
