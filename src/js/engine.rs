@@ -199,8 +199,12 @@ pub struct Console {
 }
 
 impl Console {
-    /// Evaluates `code`; false when the engine has ended.
+    /// Evaluates `code`, once the entry before is evaluated; false when the engine has ended.
+    /// A stop from now on ends this entry, even one that comes before the engine reaches it.
     pub fn eval(&self, code: &str) -> bool {
+        // Cleared here, not on the engine's thread: there it would forget a stop that came
+        // while the engine was still starting (Esc at once, on the first entry).
+        self.handle.stop.store(false, Ordering::Relaxed);
         self.input.send(code.to_string()).is_ok()
     }
 }
@@ -262,7 +266,14 @@ fn console_loop(
     stop: Arc<AtomicBool>,
     entries: Receiver<String>,
 ) -> End {
-    let (_rt, ctx, places) = match engine(base, opts, &stop, None) {
+    // The setup is ours and short: a stop that comes meanwhile is for the first entry, which
+    // `ready` waits for.
+    let ready = Arc::new(AtomicBool::new(false));
+    let interrupt = {
+        let (stop, ready) = (stop.clone(), ready.clone());
+        move || ready.load(Ordering::Relaxed) && stop.load(Ordering::Relaxed)
+    };
+    let (_rt, ctx, places) = match engine(base, opts, interrupt) {
         Ok(e) => e,
         Err(why) => return End::NotStarted(why),
     };
@@ -292,10 +303,11 @@ fn console_loop(
             Ok(f) => f,
             Err(e) => return failure(&ctx, e),
         };
+        ready.store(true, Ordering::Relaxed);
         let name = base.to_string_lossy().into_owned();
+        // A stop ends the entry it came for, not the console: `Console::eval` clears it
+        // before each entry.
         while let Ok(code) = entries.recv() {
-            // A Stop ends the entry it came in, not the console.
-            stop.store(false, Ordering::Relaxed);
             let value = evaluate(&ctx, &code, &name, &result);
             if tx.send(Request::Evaluated(value)).is_err() {
                 break;
@@ -647,23 +659,17 @@ impl Loader for Modules {
 }
 
 /// An engine for the script `path` (its folder, its imports): the runtime, its context, and
-/// the places the script may read and write. It stops when `stop` is set, or at `deadline`.
+/// the places the script may read and write. It stops once `interrupt` says so.
 fn engine(
     path: &Path,
     opts: &Options,
-    stop: &Arc<AtomicBool>,
-    deadline: Option<Instant>,
+    interrupt: impl FnMut() -> bool + Send + 'static,
 ) -> Result<(Runtime, Context, Places), String> {
     let cant = |e: rquickjs::Error| format!("the JavaScript engine can't start: {e}");
     let rt = Runtime::new().map_err(cant)?;
     rt.set_memory_limit(opts.memory);
     rt.set_max_stack_size(JS_STACK);
-    {
-        let stop = stop.clone();
-        rt.set_interrupt_handler(Some(Box::new(move || {
-            stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d)
-        })));
-    }
+    rt.set_interrupt_handler(Some(Box::new(interrupt)));
     let mut places = Places::new(path, &opts.libs, opts.out.as_deref());
     for p in &opts.allow_read {
         places.grant(false, p);
@@ -684,7 +690,11 @@ fn engine(
 /// Runs the script on this thread: loads it, asks its parameters, calls its function.
 fn run(path: &Path, opts: &Options, tx: SyncSender<Request>, stop: Arc<AtomicBool>) -> End {
     let deadline = opts.timeout.and_then(|t| Instant::now().checked_add(t));
-    let (_rt, ctx, places) = match engine(path, opts, &stop, deadline) {
+    let interrupt = {
+        let stop = stop.clone();
+        move || stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d)
+    };
+    let (_rt, ctx, places) = match engine(path, opts, interrupt) {
         Ok(e) => e,
         Err(why) => return End::NotStarted(why),
     };

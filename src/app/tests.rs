@@ -3459,7 +3459,7 @@ fn esc_stops_the_agent_s_call() {
         assert!(Instant::now() < end);
         a.serve_agents();
     }
-    std::thread::sleep(Duration::from_millis(50));
+    // At once: the console's engine may still be starting, and the stop waits for the entry.
     a.stop_agent();
     let r = agent_reply(&mut a, &rx);
     assert!(r.error, "{}", r.text);

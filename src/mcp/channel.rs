@@ -499,17 +499,20 @@ mod tests {
 
     #[test]
     fn a_side_sees_when_the_other_closes() {
+        use std::time::{Duration, Instant};
         let name = format!("{}-closed-{}", default_name(), std::process::id());
         let (tx, rx) = std::sync::mpsc::channel();
+        let (seen, read) = std::sync::mpsc::channel();
         listen(&name, move |mut s| {
-            let tx = tx.clone();
+            let (tx, seen) = (tx.clone(), seen.clone());
             std::thread::spawn(move || {
                 let _ = s.receive();
                 // Waits to answer, as the window does during an approval.
                 let open = !s.closed();
-                let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !s.closed() && std::time::Instant::now() < end {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                let _ = seen.send(());
+                let end = Instant::now() + Duration::from_secs(10);
+                while !s.closed() && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 let _ = tx.send((open, s.closed()));
             });
@@ -517,11 +520,13 @@ mod tests {
         .expect("the channel is free");
         let mut c = connect(&name).expect("connects");
         c.send(&json!({ "call": 1 })).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The client goes once the window has its call, however long that takes: a client gone
+        // before the window takes the connection is never seen (on Windows, ConnectNamedPipe
+        // then fails).
+        read.recv_timeout(Duration::from_secs(20))
+            .expect("the window reads the call");
         drop(c);
-        let (open, closed) = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("an answer");
+        let (open, closed) = rx.recv_timeout(Duration::from_secs(20)).expect("an answer");
         assert!(open, "open while the client waits");
         assert!(closed, "closed once the client is gone");
     }

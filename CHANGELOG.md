@@ -20,6 +20,10 @@ major number.
 
 ### Fixed
 
+- A stop that came while the JavaScript console's engine was starting was forgotten: Esc at once
+  on the session's first entry, or an agent's `eval` cancelled as soon as it came, left a loop
+  running for good. The stop now ends the entry it came for, whenever it comes.
+
 - An agent's call through the window waited for the person without a limit or a word: behind a
   script's form, a dialog, even About, the agent heard nothing for minutes. Now:
   - while the window waits for the person's answer (a script's form or question, a wait for a

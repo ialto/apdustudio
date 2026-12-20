@@ -1477,3 +1477,48 @@ fn the_console_keeps_its_variables_and_reaches_the_card() {
     assert_eq!(eval("n"), some("6"));
     assert!(host.log.contains("seen 0A 0B"), "{}", host.log);
 }
+
+/// A stop that comes before the console's engine reaches the entry, while it still starts
+/// (Esc at once on the first entry, an agent's call cancelled), ends that entry all the same.
+#[test]
+fn a_stop_that_comes_before_the_console_s_entry_starts_ends_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+    let dir = folder("console-early-stop");
+    let f = card();
+    let mut host = test_host(&f, 1);
+    let c = engine::console(&dir, Options::default());
+    assert!(c.eval("for (;;) {}"));
+    c.handle.stop();
+    // A stop forgotten would leave the loop running: a second one, after 10 s, ends it and
+    // fails the test.
+    let late = Arc::new(AtomicBool::new(false));
+    let (again, flag) = (c.handle.stopper(), late.clone());
+    let (done, waited) = mpsc::channel::<()>();
+    let t = std::thread::spawn(move || {
+        if waited.recv_timeout(Duration::from_secs(10)).is_err() {
+            flag.store(true, Ordering::Relaxed);
+            again();
+        }
+    });
+    let mut eval = |code: Option<&str>| {
+        if let Some(code) = code {
+            assert!(c.eval(code));
+        }
+        match host::serve_until(&c.handle.requests, &mut host) {
+            host::Served::Evaluated(v) => v,
+            host::Served::Finished(end) => panic!("the console ended: {end:?}"),
+        }
+    };
+    let stopped = eval(None);
+    let _ = done.send(());
+    t.join().unwrap();
+    assert!(
+        !late.load(Ordering::Relaxed),
+        "the early stop was forgotten"
+    );
+    assert!(stopped.is_err(), "{stopped:?}");
+    // The stop was for that entry: the next one runs.
+    assert_eq!(eval(Some("6 * 7")), Ok(Some("42".to_string())));
+}
