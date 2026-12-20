@@ -296,10 +296,11 @@ impl ApduStudio {
     }
 
     /// Watches the selected reader: asks the reader thread for its state every 250 ms while
-    /// waiting for a card, else every 500 ms, and never while another job is out. A card put in
-    /// or taken out is noted (`observed`); a state that can't be read (Windows' while a Direct
-    /// connection holds the reader) tells nothing. Returns true, while waiting, once a card was
-    /// found.
+    /// waiting for a card, else every 500 ms, and never while another job is out (a run's
+    /// command included: a run looks between two of its commands, and while it waits on the
+    /// person). A card put in or taken out is noted (`observed`); a state that can't be read
+    /// (Windows' while a Direct connection holds the reader) tells nothing. Returns true, while
+    /// waiting, once a card was found.
     pub(in crate::app) fn watch_reader(&mut self) -> bool {
         if std::mem::take(&mut self.card_seen) {
             return true;
@@ -316,8 +317,8 @@ impl ApduStudio {
             return false;
         };
         // Quiet: polling must not grey the controls each time. Only one poll is out at a time,
-        // and none while an action of the person's is running.
-        if due && self.service && !self.running && !self.worker.has_pending() {
+        // and none while a job is out: the person's, or a run's command.
+        if due && self.service && !self.worker.has_pending() {
             self.last_presence_check = Some(Instant::now());
             let reader = name.clone();
             // The late answers to take: those of the commands the person stopped waiting for.

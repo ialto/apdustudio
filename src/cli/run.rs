@@ -448,7 +448,8 @@ pub(super) fn run_apdu_on(
         let step = run.step(&sc.commands, Some(link.as_mut()), settings, &mut log);
         let mut notes: Vec<(String, String)> = Vec::new();
         // The registered decoders' trees: in the report under the exchange (the run's last
-        // command, after a failed VERIFY, has its summary already: JSON only).
+        // command, after a failed VERIFY or a lost connection, has its summary already: JSON
+        // only).
         let decoded = match (&step, decoding.as_mut()) {
             (
                 Step::Command { done, .. }
@@ -711,7 +712,8 @@ pub(super) fn run_js_on<'a, 'i>(
         ]);
     }
     let stopped = match &end {
-        // A .apdu run stops itself on a failed VERIFY: the summary says why.
+        // A .apdu run stops itself on a failed VERIFY or a lost connection: the summary says
+        // why.
         End::Done => summary.stopped.clone(),
         End::NotStarted(why) => Some(why.clone()),
         End::Stopped if cancel.is_some() => Some(CANCELLED.to_string()),

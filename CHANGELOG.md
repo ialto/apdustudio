@@ -20,6 +20,15 @@ major number.
 
 ### Fixed
 
+- A run went on after its connection was lost. With the card taken out during a loop, each
+  command that followed failed at once with `SCARD_W_REMOVED_CARD`, hundreds of them, and the
+  window told the card's leaving only once the run was over. A run now stops at the first command
+  whose error ends the connection: the card taken out, reset or left without power, the reader or
+  the smart card service gone, the system shutting down or logging off. The report says why and
+  to connect again; in the window, Reconnect, then Run again. The window now looks at the reader
+  during a run too, between its commands and while a script's form waits on the person, so a
+  card taken out is noted where it happened. A JavaScript script already stopped at that command,
+  unless it caught the `ExchangeError`.
 - A stop that came while the JavaScript console's engine was starting was forgotten: Esc at once
   on the session's first entry, or an agent's `eval` cancelled as soon as it came, left a loop
   running for good. The stop now ends the entry it came for, whenever it comes.

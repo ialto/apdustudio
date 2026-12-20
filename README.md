@@ -155,8 +155,9 @@ What changes from one system to another:
   connection and the card's ATR, and holds the readings: readers' state (up to 64 readers), card
   state, reader info (with or without a card: a direct connection is opened for it when none is
   open) and the contactless card's UID (PC/SC part 3 GET DATA). An empty reader is waited for; Cancel or Esc
-  stops waiting. Cards put in or taken out of the selected reader are noted in the exchanges;
-  taking out the connected card offers **Reconnect**, which connects again the same way.
+  stops waiting. Cards put in or taken out of the selected reader are noted in the exchanges,
+  during a run too, between its commands; taking out the connected card offers **Reconnect**,
+  which connects again the same way.
 - **Script** (left): **Open...** a script, or one of the last ones from the list beside it;
   the commands with their step, expected answer and last result; a command
   to the reader shows "reader" before it. Run, Step (sends the selected command, to the card or
@@ -248,6 +249,10 @@ expect: 90 00
   expects `63Cx`), else not `9000`. Whatever the command (a proprietary VERIFY, an
   authentication), an answer that counts tries, `63Cx` or `69 83`, stops it too unless the script
   expects it.
+- A command whose error ends the connection stops the run: each command after it would fail at
+  once. Such errors come when the card was taken out, reset or left without power, or when the
+  reader or the smart card service went away. Connect again
+  (**Reconnect** in the window), then run the script again.
 - A command with an expected answer passes when the answer matches, whatever its status word (a
   test that expects `6D00` and gets it passes). A card command without one should succeed, so
   its status word decides, by its ISO/IEC 7816-4 category:

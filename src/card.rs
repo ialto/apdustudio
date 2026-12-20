@@ -24,6 +24,37 @@ pub enum ExchangeError {
     Stalled { waited: Duration, earlier: bool },
 }
 
+impl ExchangeError {
+    /// The service's error, when it ended the connection: each command after it fails at once,
+    /// until the connection is made again. PC/SC gives these when the card was taken out, reset
+    /// (by another program, say) or left without power, when the reader or the service went
+    /// away, or the system ended the service's work (shutting down, logging off). An
+    /// unresponsive card and a failed talk with the service or the reader aren't clearly final:
+    /// left out.
+    pub fn ended(&self) -> Option<Error> {
+        use Error::*;
+        match self {
+            ExchangeError::Reader(e) => matches!(
+                e,
+                RemovedCard
+                    | ResetCard
+                    | UnpoweredCard
+                    | NoSmartcard
+                    | ReaderUnavailable
+                    | UnknownReader
+                    | NoReadersAvailable
+                    | InvalidHandle
+                    | NoService
+                    | ServiceStopped
+                    | Shutdown
+                    | SystemCancelled
+            )
+            .then_some(*e),
+            _ => None,
+        }
+    }
+}
+
 /// Why a command can't go out: no connection is open.
 pub const NO_CONNECTION: &str = "No card connection: connect first.";
 
@@ -364,6 +395,11 @@ pub const ESCAPE_HINT: &str = if cfg!(windows) {
 /// Most readers listed. The reader states are read in batches (`reader::STATUS_BATCH`), so
 /// this only bounds the list.
 pub const MAX_READERS: usize = 64;
+
+/// The PC/SC name of an error: "SCARD_E_TIMEOUT".
+pub(crate) fn error_code(e: Error) -> &'static str {
+    error_name(e).0
+}
 
 /// The PC/SC name of an error and what it means, in a few words.
 fn error_name(e: Error) -> (&'static str, &'static str) {

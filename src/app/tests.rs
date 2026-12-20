@@ -3696,8 +3696,8 @@ fn an_approval_offers_to_trust_what_a_library_declares() {
 // ------------------------------------------------------------ the card's errors
 
 /// A card taken out after the connection: a command and Card state fail with PC/SC's
-/// error and say to connect again; a run's commands fail one by one (the run goes on: Q13 of
-/// the audit, left as it is).
+/// error and say to connect again; a run stops at its first command. It used to go on, each
+/// command failing (Q13 of the audit, left as it was), until an end-to-end test saw 435 fail so.
 #[test]
 fn a_card_taken_out_fails_commands_and_says_to_connect_again() {
     let f = FakeSystem::with_card(READER, &ATR);
@@ -3722,7 +3722,10 @@ fn a_card_taken_out_fails_commands_and_says_to_connect_again() {
 
     a.scenario = script("step: a\ncard: 00A40000027F10\nstep: b\ncard: 00A40000027F10\n");
     run_to_end(&mut a);
-    assert_eq!(a.status, "Run finished: 0 passed, 2 failed.");
+    assert_eq!(
+        a.status,
+        "Run stopped, its connection lost: 0 passed, 1 failed. Reconnect, then Run again."
+    );
     assert_eq!(transmits(&f), 0, "nothing reached a card");
 
     // Connected again to the card put back, it answers.
@@ -4215,4 +4218,166 @@ fn an_agent_s_call_waits_for_the_person_s_command_then_goes_or_is_told() {
     f.release();
     a.settle();
     assert!(a.card_open, "{}", a.status);
+}
+
+// ------------------------------------------------------------ a run whose card leaves
+
+/// The run's entries since it started: an exchange by its answer's status word or its error, a
+/// note by its text.
+fn since_the_run(a: &ApduStudio) -> Vec<String> {
+    a.transcript
+        .entries()
+        .map(|e| match &e.body {
+            Body::Exchange { reply: Ok(r), .. } => {
+                format!("answer {}", scenario::hex_spaced(&r[r.len() - 2..]))
+            }
+            Body::Exchange { reply: Err(e), .. } => format!("error {e}"),
+            Body::Note { text, .. } => text.clone(),
+        })
+        .skip_while(|t| !t.starts_with("Run: "))
+        .collect()
+}
+
+/// The commands of the run that were answered.
+fn answered(a: &ApduStudio) -> usize {
+    since_the_run(a)
+        .iter()
+        .filter(|t| t.starts_with("answer "))
+        .count()
+}
+
+/// The demo's AID selected: the command the runs below send.
+const SELECT_DEMO: [u8; 11] = [
+    0x00, 0xA4, 0x04, 0x00, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01,
+];
+
+/// The card's leaving is told once, after the last command answered and before the one that
+/// failed (an iteration's end may come between): returns where that one is.
+fn told_before_the_failure(a: &ApduStudio) -> usize {
+    let run = since_the_run(a);
+    let removed = format!("Card removed from {}", a.reader_name());
+    let at = run.iter().position(|t| *t == removed);
+    let failed = run.iter().position(|t| t.starts_with("error "));
+    let (Some(at), Some(failed)) = (at, failed) else {
+        panic!("not told, or nothing failed: {run:?}");
+    };
+    assert!(at < failed, "{run:?}");
+    assert!(
+        !run[at..failed].iter().any(|t| t.starts_with("answer ")),
+        "{run:?}"
+    );
+    assert_eq!(run.iter().filter(|t| **t == removed).count(), 1, "{run:?}");
+    assert!(run[failed].contains("(SCARD_W_REMOVED_CARD"), "{run:?}");
+    failed
+}
+
+/// A `.apdu` run of 300 iterations on `a`'s connection, whose card `take_away` takes away
+/// after three: the run stops at the command that finds it gone, and tells its leaving before.
+fn a_run_whose_card_leaves(mut a: ApduStudio, take_away: &dyn Fn()) {
+    a.scenario = scenario::parse(&format!(
+        "apdustudio-script 1\ncard: {}\n",
+        scenario::hex_spaced(&SELECT_DEMO)
+    ))
+    .expect("a script");
+    a.reset_row_results();
+    a.repeat_count = "300".into();
+    a.start_run();
+    a.settle();
+    while answered(&a) < 3 {
+        assert!(a.running, "{}", a.status);
+        a.step_run(false);
+        a.settle();
+    }
+    take_away();
+    // A look is due.
+    a.last_presence_check = None;
+    for _ in 0..10 {
+        if !a.running {
+            break;
+        }
+        a.step_run(false);
+        a.settle();
+    }
+    assert!(!a.running, "the run went on: {}", a.status);
+    assert_eq!(
+        a.status,
+        "Run stopped, its connection lost: 3 passed, 1 failed. Reconnect, then Run again."
+    );
+    let run = since_the_run(&a);
+    let closing = &run[told_before_the_failure(&a) + 1..];
+    assert_eq!(closing.len(), 1, "{run:?}");
+    assert!(
+        closing[0].starts_with(
+            "Stopped: the connection to the card was lost (SCARD_W_REMOVED_CARD), and each \
+             command that follows would fail at once. Connect again, then run the script \
+             again.\nResult: 4 commands, 3 passed, 1 failed"
+        ),
+        "{}",
+        closing[0]
+    );
+    assert!(a.card_removed, "the connection is told lost");
+    assert!(
+        a.status.ends_with("Reconnect, then Run again."),
+        "{}",
+        a.status
+    );
+}
+
+/// A JavaScript run of 300 iterations on `a`'s connection, whose card `take_away` takes away
+/// after three: told before the command that fails, which ends the run (`ExchangeError`).
+fn a_javascript_run_whose_card_leaves(mut a: ApduStudio, name: &str, take_away: &dyn Fn()) {
+    let p = js_script(
+        name,
+        r#"
+import { reader } from "apdustudio";
+export default function () { reader().send("00A4040006F04150445501"); }
+"#,
+    );
+    a.open_path(p);
+    a.repeat_count = "300".into();
+    a.start_js_run();
+    let mut taken = false;
+    for _ in 0..4000 {
+        if !a.running {
+            break;
+        }
+        if !taken && answered(&a) >= 3 {
+            take_away();
+            a.last_presence_check = None;
+            taken = true;
+        }
+        a.step_js(false);
+        a.settle();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(taken && !a.running, "{}", a.status);
+    assert!(
+        a.status.starts_with("Run stopped: ExchangeError"),
+        "{}",
+        a.status
+    );
+    told_before_the_failure(&a);
+    let run = since_the_run(&a);
+    let errors = run.iter().filter(|t| t.starts_with("error ")).count();
+    assert_eq!(errors, 1, "{run:?}");
+}
+
+/// An end-to-end test: the card taken away at the 83rd of 300 iterations, the run went on,
+/// each of its 435 commands left failing at once with SCARD_W_REMOVED_CARD, and the exchanges
+/// told the card's leaving only after the run. A run looks at the reader between its commands
+/// now, so the leaving is told where it happened, and stops at the first command that finds
+/// the connection lost, saying to Reconnect; a JavaScript run looks before its commands too.
+#[test]
+fn a_run_stops_where_its_card_leaves_and_tells_it_there() {
+    for js in [false, true] {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+        let a = connected(&f);
+        let take_away = || f.set_card(None);
+        if js {
+            a_javascript_run_whose_card_leaves(a, "leaves-pcsc", &take_away);
+        } else {
+            a_run_whose_card_leaves(a, &take_away);
+        }
+    }
 }

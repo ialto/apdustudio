@@ -154,8 +154,12 @@ impl ApduStudio {
                 "Some answers weren't the expected ones: see the failed commands in the exchanges{log}."
             ));
         }
-        // The counts stay in the status line.
-        self.status = status;
+        // The counts stay in the status line, with what to do when the connection was lost.
+        self.status = if summary.lost_connection() {
+            format!("{status} Reconnect, then Run again.")
+        } else {
+            status
+        };
     }
 
     /// Runs the scenario's next commands, as many as fit in the frame's share
@@ -214,6 +218,10 @@ impl ApduStudio {
         if next < self.scenario.commands.len() {
             self.set_index(next);
         }
+        // A look at the reader between two commands, when one is due: a card taken out during
+        // the run is told where it happened, not once the run is over. The reader thread takes
+        // it before the command, and the window its answer.
+        self.watch_reader();
         let commands = Arc::clone(&self.run_commands);
         let settings = self.run_settings();
         self.worker.call(

@@ -106,6 +106,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "Before a run, the card's ATR is compared with the script's atr: line, if it has one. --expert skips this check.",
                 "A command holding a placeholder (<...>) is skipped and counts as failed.",
                 "A VERIFY (ISO 7816-4: interindustry class, INS 20 or 21) that fails stops the run, so a wrong PIN isn't presented again: failing means not the expected answer when the script gives one (a wrong-PIN test expects 63Cx), else not 9000. Whatever the command (a proprietary VERIFY, an authentication), an answer that counts tries, 63Cx or 69 83, stops it too unless the script expects it.",
+                "A command whose error ends the connection (the card taken out or reset, the reader gone) stops the run, as each command after it would fail at once: Reconnect, then Run again. A card taken out during a run is noted among its exchanges, where it happened.",
                 "At the end: the commands passed, with a warning and failed, and the time.",
             ]),
             H("Passed, warning, failed"),

@@ -50,6 +50,38 @@ fn stopped_by_counter(sw: &str) -> String {
          again, so the run can't block what it counts."
     )
 }
+
+/// Why a run stopped at a command whose connection ended (`ExchangeError::ended`): each
+/// command after it would fail at once, as PC/SC answers until the connection is made again.
+fn stopped_by_loss(e: crate::reader::Error) -> String {
+    format!(
+        "Stopped: the connection to the card was lost ({}), and each command that follows would \
+         fail at once. Connect again, then run the script again.",
+        card::error_code(e)
+    )
+}
+
+/// Why a `.apdu` run stops by itself, at the command that says so (`Run::command`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    /// A VERIFY failed.
+    Verify,
+    /// An unexpected answer counted a try: its status word ("63 C1").
+    Counter(String),
+    /// An error ended the connection.
+    Lost(crate::reader::Error),
+}
+
+impl Stop {
+    /// The report's line for it.
+    fn text(&self) -> String {
+        match self {
+            Stop::Verify => STOPPED_BY_VERIFY.to_string(),
+            Stop::Counter(sw) => stopped_by_counter(sw),
+            Stop::Lost(e) => stopped_by_loss(*e),
+        }
+    }
+}
 /// Why a command holding a placeholder isn't sent.
 pub const PLACEHOLDER: &str = "it holds a placeholder (<...>): fill it in first";
 
@@ -257,6 +289,15 @@ pub struct Summary {
     pub checks_failed: u32,
     /// Why the run stopped before its end, when it did.
     pub stopped: Option<String>,
+    /// The error that ended the connection, when the run stopped at it.
+    pub lost: Option<crate::reader::Error>,
+}
+
+impl Summary {
+    /// The run stopped as its connection ended: the card taken out, say.
+    pub fn lost_connection(&self) -> bool {
+        self.lost.is_some()
+    }
 }
 
 /// What one step did.
@@ -394,8 +435,12 @@ impl Run {
         };
         let (done, stop) = self.command(idx, cmd, link, settings, log);
         self.index += 1;
-        if let Some(msg) = stop {
-            let summary = self.summary(&msg, settings, log);
+        if let Some(stop) = stop {
+            let lost = match stop {
+                Stop::Lost(e) => Some(e),
+                _ => None,
+            };
+            let summary = self.summary(&stop.text(), lost, settings, log);
             return Step::Finished {
                 status: Self::finished_status(&summary),
                 summary,
@@ -416,8 +461,9 @@ impl Run {
 
     /// Runs one command, number `idx + 1` in the report: sends it to the card or the reader,
     /// compares its answer, judges, counts and reports it. Returns what happened and, after a
-    /// failed VERIFY or an unexpected answer that counts tries, why the run should stop (a
-    /// `.apdu` run stops; a JavaScript script decides for itself).
+    /// failed VERIFY, an unexpected answer that counts tries or an error that ended the
+    /// connection, why the run should stop (a `.apdu` run stops; a JavaScript script decides
+    /// for itself).
     pub fn command(
         &mut self,
         idx: usize,
@@ -425,7 +471,7 @@ impl Run {
         link: Option<&mut dyn CardLink>,
         settings: Settings,
         log: &mut dyn FnMut(&str),
-    ) -> (Done, Option<String>) {
+    ) -> (Done, Option<Stop>) {
         let mut block = match cmd.description.trim() {
             "" => format!("[{}]\n", idx + 1),
             d => format!("[{}] {d}\n", idx + 1),
@@ -555,16 +601,20 @@ impl Run {
                                 _ => false,
                             };
                         if verify && unexpected {
-                            stop = Some(STOPPED_BY_VERIFY.to_string());
+                            stop = Some(Stop::Verify);
                         } else if counted && unexpected {
-                            stop = Some(stopped_by_counter(&scenario::hex_spaced(
-                                &resp[resp.len() - 2..],
-                            )));
+                            stop =
+                                Some(Stop::Counter(scenario::hex_spaced(&resp[resp.len() - 2..])));
                         }
                         Ok((resp, d))
                     }
                     Err(e) => {
                         ok = false;
+                        // Each command after it would fail at once, until the connection is
+                        // made again: 435 did, at once, after a card was taken away.
+                        if let Some(code) = e.ended() {
+                            stop = Some(Stop::Lost(code));
+                        }
                         let e = e.to_string().replace('\n', " ");
                         block.push_str(&row("failed", &e));
                         Err(e)
@@ -702,7 +752,7 @@ impl Run {
 
     /// Ends the run now, saying why in the report (`STOPPED_BY_USER`).
     pub fn stop(&mut self, why: &str, settings: Settings, log: &mut dyn FnMut(&str)) -> Summary {
-        self.summary(why, settings, log)
+        self.summary(why, None, settings, log)
     }
 
     /// Ends the iteration: reports its time, then starts the next one or ends the run. `step`
@@ -718,7 +768,7 @@ impl Run {
             self.iteration, self.iterations
         );
         if self.iteration >= self.iterations {
-            let summary = self.summary("", settings, log);
+            let summary = self.summary("", None, settings, log);
             return Step::Finished {
                 status: Self::finished_status(&summary),
                 summary,
@@ -747,13 +797,26 @@ impl Run {
             (0, 0) => String::new(),
             (p, f) => format!("; checks: {p} passed, {f} failed"),
         };
+        let head = if s.lost_connection() {
+            "Run stopped, its connection lost"
+        } else {
+            "Run finished"
+        };
         format!(
-            "Run finished: {}{checks}.",
+            "{head}: {}{checks}.",
             Self::counts(s.passed, s.warnings, s.failed)
         )
     }
 
-    fn summary(&mut self, why: &str, settings: Settings, log: &mut dyn FnMut(&str)) -> Summary {
+    /// Ends the run: why it stopped (empty when it ran to its end), and the error that ended
+    /// its connection when that stopped it.
+    fn summary(
+        &mut self,
+        why: &str,
+        lost: Option<crate::reader::Error>,
+        settings: Settings,
+        log: &mut dyn FnMut(&str),
+    ) -> Summary {
         let total = self.all_start.elapsed();
         let done_iters = self.iteration.min(self.iterations).max(1);
         let mut closing = String::from("\n");
@@ -792,6 +855,7 @@ impl Run {
             checks_passed: self.checks_passed,
             checks_failed: self.checks_failed,
             stopped: (!why.is_empty()).then(|| why.to_string()),
+            lost,
         }
     }
 }
@@ -959,6 +1023,10 @@ mod tests {
         assert_eq!(transmits(&f), vec![verify.to_vec()]);
         assert_eq!(steps.len(), 1);
         assert!(s.closing.contains(STOPPED_BY_VERIFY), "{}", s.report);
+        assert!(
+            !s.lost_connection(),
+            "a VERIFY's stop isn't a lost connection"
+        );
         assert_eq!(
             (s.passed, s.warnings, s.failed),
             (0, 1, 0),
@@ -1141,6 +1209,80 @@ mod tests {
              card    00 84 00 00 08\n    answer  01 02 03 04 05 06 07 08 90 00\n\n\
              Result: 1 command, 1 passed, 0 failed\n"
         );
+    }
+
+    /// An end-to-end test: the card taken away at the 83rd of 300 iterations, each of the run's
+    /// 435 commands left failed at once with SCARD_W_REMOVED_CARD, as PC/SC answers once a
+    /// connection's card went out, even once it is back. The run stops at the first.
+    #[test]
+    fn a_connection_that_ends_stops_the_run() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&CHALLENGE, &RANDOM);
+        let sc = script("card: 0084000008\ncard: 0084000008\n");
+        let mut l = link(&f);
+        let (mut run, _) = Run::start("t.apdu", 300);
+        for _ in 0..3 {
+            run.step(&sc.commands, Some(l.as_mut()), SETTINGS, &mut |_| {});
+        }
+        f.set_card(None);
+        f.set_card(Some(crate::reader::fake::FakeCard {
+            atr: ATR.to_vec(),
+            protocol: crate::reader::Protocol::T1,
+        }));
+        let step = run.step(&sc.commands, Some(l.as_mut()), SETTINGS, &mut |_| {});
+        let Step::Finished {
+            status,
+            summary: s,
+            last: Some(done),
+        } = step
+        else {
+            panic!("the run went on: {step:?}");
+        };
+        assert_eq!(done.mark, Mark::Failed);
+        assert_eq!(transmits(&f).len(), 2, "nothing reached the card after");
+        assert_eq!((s.passed, s.failed), (2, 1));
+        assert!(s.lost_connection());
+        assert_eq!(s.lost, Some(crate::reader::Error::RemovedCard));
+        assert_eq!(
+            s.stopped.as_deref(),
+            Some(
+                "Stopped: the connection to the card was lost (SCARD_W_REMOVED_CARD), and each \
+                 command that follows would fail at once. Connect again, then run the script \
+                 again."
+            )
+        );
+        assert!(s
+            .report
+            .contains("    failed  The card was taken out (SCARD_W_REMOVED_CARD"));
+        assert_eq!(
+            status,
+            "Run stopped, its connection lost: 2 passed, 1 failed."
+        );
+        // What ends a connection, and what doesn't: a card that lost data, or took too long,
+        // may answer the next command.
+        use crate::reader::Error;
+        use card::ExchangeError::Reader;
+        for e in [
+            Error::RemovedCard,
+            Error::ResetCard,
+            Error::NoSmartcard,
+            Error::ReaderUnavailable,
+            Error::ServiceStopped,
+            Error::Shutdown,
+            Error::SystemCancelled,
+        ] {
+            assert_eq!(Reader(e).ended(), Some(e));
+        }
+        for e in [
+            Error::CommDataLost,
+            Error::Timeout,
+            Error::SharingViolation,
+            Error::UnresponsiveCard,
+            Error::CommError,
+        ] {
+            assert_eq!(Reader(e).ended(), None, "{e:?}");
+        }
+        assert_eq!(card::ExchangeError::NoCard.ended(), None);
     }
 
     #[test]

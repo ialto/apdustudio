@@ -381,6 +381,9 @@ impl ApduStudio {
             return;
         };
         r.waiting = true;
+        // A look at the reader before the command, when one is due, as between a `.apdu`
+        // run's commands: a card taken out is told where it happened.
+        self.watch_reader();
         self.worker.call(
             move |d| {
                 let mut lines: Vec<String> = Vec::new();

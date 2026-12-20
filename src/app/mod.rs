@@ -741,7 +741,8 @@ impl ApduStudio {
         if self.waiting.is_some() {
             self.wait_for_card();
             ctx.request_repaint_after(actions::WAIT_POLL);
-        } else if self.service && self.reader.is_some() && !self.running {
+        } else if self.service && self.reader.is_some() {
+            // During a run too: a card that leaves while a form waits on the person is told.
             self.watch_reader();
             ctx.request_repaint_after(actions::WATCH_POLL);
         }
