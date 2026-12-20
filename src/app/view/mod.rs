@@ -10,7 +10,7 @@ use egui::{
     Stroke, TextFormat, TextStyle, Ui, Vec2,
 };
 
-use crate::app::transcript::{clock, exchange_label, hex, Body, Entry, Level, Verdict};
+use crate::app::transcript::{day_lines, exchange_label, hex, Body, Entry, Level, Verdict};
 use crate::app::widgets::{dot, Palette};
 use crate::app::{ApduStudio, DISPS, PROTOS, SHARES};
 

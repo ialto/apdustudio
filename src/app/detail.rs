@@ -9,7 +9,7 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, Id, Layout, RichText, TextStyle, Ui};
 
-use super::transcript::{clock, exchange_label, hex, Body, Channel, Decoded, Entry, Verdict};
+use super::transcript::{exchange_label, hex, Body, Channel, Decoded, Entry, Verdict};
 use super::widgets::{copy_button, Palette};
 use super::ApduStudio;
 use crate::decode::{self, Field, Span};
@@ -28,7 +28,9 @@ impl ApduStudio {
         let mut to_script = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Detail").strong());
-            ui.label(RichText::new(clock(e.at)).color(p.weak).monospace());
+            // The day on hover: the list says it once a day.
+            ui.label(RichText::new(e.at.time()).color(p.weak).monospace())
+                .on_hover_text(e.at.day_line());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Close").clicked() {
                     close = true;
@@ -674,7 +676,7 @@ mod tests {
     fn entry(body: Body) -> Entry {
         Entry {
             id: 1,
-            at: std::time::Duration::ZERO,
+            at: crate::app::local_time::tests::sunday(),
             body,
         }
     }

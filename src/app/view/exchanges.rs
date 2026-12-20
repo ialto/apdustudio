@@ -90,9 +90,12 @@ impl ApduStudio {
             .entries()
             .filter(|e| filter.matches(e))
             .collect();
+        // A line with the day above the first entry shown of each day.
+        let days = day_lines(&shown);
         let heights: Vec<f32> = shown
             .iter()
-            .map(|e| entry_lines(e) as f32 * line_h + gap)
+            .zip(&days)
+            .map(|(e, day)| (entry_lines(e) + usize::from(day.is_some())) as f32 * line_h + gap)
             .collect();
         let total: f32 = heights.iter().sum();
         let mut clicked = None;
@@ -105,7 +108,12 @@ impl ApduStudio {
                 let origin = ui.min_rect().min;
                 let width = ui.available_width();
                 let mut y = 0.0;
-                for (e, h) in shown.iter().copied().zip(heights.iter().copied()) {
+                for ((e, h), day) in shown
+                    .iter()
+                    .copied()
+                    .zip(heights.iter().copied())
+                    .zip(&days)
+                {
                     if y + h < viewport.min.y {
                         y += h;
                         continue;
@@ -113,7 +121,15 @@ impl ApduStudio {
                     if y > viewport.max.y {
                         break;
                     }
-                    let rect = Rect::from_min_size(origin + Vec2::new(0.0, y), Vec2::new(width, h));
+                    let mut rect =
+                        Rect::from_min_size(origin + Vec2::new(0.0, y), Vec2::new(width, h));
+                    if let Some(day) = day {
+                        let job = line_job(&[(day, p.weak)], &font);
+                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                        ui.painter()
+                            .galley(rect.min + Vec2::new(6.0, 3.0), g, p.weak);
+                        rect.min.y += line_h;
+                    }
                     // A note with nothing to decode would show its own text again: not selectable.
                     let sense = if e.body.has_detail() {
                         Sense::click()
@@ -148,7 +164,7 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
     let painter = ui.painter_at(rect);
     let x = rect.left() + 6.0;
     let y = rect.top() + 3.0;
-    let time = clock(e.at);
+    let time = e.at.time();
     let indent = " ".repeat(time.len() + 2);
     match &e.body {
         Body::Note { level, text, .. } => {

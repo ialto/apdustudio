@@ -6,8 +6,9 @@
 //! written apart from it (`journal`).
 
 use std::collections::{HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use super::local_time::Stamp;
 use crate::decode;
 use crate::js::host::View;
 
@@ -109,13 +110,13 @@ impl Body {
 pub(super) struct Entry {
     /// Unique in the session, never reused: selection follows it.
     pub(super) id: u64,
-    /// Time since the session started.
-    pub(super) at: Duration,
+    /// When it came, by the clock on the wall: its time of day is shown, and a line with its
+    /// day before the first entry of each day (`day_lines`).
+    pub(super) at: Stamp,
     pub(super) body: Body,
 }
 
 pub(super) struct Transcript {
-    start: Instant,
     entries: VecDeque<Entry>,
     next_id: u64,
     /// The entry shown in detail.
@@ -130,7 +131,6 @@ pub(super) struct Transcript {
 impl Transcript {
     pub(super) fn new() -> Self {
         Transcript {
-            start: Instant::now(),
             entries: VecDeque::new(),
             next_id: 0,
             selected: None,
@@ -147,7 +147,7 @@ impl Transcript {
         }
         self.entries.push_back(Entry {
             id,
-            at: self.start.elapsed(),
+            at: Stamp::now(),
             body,
         });
         id
@@ -380,10 +380,16 @@ impl Transcript {
         self.to_text_of(&Filter::default())
     }
 
-    /// The entries `filter` lets through, as plain text.
+    /// The entries `filter` lets through, as plain text, each day's first after a line with
+    /// its day.
     pub(super) fn to_text_of(&self, filter: &Filter) -> String {
+        let shown: Vec<&Entry> = self.entries.iter().filter(|e| filter.matches(e)).collect();
         let mut out = String::new();
-        for e in self.entries.iter().filter(|e| filter.matches(e)) {
+        for (e, day) in shown.iter().zip(day_lines(&shown)) {
+            if let Some(day) = day {
+                out.push_str(&day);
+                out.push('\n');
+            }
             out.push_str(&entry_text(e, true));
             out.push('\n');
         }
@@ -440,15 +446,17 @@ pub(super) fn is_problem(b: &Body) -> bool {
     }
 }
 
-/// `m:ss.mmm` (or `h:mm:ss.mmm`) since the session started.
-pub(super) fn clock(d: Duration) -> String {
-    let ms = d.as_millis();
-    let (h, m, s, ms) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}.{ms:03}")
-    } else {
-        format!("{m}:{s:02}.{ms:03}")
-    }
+/// For each entry shown, the line with its day when it is the first shown of its day: the
+/// first of all, and each one whose day isn't the one before's.
+pub(super) fn day_lines(shown: &[&Entry]) -> Vec<Option<String>> {
+    let mut last = None;
+    shown
+        .iter()
+        .map(|e| {
+            let day = e.at.date();
+            (last.replace(day) != Some(day)).then(|| e.at.day_line())
+        })
+        .collect()
 }
 
 /// Bytes as "00 A4 04 00".
@@ -472,10 +480,10 @@ pub(super) fn exchange_label(c: Channel, via: Option<&Via>) -> String {
     }
 }
 
-/// One entry as text: the clock (optional), then the sent and received lines.
+/// One entry as text: its time of day (optional), then the sent and received lines.
 pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
     let t = if with_clock {
-        format!("{}  ", clock(e.at))
+        format!("{}  ", e.at.time())
     } else {
         String::new()
     };
@@ -529,11 +537,58 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
 mod tests {
     use super::*;
 
+    /// The exchanges after a night: each entry with its time of day, and a line with the
+    /// day before the session's first entry and before the first of the next day, in the text
+    /// as in the list (`day_lines`).
     #[test]
-    fn the_clock_reads_minutes_seconds_and_milliseconds() {
-        assert_eq!(clock(Duration::from_millis(1234)), "0:01.234");
-        assert_eq!(clock(Duration::from_millis(61_005)), "1:01.005");
-        assert_eq!(clock(Duration::from_millis(3_723_004)), "1:02:03.004");
+    fn a_line_with_the_day_opens_the_session_and_each_new_day() {
+        use crate::app::local_time::{tests::sunday, Stamp};
+        let mut t = Transcript::new();
+        let at = |t: &mut Transcript, s: Stamp| {
+            if let Some(e) = t.entries.back_mut() {
+                e.at = s;
+            }
+        };
+        t.note(Level::Info, "Connected");
+        at(&mut t, sunday());
+        t.note(Level::Warning, "Card removed");
+        at(
+            &mut t,
+            Stamp {
+                hour: 23,
+                minute: 59,
+                second: 59,
+                milli: 999,
+                ..sunday()
+            },
+        );
+        t.note(Level::Info, "Linked");
+        let monday = Stamp {
+            day: 21,
+            hour: 0,
+            minute: 0,
+            second: 1,
+            milli: 0,
+            ..sunday()
+        };
+        at(&mut t, monday);
+        assert_eq!(
+            t.to_text(),
+            "Sunday 20 December 2026\n\
+             11:13:05.123  Connected\n\
+             23:59:59.999  ! Card removed\n\
+             Monday 21 December 2026\n\
+             00:00:01.000  Linked\n"
+        );
+        // Shown alone, the day's entry still says its day.
+        let problems = Filter {
+            problems_only: true,
+            ..Filter::default()
+        };
+        assert_eq!(
+            t.to_text_of(&problems),
+            "Sunday 20 December 2026\n23:59:59.999  ! Card removed\n"
+        );
     }
 
     #[test]
@@ -616,7 +671,8 @@ mod tests {
         };
         assert_eq!(shown(&both), 1);
         let copied = t.to_text_of(&both);
-        assert_eq!(copied.lines().count(), 2, "{copied}");
+        // The day, then the exchange's two lines.
+        assert_eq!(copied.lines().count(), 3, "{copied}");
         assert!(copied.contains("6A 83"));
     }
 }

@@ -210,7 +210,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         title: "Exchanges",
         blocks: &[
             List(&[
-                "Each exchange shows its time since the session started, what was sent, the answer, how long it took, where it went (card, or reader for a CCID escape) and the verdict.",
+                "Each exchange shows its time of day, after a line with the day at the session's start and at each new day, what was sent, the answer, how long it took, where it went (card, or reader for a CCID escape) and the verdict.",
                 "Click one to see it decoded, field by field (bytes, name, meaning; hover a name for the clause of the standard that defines it, and a field's bytes to see them whole with a Copy button):",
                 "The command by ISO/IEC 7816-4: CLA (chaining, secure messaging, logical channel, or proprietary), INS and its name, P1 and P2 for SELECT, READ/UPDATE BINARY, READ RECORD, VERIFY, GET DATA, AUTHENTICATE and MANAGE CHANNEL, the case (1 to 4, short or extended) with Lc, the data and Le. Class FF is read as a PC/SC part 3 command to the reader (GET DATA UID, LOAD KEYS, GENERAL AUTHENTICATE...).",
                 "The answer: its data length and the status word, with its ISO/IEC 7816-4 category (normal, warning, execution error, checking error) and meaning; 61xx and 6Cxx say which command to send next. Hex and ASCII dumps of both follow. A CCID escape is the reader maker's format, so it is only dumped.",

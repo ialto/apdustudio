@@ -163,9 +163,10 @@ What changes from one system to another:
   the reader, and selects the next), Stop, iterations. The selected command is edited below the
   table (where it goes, its bytes, the expected answer, its step); Add, Delete, Up and Down
   change the list.
-- **Exchanges** (right): every command and answer of the session, with its time, channel,
-  duration, verdict and the meaning of its status word; connections, readings and warnings in
-  between. Click an exchange to see its bytes decoded by the standards that define them: the
+- **Exchanges** (right): every command and answer of the session, with its time of day,
+  channel, duration, verdict and the meaning of its status word; connections, readings and
+  warnings in between. A line with the day comes before the session's first entry and before
+  the first of each new day, in the list and in what Copy and Save... write. Click an exchange to see its bytes decoded by the standards that define them: the
   command by ISO/IEC 7816-4 (CLA, INS, P1/P2 of the common commands, case, Lc, Le; class FF
   by PC/SC part 3), the status word's category and meaning, and hex and ASCII dumps. Click a
   note with an ATR (Connected, Card state, Readers' state) to see the ATR decoded by ISO/IEC

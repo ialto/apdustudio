@@ -9,6 +9,15 @@ major number.
 
 ## [Unreleased]
 
+### Changed
+
+- The exchanges show the local time of day, `11:13:05.123`, where they showed the time since the
+  window opened, which read as a clock time after a night (`12:09:21.204` at 11:13) and stopped
+  while the PC slept on Linux. A line with the day, `Sunday 20 December 2026`, comes before the
+  session's first entry and before the first of each new day, in the list and in what Copy and
+  Save... write as text; the detail gives the day on its time's hover. The JSON lines and the
+  `exchanges` tool have no time, as before.
+
 ### Fixed
 
 - An agent's call through the window waited for the person without a limit or a word: behind a

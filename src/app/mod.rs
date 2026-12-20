@@ -27,6 +27,7 @@ mod editing;
 mod editor;
 mod files;
 mod help;
+mod local_time;
 mod run;
 mod script;
 #[cfg(test)]
