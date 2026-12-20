@@ -114,6 +114,38 @@ pub struct Worker<A> {
     /// When the reader thread ended the last job given up: the jobs given up run, one at a
     /// time, between their sending and then, however late the thread gets to them.
     given_up_ended: Arc<Mutex<Option<Instant>>>,
+    /// Each job's course and each give-up, for a test's failure to tell (`timeline`).
+    #[cfg(test)]
+    trace: Arc<Mutex<Trace>>,
+}
+
+/// The jobs' course and the give-ups, from the worker's start (tests).
+#[cfg(test)]
+struct Trace {
+    start: Instant,
+    jobs: Vec<Course>,
+    /// The last job given up, and when.
+    give_ups: Vec<(u64, Instant)>,
+}
+
+/// A job's course on the reader thread (tests).
+#[cfg(test)]
+struct Course {
+    number: u64,
+    quiet: bool,
+    sent: Instant,
+    started: Option<Instant>,
+    ended: Option<Instant>,
+    /// Given up when it ended.
+    given_up: bool,
+}
+
+#[cfg(test)]
+fn traced(trace: &Mutex<Trace>, number: u64, f: impl FnOnce(&mut Course)) {
+    let mut t = trace.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(job) = t.jobs.iter_mut().find(|j| j.number == number) {
+        f(job);
+    }
 }
 
 impl<A> Worker<A> {
@@ -147,7 +179,59 @@ impl<A> Worker<A> {
             sent: 0,
             given_up: Arc::new(AtomicU64::new(0)),
             given_up_ended: Arc::default(),
+            #[cfg(test)]
+            trace: Arc::new(Mutex::new(Trace {
+                start: Instant::now(),
+                jobs: Vec::new(),
+                give_ups: Vec::new(),
+            })),
         }
+    }
+
+    /// `t` in ms from the worker's start, as `timeline` gives it (tests).
+    #[cfg(test)]
+    pub fn at(&self, t: Instant) -> String {
+        let start = self
+            .trace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .start;
+        format!(
+            "+{:.1} ms",
+            t.saturating_duration_since(start).as_secs_f64() * 1000.0
+        )
+    }
+
+    /// Each job's course and each give-up, in ms from the worker's start (tests).
+    #[cfg(test)]
+    pub fn timeline(&self) -> String {
+        let t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = |i: Instant| {
+            format!(
+                "+{:.1}",
+                i.saturating_duration_since(t.start).as_secs_f64() * 1000.0
+            )
+        };
+        let opt = |i: Option<Instant>| i.map_or_else(|| "-".to_string(), at);
+        let mut out = String::from("the reader thread's jobs (ms from the worker's start):\n");
+        for j in &t.jobs {
+            out.push_str(&format!(
+                "  #{}{} sent {} started {} ended {}{}\n",
+                j.number,
+                if j.quiet { " (quiet)" } else { "" },
+                at(j.sent),
+                opt(j.started),
+                opt(j.ended),
+                if j.given_up { ", given up" } else { "" }
+            ));
+        }
+        for &(last, when) in &t.give_ups {
+            out.push_str(&format!(
+                "  give-up of the jobs up to #{last} at {}\n",
+                at(when)
+            ));
+        }
+        out
     }
 
     /// Gives up the waits for a reader of the jobs sent so far: a command the reader doesn't
@@ -156,6 +240,14 @@ impl<A> Worker<A> {
     /// Returns the number of the last job given up.
     pub fn stop_waiting(&self) -> u64 {
         self.given_up.store(self.sent, Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            let mut t = self.trace.lock().unwrap_or_else(PoisonError::into_inner);
+            // Told once for the same jobs: a `.apdu` run gives up each frame until it ends.
+            if t.give_ups.last().is_none_or(|g| g.0 != self.sent) {
+                t.give_ups.push((self.sent, Instant::now()));
+            }
+        }
         self.sent
     }
 
@@ -212,7 +304,11 @@ impl<A> Worker<A> {
         self.sent += 1;
         let (number, given_up) = (self.sent, self.given_up.clone());
         let ended = self.given_up_ended.clone();
+        #[cfg(test)]
+        let trace = self.trace.clone();
         let wrapped: Job = Box::new(move |d: &mut Devices| {
+            #[cfg(test)]
+            traced(&trace, number, |j| j.started = Some(Instant::now()));
             let stopped = given_up.clone();
             let answer = stall::stop_when(
                 move || stopped.load(Ordering::Relaxed) >= number,
@@ -221,6 +317,11 @@ impl<A> Worker<A> {
             if given_up.load(Ordering::Relaxed) >= number {
                 *ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             }
+            #[cfg(test)]
+            traced(&trace, number, |j| {
+                j.ended = Some(Instant::now());
+                j.given_up = given_up.load(Ordering::Relaxed) >= number;
+            });
             answer
         });
         let then: Then<A> = Box::new(move |a: &mut A, answer: Result<Answer, WorkerError>| {
@@ -233,16 +334,28 @@ impl<A> Worker<A> {
             });
             then(a, result);
         });
+        // Dated before it goes: the reader thread may start it, and date the call it makes,
+        // before this thread runs again (Linux often runs the thread it wakes first).
+        let since = Instant::now();
+        #[cfg(test)]
+        self.trace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .jobs
+            .push(Course {
+                number: self.sent,
+                quiet,
+                sent: since,
+                started: None,
+                ended: None,
+                given_up: false,
+            });
         let sent = self
             .jobs
             .as_ref()
             .is_some_and(|tx| tx.send(wrapped).is_ok());
         if sent {
-            self.pending.push_back(Pending {
-                then,
-                quiet,
-                since: Instant::now(),
-            });
+            self.pending.push_back(Pending { then, quiet, since });
         } else {
             self.jobs = None;
             self.failed.push_back(then);
@@ -341,6 +454,26 @@ mod tests {
             }
         }
         assert!(!w.busy(), "answers still pending");
+    }
+
+    /// A job's sending is dated before the reader thread can start it: a stall's start is never
+    /// before the sending of the job that made it (`ApduStudio::tell_stalls`).
+    #[test]
+    fn a_job_is_dated_before_it_can_start() {
+        let mut w = worker();
+        let mut log = Log::new();
+        let mut early = 0;
+        for _ in 0..3000 {
+            w.call(|_| Instant::now(), |_: &mut Log, _| {});
+            let since = w.pending_since().unwrap();
+            let (then, answer) = w.wait(Duration::from_secs(5)).expect("the answer");
+            let started = *answer.as_ref().unwrap().downcast_ref::<Instant>().unwrap();
+            if started < since {
+                early += 1;
+            }
+            then(&mut log, answer);
+        }
+        assert_eq!(early, 0, "jobs started before their sending was dated");
     }
 
     #[test]

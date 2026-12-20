@@ -385,6 +385,25 @@ impl ApduStudio {
         if gave_up.is_some_and(|(.., last)| look > last) {
             self.gave_up = None;
         }
+        #[cfg(test)]
+        {
+            let line =
+                match gave_up {
+                    Some((when, from, until, last)) => format!(
+                    "look #{look} at {}: give-up {when:?} kept, from {} until {} (the jobs up to \
+                     #{last}){}",
+                    self.worker.at(Instant::now()),
+                    self.worker.at(from),
+                    self.worker.at(until),
+                    if look > last { ", ended by this look" } else { "" }
+                ),
+                    None => format!(
+                        "look #{look} at {}: no give-up kept",
+                        self.worker.at(Instant::now())
+                    ),
+                };
+            self.stall_log.push(line);
+        }
         for (s, mine) in std::mem::take(&mut self.stalls) {
             if now.contains(&s) {
                 self.stalls.push((s, mine));
@@ -411,6 +430,26 @@ impl ApduStudio {
             let when = gave_up
                 .filter(|(_, from, until, _)| *from <= s.since && s.since <= *until)
                 .map(|(when, ..)| when);
+            #[cfg(test)]
+            {
+                let why = match gave_up {
+                    None => "no give-up kept",
+                    Some((_, from, _, _)) if s.since < from => {
+                        "asked before the oldest job given up was sent"
+                    }
+                    Some((_, _, until, _)) if s.since > until => {
+                        "asked after the last job given up ended"
+                    }
+                    Some(_) => "asked while the jobs given up ran",
+                };
+                let line = format!(
+                    "  stall of {} asked {}: {} ({why})",
+                    s.what,
+                    self.worker.at(s.since),
+                    when.unwrap_or("the agent's")
+                );
+                self.stall_log.push(line);
+            }
             let text = format!(
                 "{} Until then, what needs {} says it is busy; another reader can be used.",
                 card::stall_note(&s, when.unwrap_or("when the agent's call was stopped")),

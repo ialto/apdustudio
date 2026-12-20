@@ -193,6 +193,9 @@ pub struct ApduStudio {
     /// (`Worker::given_up_ended`), however late the thread got to it: an agent's call stalled
     /// before or after (the reader thread does one job at a time) is the agent's.
     gave_up: Option<(&'static str, Instant, u64)>,
+    /// What the window decided of each give-up and stall, for a test's failure to tell.
+    #[cfg(test)]
+    stall_log: Vec<String>,
     /// A command of the person's has waited long enough for the status to say Esc stops it.
     slow_said: bool,
     /// What the exchanges list shows (Find, Problems only).
@@ -384,6 +387,8 @@ impl ApduStudio {
             card_removed: false,
             stalls: Vec::new(),
             gave_up: None,
+            #[cfg(test)]
+            stall_log: Vec::new(),
             slow_said: false,
             filter: transcript::Filter::default(),
             last_presence_check: None,
@@ -640,10 +645,33 @@ impl ApduStudio {
     pub(super) fn give_up_waiting(&mut self, when: &'static str) {
         if let Some(from) = self.worker.pending_since() {
             let last = self.worker.stop_waiting();
+            #[cfg(test)]
+            let again = self.gave_up == Some((when, from, last));
             self.gave_up = Some((when, from, last));
+            // A `.apdu` run gives its wait up each frame until it ends: told once.
+            #[cfg(test)]
+            if !again {
+                let line = format!(
+                    "give-up {when:?} at {}: the oldest job pending sent {}, the jobs up to #{last}",
+                    self.worker.at(Instant::now()),
+                    self.worker.at(from)
+                );
+                self.stall_log.push(line);
+            }
             // The next look at the reader, as soon as the thread is free, tells what is left.
             self.last_presence_check = None;
         }
+    }
+
+    /// The window's give-ups and stalls, and the reader thread's jobs, as a test's failure
+    /// tells them.
+    #[cfg(test)]
+    fn stall_timeline(&self) -> String {
+        format!(
+            "the window (ms from the worker's start):\n  {}\n{}",
+            self.stall_log.join("\n  "),
+            self.worker.timeline()
+        )
     }
 
     /// A job of the person's that the reader takes long to answer: the status says, once, that

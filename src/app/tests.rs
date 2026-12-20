@@ -3110,7 +3110,7 @@ fn stall_told(a: &ApduStudio, when: &str) {
             && m.contains("taking the card out, or unplugging the reader, ends it.")
             && m.contains("Until then, what needs Test Reader 0 says it is busy")
     });
-    assert!(told.is_some(), "{m:?}");
+    assert!(told.is_some(), "{m:?}\n{}", a.stall_timeline());
     assert_eq!(
         a.status,
         "Test Reader 0 hasn't answered the command 00 B0 00 00 02: take the card out, or \
