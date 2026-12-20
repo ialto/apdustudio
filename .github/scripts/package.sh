@@ -4,6 +4,10 @@
 #   Linux, macOS  dist/ApduStudio-<os>-<arch>.tar.gz, holding a folder of the same name, so that
 #                 unpacking it doesn't scatter its files, with ApduStudio and apdustudio-cli and
 #                 their execute bit (a plain file would lose it on the way through GitHub).
+#   macOS, also   dist/ApduStudio-macos-<arch>.dmg, a disk image holding ApduStudio.app, the window
+#                 as a Mac application (started from Finder without a terminal), and a link to
+#                 /Applications to drag it to. apdustudio-cli stays in the tarball only: a
+#                 command-line program needs no application bundle.
 # Each also holds the licences: LICENSE, NOTICE, the font's (assets/fonts/UFL.txt) and the
 # crates' (THIRD-PARTY-NOTICES.txt); and the examples folder, all of it, which the README and the
 # site point to (the .apdu scripts, the JavaScript scripts and their library, examples/js/lib), but
@@ -58,6 +62,7 @@ case "${RUNNER_OS:-$(uname -s)}" in
     ;;
   macOS | Darwin)
     tarball macos
+    "$(dirname "$0")/macos-app.sh" "dist/ApduStudio-macos-$arch.dmg"
     ;;
   *)
     echo "Unknown system: ${RUNNER_OS:-$(uname -s)}" >&2

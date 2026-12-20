@@ -118,7 +118,7 @@ Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `m
 
 | Workflow | When | What |
 |---|---|---|
-| `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes |
+| `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes and an attestation of each file |
 | `ci.yml` | By hand: Actions, CI, Run workflow | The checks on Windows and Linux; macOS and the builds if ticked |
 | `build.yml` | By hand: Actions, Build, Run workflow | The three builds, kept as the run's artifacts for 90 days |
 | `pages.yml` | By hand: Actions, Pages, Run workflow, with the branch, tag or commit to publish | The documentation site on GitHub Pages, from that ref's Markdown and `site/`; its home offers the latest release ([site/README.md](site/README.md)) |
@@ -148,7 +148,18 @@ the run's `screenshot-*` artifacts, kept for a week.
 4. Once the release is out, publish the site (Actions, Pages, Run workflow, `main`): its home
    then offers the new version.
 
-The release holds the three archives and `SHA256SUMS.txt`, their SHA-256.
+The release holds the three archives, the macOS disk image and `SHA256SUMS.txt`, their SHA-256.
+On macOS, `.github/scripts/package.sh` also makes `ApduStudio.app` (`.github/scripts/macos-app.sh`:
+the window, its `Info.plist` with the version from `Cargo.toml`, the licences), signs it ad hoc
+and puts it in `ApduStudio-macos-arm64.dmg`, with a link to Applications; `apdustudio-cli` stays
+in the archive. The application isn't signed with a Developer ID nor notarized, which needs an
+Apple Developer account, and has no icon of its own yet (no `.icns` in `assets/`): the README's
+Download section says how to allow its first start. To try it on a Mac, after `cargo build
+--release`: `.github/scripts/package.sh`, then open `dist/ApduStudio-macos-arm64.dmg`.
+
+The Release workflow attests every file `SHA256SUMS.txt` lists
+(`actions/attest-build-provenance`): the attestation ties the file's SHA-256 to the workflow,
+the tag and the commit, and `gh attestation verify <file> --repo ialto/apdustudio` checks it.
 
 To move to a newer Rust: set its version in `rust-toolchain.toml`, run `scripts/check.sh
 --cross`, and fix what its lints find, before a tag rather than on its day.
