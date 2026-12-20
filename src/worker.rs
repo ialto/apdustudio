@@ -18,7 +18,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -111,6 +111,9 @@ pub struct Worker<A> {
     sent: u64,
     /// The number of the last job whose wait for a reader is given up (`stop_waiting`).
     given_up: Arc<AtomicU64>,
+    /// When the reader thread ended the last job given up: the jobs given up run, one at a
+    /// time, between their sending and then, however late the thread gets to them.
+    given_up_ended: Arc<Mutex<Option<Instant>>>,
 }
 
 impl<A> Worker<A> {
@@ -143,14 +146,30 @@ impl<A> Worker<A> {
             failed: VecDeque::new(),
             sent: 0,
             given_up: Arc::new(AtomicU64::new(0)),
+            given_up_ended: Arc::default(),
         }
     }
 
     /// Gives up the waits for a reader of the jobs sent so far: a command the reader doesn't
     /// answer ends `stall::GRACE` after this, with `stall::STALLED`, and the job goes on. The
     /// jobs sent after it wait as usual.
-    pub fn stop_waiting(&self) {
+    /// Returns the number of the last job given up.
+    pub fn stop_waiting(&self) -> u64 {
         self.given_up.store(self.sent, Ordering::Relaxed);
+        self.sent
+    }
+
+    /// When the reader thread ended the last job whose wait was given up, if it did.
+    pub fn given_up_ended(&self) -> Option<Instant> {
+        *self
+            .given_up_ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The number the next job sent gets.
+    pub fn next_number(&self) -> u64 {
+        self.sent + 1
     }
 
     /// When the oldest job the person started, still unanswered, was sent.
@@ -192,11 +211,17 @@ impl<A> Worker<A> {
     ) {
         self.sent += 1;
         let (number, given_up) = (self.sent, self.given_up.clone());
+        let ended = self.given_up_ended.clone();
         let wrapped: Job = Box::new(move |d: &mut Devices| {
-            stall::stop_when(
-                move || given_up.load(Ordering::Relaxed) >= number,
+            let stopped = given_up.clone();
+            let answer = stall::stop_when(
+                move || stopped.load(Ordering::Relaxed) >= number,
                 || Box::new(job(d)) as Answer,
-            )
+            );
+            if given_up.load(Ordering::Relaxed) >= number {
+                *ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            }
+            answer
         });
         let then: Then<A> = Box::new(move |a: &mut A, answer: Result<Answer, WorkerError>| {
             let result = answer.and_then(|any| match any.downcast::<T>() {

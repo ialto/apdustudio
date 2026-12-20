@@ -328,6 +328,7 @@ impl ApduStudio {
                 .filter(|(_, mine)| *mine)
                 .map(|(s, _)| s.clone())
                 .collect();
+            let look = self.worker.next_number();
             self.worker.call_quiet(
                 move |d| {
                     let (stalls, late) = d
@@ -349,7 +350,7 @@ impl ApduStudio {
                     (st, stalls, late)
                 },
                 move |app: &mut ApduStudio, r| match r.map(|(st, stalls, late)| {
-                    app.tell_stalls(stalls, late);
+                    app.tell_stalls(stalls, late, look);
                     st
                 }) {
                     Ok(Ok(Some((present, atr)))) => app.observed(&name, present, atr),
@@ -372,9 +373,18 @@ impl ApduStudio {
     /// Tells what a look at the readers found of the commands ApduStudio stopped waiting for
     /// (`reader::stall`): a new one, which reader hasn't answered which command and what ends
     /// it; and one its reader answered at last, with the answer when the person stopped waiting
-    /// for it (an agent's is told to the agent).
-    pub(in crate::app) fn tell_stalls(&mut self, now: Vec<Stall>, late: Vec<Late>) {
-        let gave_up = self.gave_up.take();
+    /// for it (an agent's is told to the agent). `look` is the look's job's number.
+    pub(in crate::app) fn tell_stalls(&mut self, now: Vec<Stall>, late: Vec<Late>, look: u64) {
+        // The window's give-up, while the jobs it gave up may still leave a stall: a look sent
+        // before the last of them ended may have run before its stall, and the next one tells
+        // it. A command the reader thread started after the give-up was given up all the same.
+        let gave_up = self.gave_up.map(|(when, from, last)| {
+            let until = self.worker.given_up_ended().unwrap_or_else(Instant::now);
+            (when, from, until, last)
+        });
+        if gave_up.is_some_and(|(.., last)| look > last) {
+            self.gave_up = None;
+        }
         for (s, mine) in std::mem::take(&mut self.stalls) {
             if now.contains(&s) {
                 self.stalls.push((s, mine));
@@ -399,7 +409,7 @@ impl ApduStudio {
             // The person's if its command was sent while the jobs given up were waiting; else
             // an agent's call stalled before or after.
             let when = gave_up
-                .filter(|(_, from, at)| *from <= s.since && s.since <= *at)
+                .filter(|(_, from, until, _)| *from <= s.since && s.since <= *until)
                 .map(|(when, ..)| when);
             let text = format!(
                 "{} Until then, what needs {} says it is busy; another reader can be used.",

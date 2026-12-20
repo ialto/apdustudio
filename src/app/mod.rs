@@ -186,11 +186,13 @@ pub struct ApduStudio {
     /// The commands ApduStudio stopped waiting for that the window told of, while their
     /// readers haven't answered (`reader::stall`), and whether each was the person's.
     stalls: Vec<(crate::reader::stall::Stall, bool)>,
-    /// The window's last give-up of a wait for a reader, until a look at the readers tells the
-    /// stall it left: why ("when the run was stopped"), when the jobs it gave up were sent, and
-    /// when. A stall is the person's only if its command was sent in between: an agent's call
-    /// stalled before or after (the reader thread does one job at a time) is the agent's.
-    gave_up: Option<(&'static str, Instant, Instant)>,
+    /// The window's last give-up of a wait for a reader, until a look at the readers sent after
+    /// the jobs it gave up tells the stall they left: why ("when the run was stopped"), when the
+    /// first of them was sent, and the number of the last. A stall is the person's only if its
+    /// command was sent between the first's sending and the last's end on the reader thread
+    /// (`Worker::given_up_ended`), however late the thread got to it: an agent's call stalled
+    /// before or after (the reader thread does one job at a time) is the agent's.
+    gave_up: Option<(&'static str, Instant, u64)>,
     /// A command of the person's has waited long enough for the status to say Esc stops it.
     slow_said: bool,
     /// What the exchanges list shows (Find, Problems only).
@@ -637,8 +639,8 @@ impl ApduStudio {
     /// `when` says why, in the note that tells the command the reader left unanswered.
     pub(super) fn give_up_waiting(&mut self, when: &'static str) {
         if let Some(from) = self.worker.pending_since() {
-            self.worker.stop_waiting();
-            self.gave_up = Some((when, from, Instant::now()));
+            let last = self.worker.stop_waiting();
+            self.gave_up = Some((when, from, last));
             // The next look at the reader, as soon as the thread is free, tells what is left.
             self.last_presence_check = None;
         }

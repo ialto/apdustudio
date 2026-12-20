@@ -3118,6 +3118,92 @@ fn stall_told(a: &ApduStudio, when: &str) {
     );
 }
 
+/// Stops a JavaScript run on the hanging reader once its command is sent, `before` having run
+/// as it starts, and waits for its end.
+fn stop_at_once(f: &FakeSystem, before: impl FnOnce(&mut ApduStudio)) -> ApduStudio {
+    let mut a = connected(f);
+    let p = js_script(
+        "hang-at-once",
+        "import { reader } from \"apdustudio\";\n\
+         export default function () { reader().send(\"00B0000002\"); }\n",
+    );
+    a.open_path(p.clone());
+    a.start_js_run();
+    before(&mut a);
+    let t = Instant::now();
+    while !a.worker.busy() {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the command never went"
+        );
+        a.step_js(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let t = Instant::now();
+    a.step_js(true);
+    while a.running {
+        assert!(t.elapsed() < Duration::from_secs(5), "the run never ended");
+        a.pump();
+        a.step_js(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    look(&mut a);
+    if let Some(d) = p.parent() {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    a
+}
+
+/// A stop's reason holds for the command it gave up, however late the reader thread gets to
+/// it: a command the reader thread starts after the stop was given up all the same, and a look
+/// sent before the command, answered after the stop, saw no stall yet. A JavaScript run gives
+/// its wait up once, where a `.apdu` run gives it up again each frame until it ends.
+#[test]
+fn a_stop_s_reason_holds_for_the_command_it_gave_up_however_late_it_starts() {
+    // The reader thread busy a moment: the command starts after the stop.
+    let f = hanging_reader();
+    let a = stop_at_once(&f, |a| {
+        a.worker.call_quiet(
+            |_| std::thread::sleep(Duration::from_millis(200)),
+            |_: &mut ApduStudio, _| {},
+        );
+    });
+    stall_told(&a, "when the run was stopped");
+    f.release();
+
+    // The look the run takes before its command, its answer applied after the stop: it ran
+    // before the stall, and the next look tells it.
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let last = a.worker.next_number() + 1;
+    a.gave_up = Some(("when the run was stopped", Instant::now(), last));
+    a.tell_stalls(Vec::new(), Vec::new(), last - 1);
+    let stall = reader::stall::Stall {
+        reader: READER.into(),
+        what: "the command 00 B0 00 00 02".into(),
+        since: Instant::now(),
+    };
+    a.tell_stalls(vec![stall.clone()], Vec::new(), last + 1);
+    stall_told(&a, "when the run was stopped");
+    assert!(
+        a.gave_up.is_none(),
+        "a look after the jobs given up ends it"
+    );
+    // Once ended, a stall is an agent's.
+    let later = reader::stall::Stall {
+        since: Instant::now(),
+        ..stall
+    };
+    a.tell_stalls(vec![later], Vec::new(), last + 2);
+    assert!(
+        messages(&a)
+            .iter()
+            .any(|m| m.contains("ApduStudio stopped waiting when the agent's call was stopped.")),
+        "{:?}",
+        messages(&a)
+    );
+}
+
 /// Stop ends a run whose command the reader never answers half a second later: the window is
 /// free, and says which reader hasn't answered which command and what ends it. What needs the
 /// reader then says at once that it is busy, and the connection stays. The reader's answer at
@@ -3349,11 +3435,34 @@ fn stop_gives_up_a_javascript_command_the_reader_never_answers() {
         let _ = std::fs::remove_dir_all(d);
     }
 
-    // The console's entry.
+    // The console's entry, stopped once its command is on its way: timed from Esc, not from
+    // the entry's start, which counts the frames of a loaded machine.
     let f = hanging_reader();
     let mut a = connected(&f);
+    a.console.text = "reader().send('00B0000002')".into();
+    a.eval_console();
     let t = Instant::now();
-    console_eval(&mut a, "reader().send('00B0000002')", Some(50));
+    while !a.worker.busy() {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the command never went"
+        );
+        a.pump();
+        a.step_js(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let t = Instant::now();
+    a.step_js(true);
+    while a.running {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the entry never ended"
+        );
+        a.pump();
+        a.step_js(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     look(&mut a);
     stall_told(&a, "when the console's entry was stopped");
