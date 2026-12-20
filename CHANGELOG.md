@@ -7,6 +7,19 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [Unreleased]
+
+### Added
+
+- On macOS, the window comes as a Mac application, `ApduStudio.app`, in a disk image,
+  `ApduStudio-macos-arm64.dmg`: drag it to Applications, and it starts from Finder or the Dock
+  without opening a terminal. It isn't notarized yet, so macOS asks once before its first start:
+  the README's Download section says how to allow it. `apdustudio-cli` and the examples stay in
+  `ApduStudio-macos-arm64.tar.gz`, as before.
+- Each file of a release has a build provenance attestation, which says it was built by the
+  Release workflow and from which tag and commit:
+  `gh attestation verify <file> --repo ialto/apdustudio` checks it.
+
 ## [1.4.0] - 2026-12-19
 
 ### Added
@@ -315,5 +328,6 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[Unreleased]: https://github.com/ialto/apdustudio/compare/v1.4.0...main
 [1.4.0]: https://github.com/ialto/apdustudio/releases/tag/v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0
