@@ -35,9 +35,11 @@ impl ApduStudio {
         }
     }
 
-    /// Records an answer: the exchange, the status line and the log.
+    /// Records an answer: the exchange (`number`: the one its command took as it went), the
+    /// status line and the log.
     pub(super) fn show_response(
         &mut self,
+        number: Option<u64>,
         channel: Channel,
         sent: Vec<u8>,
         resp: Vec<u8>,
@@ -46,15 +48,28 @@ impl ApduStudio {
         self.status = format!("Answer received ({})", time_taken(d));
         let l = format!("answer  {}{}\n", scenario::hex_spaced(&resp), self.timed(d));
         self.transcript
-            .exchange(channel, sent, Ok(resp), Some(d), Verdict::Unchecked);
+            .exchange_as(number, channel, sent, Ok(resp), Some(d), Verdict::Unchecked);
         self.log(&l);
+    }
+
+    /// The person's command about to go: its exchange's number, taken now, and who sends
+    /// it, for a reader that shows it (a phone).
+    pub(in crate::app) fn person_sends(&self) -> crate::reader::Sender {
+        crate::reader::Sender {
+            origin: crate::reader::Origin::Person,
+            exchange: self.transcript.numbers().take(),
+            within: None,
+            cleared: None,
+        }
     }
 
     /// The commands sent for one when 61xx or 6Cxx were followed: each as an exchange (the
     /// verdict on the last), then a note with the whole answer, which the detail decodes.
+    /// `number` is the one the first took as it went, which the others shared on the reader;
     /// `error` is why the last one failed; `index` is the scenario command (usize::MAX: none).
     pub(in crate::app) fn show_legs(
         &mut self,
+        number: Option<u64>,
         legs: &[card::Leg],
         error: Option<String>,
         verdict: Verdict,
@@ -68,7 +83,8 @@ impl ApduStudio {
             } else {
                 Verdict::Unchecked
             };
-            self.transcript.exchange(
+            self.transcript.exchange_as(
+                number.filter(|_| k == 0),
                 Channel::Card,
                 leg.sent.clone(),
                 Ok(leg.reply.clone()),
@@ -184,9 +200,14 @@ impl ApduStudio {
         let max = self.opts.response_buffer;
         let follow = self.settings.follow_up;
         let sent = apdu.clone();
+        let sender = self.person_sends();
+        let number = Some(sender.exchange);
         self.worker.call(
             move |d| match d.link() {
-                Some(l) => card::transmit_following(l, &apdu, max, follow),
+                Some(l) => {
+                    l.sent_by(sender);
+                    card::transmit_following(l, &apdu, max, follow)
+                }
                 None => card::Followed {
                     legs: Vec::new(),
                     answer: Err(ExchangeError::NoCard),
@@ -223,6 +244,7 @@ impl ApduStudio {
                             app.log(&l);
                         }
                         app.show_legs(
+                            number,
                             &f.legs,
                             err.clone(),
                             Verdict::Unchecked,
@@ -254,7 +276,7 @@ impl ApduStudio {
                     }
                     Ok(f) => match f.answer {
                         Ok((resp, d)) => {
-                            app.show_response(Channel::Card, sent, resp.clone(), d);
+                            app.show_response(number, Channel::Card, sent, resp.clone(), d);
                             app.check_expected(row, expected, &resp);
                             return;
                         }
@@ -263,7 +285,8 @@ impl ApduStudio {
                     Err(e) => e.to_string(),
                 };
                 let line = format!("failed  {}\n", e.replace('\n', " "));
-                app.transcript.exchange(
+                app.transcript.exchange_as(
+                    number,
                     Channel::Card,
                     sent,
                     Err(e.replace('\n', " ")),
@@ -336,7 +359,10 @@ impl ApduStudio {
                 // Looked up once per connection: the reader's own code, or the system's.
                 let code = known.unwrap_or_else(|| card::escape_code(link));
                 let t = Instant::now();
-                let r = link.control(code.code(), &bytes, max);
+                // A refusal in the connection's own words when it has some (a phone's).
+                let r = link
+                    .control(code.code(), &bytes, max)
+                    .map_err(|e| (e, link.explain(e)));
                 let elapsed = t.elapsed();
                 d.escape = Some(code);
                 Some((r, elapsed, known.is_none().then_some(code)))
@@ -361,7 +387,7 @@ impl ApduStudio {
     /// nothing expected, any answer passes.
     pub(super) fn escaped(
         &mut self,
-        r: Result<Vec<u8>, reader::Error>,
+        r: Result<Vec<u8>, (reader::Error, Option<String>)>,
         d: Duration,
         sent: Vec<u8>,
         text: String,
@@ -398,9 +424,12 @@ impl ApduStudio {
                     .exchange(Channel::Escape, sent, Ok(resp), Some(d), verdict);
                 self.log(&l);
             }
-            Err(e) => {
+            Err((e, said)) => {
                 let name = self.reader_name();
-                self.status = card::error_text(e);
+                self.status = match &said {
+                    Some(words) => card::said_text(e, words),
+                    None => card::error_text(e),
+                };
                 self.transcript.exchange(
                     Channel::Escape,
                     sent,
@@ -413,11 +442,15 @@ impl ApduStudio {
                 }
                 let l = format!("failed  {}\n", self.status);
                 self.log(&l);
+                // The hint is a USB reader's driver's: not for a connection that said why.
+                let hint = match said {
+                    Some(_) => String::new(),
+                    None => format!(" {}", card::ESCAPE_HINT),
+                };
                 self.message(format!(
-                    "{name} refused the escape command {}: {}. {}",
+                    "{name} refused the escape command {}: {}.{hint}",
                     text.trim(),
                     self.status,
-                    card::ESCAPE_HINT
                 ));
             }
         }

@@ -1,0 +1,2 @@
+# The transcripts are the link's lines, which end with LF alone: keep them so on every checkout.
+* text eol=lf

@@ -1,0 +1,4 @@
+# The wrapper's shell script runs under bash everywhere, Windows included: always LF.
+gradlew text eol=lf
+# Its batch file runs under cmd.exe.
+*.bat text eol=crlf

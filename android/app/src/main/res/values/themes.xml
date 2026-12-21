@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Ialto -->
+<!-- The window behind the faceplate, before Compose draws it: the light theme's aluminium. The
+     two colours are both here, so that the app can give the window the theme chosen in Settings
+     whatever the system's.
+
+     No forced dark: the app draws its own dark plate, and keeps this window when the phone turns
+     to night (configChanges="uiMode"). Android's forced dark, which some phones turn on for every
+     app, would otherwise darken the light plate on its own, and leave the text it lightened at
+     night pale on the aluminium once the phone is back to day. -->
+<resources>
+    <style name="Theme.ApduStudio" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/plate_light</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <color name="plate_light">#FFE0DCD2</color>
+    <color name="plate_dark">#FF111A2A</color>
+</resources>

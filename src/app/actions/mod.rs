@@ -74,7 +74,8 @@ enum Connect {
         elapsed: Duration,
         status: Option<CardStatus>,
     },
-    Failed(reader::Error),
+    /// The error, in words.
+    Failed(String),
 }
 
 /// On the reader thread: closes the previous connection and connects to the card in `name`.
@@ -116,13 +117,34 @@ fn connect(d: &mut Devices, name: &str, share: Share, proto: Proto) -> Connect {
             d.escape = None;
             Connect::Connected { elapsed, status }
         }
-        Err(e) => Connect::Failed(e),
+        Err(e) => Connect::Failed(match d.system.as_ref() {
+            Some(s) => card::connect_error_text(s.as_ref(), name, e),
+            None => card::error_text(e),
+        }),
     }
 }
 
-const NO_SERVICE: &str =
-    "The smart card service isn't running. Start it (on Linux, the pcscd service), then Refresh.";
+const NO_SERVICE: &str = "The smart card service isn't running. Start it (on Windows, the Smart \
+                          Card service; on Linux, pcscd), then Refresh.";
 const NO_READER: &str = "No smart card reader found. Plug one in, then Refresh.";
+
+impl ApduStudio {
+    /// No reader is listed: `NO_READER`, and with phones paired while ApduStudio doesn't listen
+    /// for them, the way to list theirs.
+    pub(in crate::app) fn no_reader(&self) -> String {
+        if self
+            .phone
+            .phones_paired_unheard(&self.settings, self.opts.demo)
+        {
+            format!(
+                "{} Or, for a paired phone, turn listening for phones on in Phones...",
+                NO_READER
+            )
+        } else {
+            NO_READER.to_string()
+        }
+    }
+}
 /// How often the selected reader is looked at while waiting for a card, and otherwise.
 pub(super) const WAIT_POLL: Duration = Duration::from_millis(250);
 pub(super) const WATCH_POLL: Duration = Duration::from_millis(500);

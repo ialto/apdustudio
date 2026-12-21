@@ -5,10 +5,14 @@
 
 use super::*;
 
+/// The row editor's field for a row's description.
+const DESCRIPTION: &str = "Description";
+
 impl ApduStudio {
     pub(super) fn scenario_panel(&mut self, ui: &mut Ui, p: &Palette) {
         let idle = self.idle();
-        ui.horizontal(|ui| {
+        let bounds = ui.max_rect();
+        let row = ui.horizontal(|ui| {
             ui.label(RichText::new("Script").strong());
             let name = self
                 .file
@@ -17,13 +21,13 @@ impl ApduStudio {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "(none)".into());
             let marker = if self.scenario_modified { " *" } else { "" };
-            ui.label(RichText::new(format!("{name}{marker}")).color(p.weak))
-                .on_hover_text(
-                    self.file
-                        .as_ref()
-                        .map(|f| f.display().to_string())
-                        .unwrap_or_default(),
-                );
+            let path = self
+                .file
+                .as_ref()
+                .map(|f| f.display().to_string())
+                .unwrap_or_default();
+            // The buttons first, the name in what they leave, cut short with "…" (a long name
+            // ran under the buttons and widened the pane).
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(!self.running, egui::Button::new("Save"))
@@ -66,8 +70,16 @@ impl ApduStudio {
                 if let Some(f) = recent {
                     self.open_recent(f);
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(format!("{name}{marker}")).color(p.weak))
+                            .truncate(),
+                    )
+                    .on_hover_text(path);
+                });
             });
         });
+        self.check_fit("the script's header", bounds, row.response.rect);
         ui.add_space(4.0);
         self.run_controls(ui, p, idle);
         ui.add_space(4.0);
@@ -110,7 +122,32 @@ impl ApduStudio {
     pub(super) fn run_controls(&mut self, ui: &mut Ui, p: &Palette, idle: bool) {
         let js = self.js.as_ref().map(|j| j.error.is_none());
         let has = js.unwrap_or(!self.scenario.commands.is_empty());
-        ui.horizontal(|ui| {
+        // The last run's counts: passed, warnings, failed.
+        let count = |m: Mark| {
+            self.row_results
+                .iter()
+                .flatten()
+                .filter(|r| r.mark == m)
+                .count()
+        };
+        let (ok, warn, ko) = (
+            count(Mark::Passed),
+            count(Mark::Warning),
+            count(Mark::Failed),
+        );
+        let mut counts = Vec::new();
+        if ok + warn + ko > 0 {
+            counts.push((format!("{ok} passed"), p.ok));
+            if warn > 0 {
+                let s = if warn == 1 { "" } else { "s" };
+                counts.push((format!("{warn} warning{s}"), p.warn));
+            }
+            let color = if ko > 0 { p.err } else { p.weak };
+            counts.push((format!("{ko} failed"), color));
+        }
+        let mut below = false;
+        let bounds = ui.max_rect();
+        let row = ui.horizontal(|ui| {
             if ui
                 .add_enabled(idle && has, egui::Button::new("Run"))
                 .on_hover_text("Run the whole script (F5)")
@@ -145,33 +182,30 @@ impl ApduStudio {
             );
             self.repeat_count.retain(|c| c.is_ascii_digit());
             self.repeat_count.truncate(6);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let count = |m: Mark| {
-                    self.row_results
-                        .iter()
-                        .flatten()
-                        .filter(|r| r.mark == m)
-                        .count()
-                };
-                let (ok, warn, ko) = (
-                    count(Mark::Passed),
-                    count(Mark::Warning),
-                    count(Mark::Failed),
-                );
-                if ok + warn + ko > 0 {
-                    ui.label(RichText::new(format!("{ko} failed")).color(if ko > 0 {
-                        p.err
-                    } else {
-                        p.weak
-                    }));
-                    if warn > 0 {
-                        let s = if warn == 1 { "" } else { "s" };
-                        ui.label(RichText::new(format!("{warn} warning{s}")).color(p.warn));
+            // The counts on the right, or under the buttons when the pane is too narrow for
+            // them: they ran over the Iterations field.
+            let need = counts
+                .iter()
+                .map(|(t, _)| label_width(ui, t.as_str()))
+                .sum::<f32>();
+            if need <= ui.available_width() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (text, color) in counts.iter().rev() {
+                        ui.label(RichText::new(text).color(*color));
                     }
-                    ui.label(RichText::new(format!("{ok} passed")).color(p.ok));
+                });
+            } else {
+                below = true;
+            }
+        });
+        self.check_fit("the run's controls", bounds, row.response.rect);
+        if below {
+            ui.horizontal(|ui| {
+                for (text, color) in &counts {
+                    ui.label(RichText::new(text).color(*color));
                 }
             });
-        });
+        }
     }
 
     /// The scenario's commands, two lines each: the command and its expected answer and last
@@ -250,10 +284,46 @@ impl ApduStudio {
                         line1_end = used.left() - 12.0;
                     }
                     if let Some(e) = &c.expected {
-                        let used = painter.text(
+                        // The bytes in monospace, lined up as the command's are. Beside the
+                        // description, neither always gives way: the shorter keeps its whole
+                        // width, two long ones share the line; the bytes give way in their
+                        // middle, the status word and the tag kept, the description at its end.
+                        let mono = FontId::monospace(small.size);
+                        let char_w = painter
+                            .layout_no_wrap("0".into(), mono.clone(), p.weak)
+                            .size()
+                            .x
+                            .max(1.0);
+                        let label_w = painter
+                            .layout_no_wrap("expect".into(), small.clone(), p.weak)
+                            .size()
+                            .x
+                            + 4.0;
+                        let description = c.description.trim();
+                        let beside = if description.is_empty() {
+                            0.0
+                        } else {
+                            painter
+                                .layout_no_wrap(description.into(), small.clone(), p.weak)
+                                .size()
+                                .x
+                                + 12.0
+                        };
+                        let wanted = label_w + char_w * e.chars().count() as f32;
+                        let line = right - (x0 + 36.0);
+                        let room = (share(line, wanted, beside) - label_w).max(0.0);
+                        let shown = middle_cut(e, (room / char_w) as usize);
+                        let bytes = painter.text(
                             egui::pos2(right, y2),
                             Align2::RIGHT_TOP,
-                            format!("expect {e}"),
+                            shown,
+                            mono,
+                            p.weak,
+                        );
+                        let used = painter.text(
+                            egui::pos2(bytes.left() - 4.0, y2),
+                            Align2::RIGHT_TOP,
+                            "expect",
                             small.clone(),
                             p.weak,
                         );
@@ -310,8 +380,13 @@ impl ApduStudio {
         let editable = !self.running;
         let i = self.index;
         let has_row = i < self.scenario.commands.len();
-        // Measured outside the grid: inside, the cell's width isn't known yet.
-        let w = (ui.available_width() - 90.0).max(120.0);
+        // Measured outside the grid: inside, the cell's width isn't known yet. The fields end
+        // at the list's edge, after the labels' column and the grid's spacing.
+        let labels = [70.0, text_width(ui, "Expected", TextStyle::Body)]
+            .into_iter()
+            .chain([text_width(ui, DESCRIPTION, TextStyle::Body)])
+            .fold(0.0, f32::max);
+        let w = (ui.available_width() - labels - 8.0).max(120.0);
         ui.add_enabled_ui(editable, |ui| {
             egui::Grid::new("row_editor")
                 .num_columns(2)
@@ -350,7 +425,7 @@ impl ApduStudio {
                             .add(
                                 egui::TextEdit::singleline(&mut exp)
                                     .font(TextStyle::Monospace)
-                                    .hint_text("e.g. 90 00, 61 ??, 6A *")
+                                    .hint_text(RichText::new("e.g. 90 00, 61 ??, 6A *").monospace())
                                     .desired_width(w),
                             )
                             .changed()
@@ -360,7 +435,8 @@ impl ApduStudio {
                             edited.1 = true;
                         }
                         ui.end_row();
-                        ui.label(RichText::new("Step").color(p.weak));
+                        // "Step" was the button above's name too.
+                        ui.label(RichText::new(DESCRIPTION).color(p.weak));
                         edited.1 |= ui
                             .add(egui::TextEdit::singleline(&mut c.description).desired_width(w))
                             .changed();

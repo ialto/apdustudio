@@ -1,0 +1,7 @@
+{"transcript": "pair-pc-mismatch", "about": "The PC presents a key other than the QR code's fingerprint: the phone ends the handshake and sends nothing.", "protocol": 1, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [], "pairing_token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [], "next_card": 1041, "card": null, "limits": null}}}
+{"event": "pc.person.pair", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "shown": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "phone.scan", "code": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:0C7B2B4802FF1FF4966D1BAB6077967695D898027B78317B465FC6AA46987CFD:192.168.1.20+10.0.0.5"}
+{"event": "phone.expect", "shows": "DEFE D023 5655 C98C"}
+{"note": "The QR code gives other-pc-cert.pem's fingerprint; the PC presents pc-cert.pem."}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "phone_refuses"}
+{"event": "phone.expect", "paired": false}

@@ -95,11 +95,16 @@ pub(super) struct ExchangeLine<'a> {
     pub(super) step: Option<&'a str>,
     #[serde(flatten)]
     pub(super) record: ExchangeRecord,
+    /// The exchange's number (`runner::Numbers`), for the window whose agent's session wrote
+    /// the line only: the window lists the exchange by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) exchange: Option<u64>,
 }
 
 /// An exchange's JSON line; `plain` is the clear command it wraps, if a script gave it.
 /// `written`: the command as the script writes it, for one that wasn't sent (it holds a
-/// placeholder).
+/// placeholder). `hosted`: the window's agent's session wrote it, and the line says the
+/// number the window lists the exchange by.
 pub(super) fn exchange_json(
     iteration: u32,
     done: &Done,
@@ -107,6 +112,7 @@ pub(super) fn exchange_json(
     expected: Option<&str>,
     plain: Option<&[u8]>,
     written: Option<(Target, &str)>,
+    hosted: bool,
 ) -> String {
     let line = ExchangeLine {
         kind: "exchange",
@@ -114,6 +120,7 @@ pub(super) fn exchange_json(
         number: done.index + 1,
         step: (!step.is_empty()).then_some(step),
         record: ExchangeRecord::of(done, expected, plain, written),
+        exchange: done.exchange.filter(|_| hosted),
     };
     serde_json::to_string(&line).expect("an exchange is JSON")
 }

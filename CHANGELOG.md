@@ -9,6 +9,55 @@ major number.
 
 ## [Unreleased]
 
+### Added
+
+- **A phone as a contactless reader.** With ApduStudio for Android, a phone with NFC becomes a
+  contactless reader over the local network: hold the card against its back. The phone is listed
+  after the PC/SC readers, as `Phone Pixel 6 (NFC)`, in the window, in `apdustudio-cli` and for
+  agents alike, and passes your commands to the card as a USB reader does, the card's ATR built
+  as PC/SC part 3 builds it. The README's section on phones tells it all, and `docs/phone-link.md`
+  the protocol between them.
+  - **Pairing, once for each phone.** **Pair a phone...** in the new **Phones...** dialog, or
+    `apdustudio-cli phone pair`, shows a QR code for the app to scan, then asks you to pair the
+    phone only if its screen shows the value ApduStudio shows: a device that read the code over
+    your shoulder shows another. `phone list`, `phone forget` and `phone new-identity` follow. The
+    settings keep the paired phones (`[phones]`), with the days each paired and last linked, and
+    the port (`phone_port`, 7816); ApduStudio's key is kept apart, for you alone (on Windows in
+    `%LOCALAPPDATA%\ApduStudio`, encrypted by DPAPI).
+  - **Listening only when you say so.** Tick **Listen for the paired phones** in the Phones
+    dialog, or give `--phones` to `apdustudio-cli readers`, `send` or `run`; listening stops when
+    ApduStudio closes. It listens only on the local IPv4 addresses of this PC's Wi-Fi and
+    Ethernet adapters, named beside **Phones...** (`Wi-Fi 192.168.1.20`), not a VPN's tunnel or
+    a virtual machine's (a TAP-based VPN's adapter passes as Ethernet: the window and the
+    terminal say so beside it), and lets only a paired phone past its TLS 1.3 handshake.
+  - **What happens is told.** The exchanges tell each link and where it came in ("Pixel 6 linked
+    over Wi-Fi 192.168.1.20: its reader is ready."), its end and why, and each change of the
+    phone's reader; a card on the phone is told removed as the reader goes, and put in as it
+    comes back. While the phone is away, its connection waits, as the top line says, and goes on
+    if the phone comes back with the same card. A phone's errors have the codes a PC/SC reader
+    gives, with words that say what to do.
+  - **Where a phone differs from a USB reader.** It refuses Power down and CCID escape commands,
+    saying why: the window's Disconnect resets the card instead, and an agent's escape command is
+    refused before you are asked. A command gives the card 10 s, or the time set in the Phones
+    dialog (`phone_timeout`), and Stop or Esc stops it on the phone. A card that takes no APDUs
+    (of the FeliCa family, an ISO/IEC 15693 tag) is shown present.
+  - **The phone shows each command:** its name, whether it only reads, who sent it (you, a script
+    or an agent, and whether you approved it), and its exchange's number, which the window now
+    shows under each exchange's time (`#12`).
+  - **Agents** reach a phone through the window only, their commands to it waiting for the same
+    approval as to any reader; `apdustudio-cli mcp` alone lists no phone and opens no port.
+  - `--demo` adds a simulated phone holding a contactless card, `Phone Demo (NFC)`, after the
+    card's and the SAM's readers; `--show phones`, `--show pairing` and `--show card-info` open
+    the Phones dialog, a sample of the pairing's code, or the demo phone's Card info at start.
+- **Card info**, beside Reader info, takes the place of UID. Through a PC/SC reader it shows the
+  connected card's ATR and sends GET DATA for its UID, as UID did. Through a phone it shows what
+  the phone told of the card as it found it, decoded by ISO/IEC 14443-3: a type A card's UID,
+  ATQA and SAK; a type B card's PUPI, application data and protocol information; an NFC-F or
+  NFC-V card's own values; it sends nothing, and needs no connection. The log keeps it.
+- The approval of an agent's command names the reader it goes to, and what you allow for the
+  session holds for that card in that reader: it ends once the card is taken out, or activated
+  again on a phone.
+
 ### Changed
 
 - The exchanges show the local time of day, `11:13:05.123`, where they showed the time since the
@@ -17,34 +66,57 @@ major number.
   session's first entry and before the first of each new day, in the list and in what Copy and
   Save... write as text; the detail gives the day on its time's hover. The JSON lines and the
   `exchanges` tool have no time, as before.
+- Readers' state, Card state and Reader info are each one line in the exchanges, as Card info
+  is ("Reader info, ApduStudio Demo Reader 0: 6 standard attributes, 1 PC/SC part 10
+  feature."), where they were blocks of text, their values not lined up. The detail opens on
+  what they read, in columns: each reader's state with its flags, the card's state, status,
+  protocol and ATR, the reader's attributes, and its PC/SC part 10 features each with its entry
+  of the reader's list; the ATRs are decoded below, as before. Copy, Save... and Find hold these
+  fields too, under the line.
 
 ### Fixed
 
-- A run went on after its connection was lost. With the card taken out during a loop, each
-  command that followed failed at once with `SCARD_W_REMOVED_CARD`, hundreds of them, and the
-  window told the card's leaving only once the run was over. A run now stops at the first command
-  whose error ends the connection: the card taken out, reset or left without power, the reader or
-  the smart card service gone, the system shutting down or logging off. The report says why and
-  to connect again; in the window, Reconnect, then Run again. The window now looks at the reader
-  during a run too, between its commands and while a script's form waits on the person, so a
-  card taken out is noted where it happened. A JavaScript script already stopped at that command,
-  unless it caught the `ExchangeError`.
-- A stop that came while the JavaScript console's engine was starting was forgotten: Esc at once
-  on the session's first entry, or an agent's `eval` cancelled as soon as it came, left a loop
-  running for good. The stop now ends the entry it came for, whenever it comes.
-
-- An agent's call through the window waited for the person without a limit or a word: behind a
+- A run went on after its connection was lost. With the card taken away at the 83rd of 300
+  iterations, each of the 435 commands that followed failed at once with `SCARD_W_REMOVED_CARD`,
+  and the exchanges didn't tell the card's leaving among the run's. A run now stops at the first
+  command whose error ends the connection: the card taken out, reset or left without power, the
+  reader or the smart card service gone, the system shutting down or logging off. The report
+  says why and to connect again; in the window, Reconnect, then Run again. A JavaScript script
+  already stopped at that command, unless it caught the `ExchangeError`.
+- The window didn't look at the reader during a run: a card taken out while a script's form
+  waited on you was told only by the next command's error, and not at all when it was back by
+  the next look. It looks between a run's commands now, and a card taken out and put back
+  between two looks is told, with Reconnect offered, by the count of cards in and out the reader
+  keeps (PC/SC's event count).
+- The top line said "Connected" with a green dot after the connected card was taken out, until
+  the next connection. It now reads "Connection lost · the card is gone" in amber, its ATR
+  greyed, beside Reconnect.
+- A long answer's line in the exchanges was cut at the pane's edge before its time and its
+  check: a 256-byte answer that failed its check looked passed. The time and the check now stay
+  in view: the bytes give way first, to whole bytes and their count ("6F 0E 84 06 … (18
+  bytes)"), then the status word's meaning, then the check's end, cut with "…". A command that
+  got no answer tells its time first, near its "<", as an answer does. A long note, and why a
+  command got no answer, wrap within the list, where they were cut at the window's edge.
+- An agent's call through the window waited for you without a limit or a word: behind a
   script's form, a dialog, even About, the agent heard nothing for minutes. Now:
-  - while the window waits for the person's answer (a script's form or question, a wait for a
-    card), a call that needs the card is answered at once that it didn't start, and why;
-  - while their run or command goes on, it waits up to 5 seconds, then is answered the same;
+  - while the window waits for your answer (a script's form or question, a wait for a card), a
+    call that needs the card is answered at once that it didn't start, and why;
+  - while your run or command goes on, it waits up to 5 seconds, then is answered the same;
   - `readers`, `exchanges`, `describe` and `reference` go meanwhile, and About holds nothing;
-  - the exchanges tell the person each call that didn't start, and the status bar names a call
-    that waits.
+  - the exchanges tell you each call that didn't start, and the status bar names a call that
+    waits.
 
   An approval the agent's call asks shows in front of About. The MCP server's instructions say
   so.
-
+- A stop that came while the JavaScript console's engine was starting was forgotten: Esc at once
+  on the session's first entry, or an agent's `eval` cancelled as soon as it came, left a loop
+  running for good. The stop now ends the entry it came for, whenever it comes.
+- The window's layout at its smallest size: rows ran past their panes, with nothing to show it
+  (Disconnect, Card info and **?** out of reach, a long reader's name pushing both bars off), and
+  the Decoders window, an agent's approval of a script and the help hid what was below their
+  fold or ran it together. Each row now takes its pane's width, a long name cut with "…" and
+  whole on hover, the lists take the height the screen has and scroll within it, and an
+  approval says how many commands it holds, and of which kinds.
 - The detail of a contactless storage card's ATR follows tables 2 and 3 of PC/SC part 3's
   supplemental document:
   - Jewel (`00 2F`), Topaz (`00 30`) and FeliCa (`00 3B`) are named by PC/SC's numbers. The
@@ -64,7 +136,34 @@ major number.
   - INCREMENT / DECREMENT VALUE (`FF C2 00 03`) and a reader maker's command (`FF 70`), from
     part 3's amendment 1.
 
-  What an agent may send without the person's approval doesn't change.
+  What an agent may send without your approval doesn't change.
+- Smaller flaws:
+  - bytes longer than their column (a 13-byte ATR) pushed their field's name out of it in the
+    text Copy detail writes, in the trees a script or a decoder adds to a run's report, and in
+    the agents' decodings: they are on a line of their own now;
+  - Reader info's title names its calls (SCardGetAttrib, SCardControl), as the other readings
+    do, and the bytes after a malformed entry of the PC/SC part 10 features' list are shown as
+    they are, where they were dropped;
+  - an exchange's detail says why it failed first, under its number, rather than below the
+    command's table and the answer; one with no time no longer shows a lone "-";
+  - the script's expected answers, the command line's hints, a parameter's hex default and, in
+    the help, what you type (an option, a file's name, a function, a terminal command, `pcscd`)
+    are in monospace, and the parts of the window no longer are; an expected answer and its
+    description share their line, the shorter keeping its whole width, a long answer giving
+    way in its middle, its status word kept;
+  - a long message on the status line shows its first sentence and "(see the exchanges)", where
+    its advice was cut;
+  - "3 readers found.", where it said "3 reader(s) found."; "Disconnected (power down)", in the
+    menu's words, where it said "(PowerDown)";
+  - a card gone says to put it back, then Reconnect, the button's word; with no reader at all
+    the top line says "No reader: plug one in, or use a phone (Phones...)"; the smart card
+    service's message names the Windows service; the share and protocol choices are dimmed
+    while there is no service;
+  - the log's question answers "Add to it", "Start again" and "Cancel", where it answered Yes
+    and No;
+  - a script's second reader is "Reader for "sam"", in the window and the terminal;
+  - About writes "Windows (x86_64)", sets only paths in monospace, and cuts a long one from its
+    start, the whole of it on hover.
 
 ## [1.4.0] - 2026-12-19
 

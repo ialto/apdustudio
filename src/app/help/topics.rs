@@ -13,7 +13,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                scripts that check each answer, and keep a log of everything sent and \
                received."),
             H("The window"),
-            Rows(&[
+            Names(&[
                 ("Connection bar", "The reader, the share mode and protocol, Connect or Disconnect; below, the connection, the card's ATR and the readings."),
                 ("Script", "The commands of an .apdu script with their expected answers and last results. Run, Step, Stop; the selected row is edited below the list."),
                 ("Exchanges", "Every command and answer of the session, with notes in between. Click an exchange, or a note with an ATR, to see its bytes decoded."),
@@ -46,13 +46,13 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "Connect: if the reader is empty, ApduStudio waits for a card; Cancel or Esc stops waiting.",
                 "Once connected, the second row shows the share mode, the protocol and the card's ATR.",
                 "The selected reader is looked at twice a second: a card put in (with its ATR, decoded in the detail) or taken out is noted in the exchanges.",
-                "Taking out the connected card loses the connection: Reconnect appears beside Disconnect and connects again, the same way, once a card is back.",
+                "Taking out the connected card loses the connection, as the second row says: Reconnect appears beside Disconnect and connects again, the same way, once a card is back.",
             ]),
             H("Disconnect"),
             P("The list beside Disconnect says what the reader does with the card. Power down \
                by default, so the next connection starts from a fresh card; a terminal's \
                --disconnect and scripts leave it by default (Leave), to let another program go on:"),
-            Rows(&[
+            Names(&[
                 ("Power down", "Switches the card off."),
                 ("Reset", "Resets the card."),
                 ("Leave", "Leaves the card as it is."),
@@ -61,11 +61,47 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         ],
     },
     Topic {
+        title: "Phones",
+        blocks: &[
+            P("A phone with NFC and ApduStudio for Android acts as a contactless reader over the \
+               local network: hold a card against its back. It is listed after the PC/SC \
+               readers, as Phone Pixel 6 (NFC), once it links. Phones... at the top opens the \
+               Phones dialog."),
+            List(&[
+                "Listen for the paired phones: off until you tick it, and off again when ApduStudio closes; each linked phone is told first. A green dot and the adapter beside Phones... say ApduStudio listens, on port 7816 (phone_port in the settings; a port in use is said, and no other tried), on the local IPv4 addresses of this PC's Wi-Fi and Ethernet adapters only (Wi-Fi 192.168.1.20): not a VPN's tunnel, nor a virtual machine's or a virtual switch's adapter. A TAP-based VPN's adapter passes as Ethernet: if one is named there, turn listening off while the VPN is connected.",
+                "Pair a phone...: a QR code for the app to scan, valid once, for two minutes. Once the phone has scanned it, this window asks you: Pair, if the phone's screen shows the same value. The settings keep it, with the day it last linked, which the list shows; Forget ends the pairing, and the link of a phone linked then, which is told so. A phone that forgets this PC while linked tells it, and is forgotten here too.",
+                "Time a card has for each command: 10 s unless you change it (phone_timeout in the settings, in ms). A run's --timeout or an agent's time limit gives the card less when it is shorter. Within 2 s of a command that failed with the card still there, the phone may give a reading command about 1.5 s only, and the error says so.",
+                "New identity...: a new key and certificate for this PC, if its key may have leaked. Every paired phone is forgotten, and pairs again.",
+                "On Windows, the first listening may bring the firewall's question: allow ApduStudio on private networks only.",
+                "A phone that keeps trying to link, with no link told here: nothing reaches ApduStudio. Check that the phone is on the network of an address named beside Phones... (a guest Wi-Fi often keeps its devices apart), and that the firewall lets ApduStudio take connections: on Windows, a firewall question closed or answered Block leaves inbound rules that block the program, which Windows Defender Firewall with Advanced Security lists under Inbound Rules. The README says more.",
+            ]),
+            P("Only a paired phone gets past the TLS 1.3 handshake, each end checking the \
+               other's certificate. ApduStudio builds the card's ATR as PC/SC part 3 does; the \
+               phone answers GET DATA FF CA (the UID) itself and sends the card the rest."),
+            H("What a phone does differently"),
+            Names(&[
+                ("Power down", "No call turns the phone's field off: Disconnect resets the card instead, which drops its selected application and what was verified, and says so; if the reset fails, the card stays as it was, with a warning. Scripts and agents are refused."),
+                ("Reset", "Turns the phone's reader mode off and on: the card is found again."),
+                ("CCID escape", "A USB reader's own: a phone refuses it, an agent's before you are asked."),
+                ("Long commands", "One longer than the phone sends, or an extended APDU when it takes none, is refused before it goes."),
+                ("Card moved away", "The connection is lost: Reconnect once the card is back."),
+                ("Phone away", "Its link ended, its app left the screen, or its NFC is off: the connection waits. It goes on only if the phone comes back with the card still activated, not once the card is activated again (as when the app comes back to the screen): Reconnect then."),
+                ("Link back", "Each link's start and end, and each change of its reader (the app off the screen, NFC off, ready again), are noted in the exchanges, a connection open or not. A card on the phone when its reader goes is noted removed, unless a connection to it waits; a card on the phone as it links again is noted put in, as in a reader plugged in again: the link's end took the reader, and its card, from the PC."),
+            ]),
+            P("Agents reach phones through this window only, with the same approval as for any \
+               reader, which names the phone. What you allow for the session ends once a card \
+               is laid on the phone again. With --demo, a simulated phone is listed, and \
+               nothing listens."),
+            P("ApduStudio's key for the phones is kept apart from the settings, for you alone: \
+               in %LOCALAPPDATA%\\ApduStudio on Windows, encrypted for you by the system."),
+        ],
+    },
+    Topic {
         title: "Sending a command",
         blocks: &[
             P("Type an APDU in hex in the command line at the bottom; spaces are allowed."),
             Code("00 A4 04 00 06 F04150445501"),
-            Rows(&[
+            Names(&[
                 ("Enter, Transmit", "Sends it to the card (SCardTransmit)."),
                 ("Up, Down", "Goes through the commands sent before."),
             ]),
@@ -106,7 +142,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "Before a run, the card's ATR is compared with the script's atr: line, if it has one. --expert skips this check.",
                 "A command holding a placeholder (<...>) is skipped and counts as failed.",
                 "A VERIFY (ISO 7816-4: interindustry class, INS 20 or 21) that fails stops the run, so a wrong PIN isn't presented again: failing means not the expected answer when the script gives one (a wrong-PIN test expects 63Cx), else not 9000. Whatever the command (a proprietary VERIFY, an authentication), an answer that counts tries, 63Cx or 69 83, stops it too unless the script expects it.",
-                "A command whose error ends the connection (the card taken out or reset, the reader gone) stops the run, as each command after it would fail at once: Reconnect, then Run again. A card taken out during a run is noted among its exchanges, where it happened.",
+                "A command whose error ends the connection (the card taken out or reset, the reader gone, a phone's link ended) stops the run, as each command after it would fail at once: Reconnect, then Run again. A card taken out during a run is noted among its exchanges, where it happened.",
                 "At the end: the commands passed, with a warning and failed, and the time.",
             ]),
             H("Passed, warning, failed"),
@@ -211,7 +247,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         title: "Exchanges",
         blocks: &[
             List(&[
-                "Each exchange shows its time of day, after a line with the day at the session's start and at each new day, what was sent, the answer, how long it took, where it went (card, or reader for a CCID escape) and the verdict.",
+                "Each exchange shows its time of day, after a line with the day at the session's start and at each new day, what was sent, the answer, how long it took, where it went (card, or reader for a CCID escape) and the verdict. Under the time, its number (#12): a phone shows it with the command, and the agents' exchanges tool lists the exchange by it. A GET RESPONSE that ApduStudio sent after 61xx is listed with a number of its own; the phone showed its command's. Find takes #12 too.",
                 "Click one to see it decoded, field by field (bytes, name, meaning; hover a name for the clause of the standard that defines it, and a field's bytes to see them whole with a Copy button):",
                 "The command by ISO/IEC 7816-4: CLA (chaining, secure messaging, logical channel, or proprietary), INS and its name, P1 and P2 for SELECT, READ/UPDATE BINARY, READ RECORD, VERIFY, GET DATA, AUTHENTICATE and MANAGE CHANNEL, the case (1 to 4, short or extended) with Lc, the data and Le. Class FF is read as a PC/SC part 3 command to the reader (GET DATA UID, LOAD KEYS, GENERAL AUTHENTICATE...).",
                 "The answer: its data length and the status word, with its ISO/IEC 7816-4 category (normal, warning, execution error, checking error) and meaning; 61xx and 6Cxx say which command to send next. Hex and ASCII dumps of both follow. A CCID escape is the reader maker's format, so it is only dumped.",
@@ -225,7 +261,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             H("Decoders"),
             List(&[
                 "A registered decoder is a JavaScript module that decodes every exchange: those typed by hand, and those sent by a .apdu or a JavaScript script. It exports decode(exchange, context) and returns a tree of fields, or null when the exchange isn't its own.",
-                "Decoders, above the exchanges, lists them: Add... a module, Remove one, Reload after editing them. Each change decodes the exchanges in the list again. They are kept in the settings. The library folders are set there too, as in a JavaScript script's panel.",
+                "Decoders, above the exchanges, lists them: Add decoder..., Remove one, Reload after editing them. One that fails says why under its name. Each change decodes the exchanges in the list again. They are kept in the settings. The library folders are set there too, as in a JavaScript script's panel.",
                 "The context says what ISO/IEC 7816-4 tells of the card: the reader and its ATR, the application and the file last selected, the SFI, record or offset a command reads or writes. A decoder keeps its own state from one exchange to the next.",
                 "Their trees show in the detail: an answer's in place of the data's BER-TLV reading, a command's in a section of its own. An answer in parts (61xx, then GET RESPONSE) is decoded whole, under its last part.",
                 "They run apart from the window, 100 ms per exchange at most; one that fails says why in red, in the detail. They read files, never send commands.",
@@ -241,11 +277,13 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
     Topic {
         title: "Readings",
         blocks: &[
-            Rows(&[
+            P("Each reading is one line in the exchanges, and what it read shows in the detail, \
+               which opens on it, in columns as an ATR's fields."),
+            Names(&[
                 ("Readers' state", "SCardGetStatusChange for every reader: its state flags, each with its PC/SC name (SCARD_STATE_EMPTY, SCARD_STATE_PRESENT, SCARD_STATE_INUSE...), and the ATR."),
                 ("Card state", "The connected card's state, protocol and ATR (SCardStatus)."),
                 ("Reader info", "The reader's vendor, model, version, serial number, connection, protocols and clock (SCardGetAttrib: those the driver gives), and the features it lists with PC/SC part 10's GET_FEATURE_REQUEST. Works without a card: when no connection is open, a direct one is opened for the reading and closed after it."),
-                ("UID", "Sends GET DATA FF CA 00 00 00 (PC/SC part 3) to the card: a contactless reader answers the card's UID. On a contact reader the card refuses class FF, which the answer says."),
+                ("Card info", "What the reader knows of the card, in the exchanges and the log. Through a phone: what the phone told of the card as it found it, decoded by ISO/IEC 14443-3 (a type A card's UID, ATQA and SAK; a type B card's PUPI, application data and protocol information: its largest frame, its frame waiting time, its bit rates, NAD and CID), an NFC-F or NFC-V card's own values as bytes, the ATR and the longest command the phone sends, in the detail's columns, under one line in the exchanges; nothing is sent, and no connection is needed. Through a PC/SC reader: the connected card's ATR, then GET DATA FF CA 00 00 00 (PC/SC part 3) sent for its UID: a contactless reader answers it; on a contact reader the card refuses class FF, which the answer says."),
             ]),
             P("An error of the smart card service names its PC/SC constant and code, such as \
                \"The reader has no card (SCARD_E_NO_SMARTCARD, 0x8010000C)\"."),
@@ -261,7 +299,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             P("The control code is the one the reader gives for FEATURE_CCID_ESC_COMMAND \
                (PC/SC part 10), asked once per connection. Readers that give none get the \
                system's code:"),
-            Rows(&[
+            Names(&[
                 ("Windows", "IOCTL_CCID_ESCAPE, SCARD_CTL_CODE(3500) = 0x003136B0"),
                 ("Linux, macOS", "IOCTL_SMARTCARD_VENDOR_IFD_EXCHANGE, SCARD_CTL_CODE(1) = 0x42000001"),
             ]),
@@ -287,18 +325,20 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         title: "Settings",
         blocks: &[
             P("The theme chosen in the top right (System, Light or Dark), the Follow 61xx / \
-               6Cxx box, the JavaScript library folders, the editor scripts open in and the \
-               registered decoders are kept for the next runs, in ApduStudio.toml; so are, \
+               6Cxx box, the JavaScript library folders, the editor scripts open in, the \
+               registered decoders, the paired phones and the time a phone's card has for each \
+               command are kept for the next runs, in \
+               ApduStudio.toml; so are, \
                when the window closes, the last 50 commands of the command line and of the \
                CCID escape field, the chosen reader, chosen again at start, and the recent \
                scripts:"),
-            Rows(&[
+            Names(&[
                 ("Windows", "%APPDATA%\\ApduStudio\\ApduStudio.toml"),
                 ("Linux", "$XDG_CONFIG_HOME/apdu-studio/ApduStudio.toml, else ~/.config/apdu-studio/"),
                 ("macOS", "~/Library/Application Support/ApduStudio/ApduStudio.toml"),
             ]),
             P("--theme light or --theme dark sets the theme for one run and leaves the file \
-               alone."),
+               alone. ApduStudio's key for the phones isn't in it (see Phones)."),
         ],
     },
     Topic {
@@ -310,12 +350,22 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("--no-times", "No durations in the log."),
                 ("--command-buffer N", "The longest command, 1000 to 65536 bytes (65536)."),
                 ("--response-buffer N", "The longest answer, 1000 to 65536 bytes (65536)."),
-                ("--demo", "Simulated readers instead of PC/SC: a card's and a SAM's."),
+                ("--demo", "Simulated readers instead of PC/SC: a card's, a SAM's and a phone's."),
                 ("--theme light|dark", "The theme for this run only."),
                 (
                     "--show help|about|approval",
                     "Opens the help, or About, at start; with --demo, approval shows the \
                      approval an agent's VERIFY asks (nothing is sent).",
+                ),
+                (
+                    "--show phones|pairing",
+                    "Opens the Phones dialog at start; with --demo, pairing shows a sample of \
+                     the pairing's code.",
+                ),
+                (
+                    "--show card-info",
+                    "With --demo: connects to the demo's phone and shows its Card info in the \
+                     detail.",
                 ),
                 ("--help, --version", "Open the help, or About (the version), at start."),
                 ("script.apdu, script.js", "Opens this script at start."),
@@ -350,8 +400,12 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("--allow-read, --allow-write", "Let a JavaScript script read or write a path beyond its folders."),
                 ("--no-input", "Never ask: what isn't given takes its default, else stops the run."),
                 ("--watch", "Run again each time the script, or a module it imports, is saved; Ctrl+C ends."),
-                ("--demo", "The simulated readers: a card's and a SAM's."),
+                ("--demo", "The simulated readers: a card's, a SAM's and a phone's."),
+                ("--phones", "Listen for the paired phones while readers, send or run works (not mcp: agents reach phones through this window)."),
             ]),
+            P("apdustudio-cli phone pair shows a QR code for a phone to scan and asks in the \
+               terminal before pairing it; phone list lists the paired phones, phone forget \
+               forgets one, phone new-identity gives this PC a new key."),
             P("It prints the report as it goes and ends with an exit code: 0 no command or check \
                failed (warnings don't fail a run), 1 a command or a check failed, 2 the run \
                couldn't start (no service, reader or card, a .apdu script unreadable or with a \
@@ -387,14 +441,16 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                BINARY, and those the libraries declare in apdustudio.json once you trust \
                them (a box in the approval of one of them). Any other command \
                (one that writes, verifies a PIN or authenticates, of a proprietary class, a \
-               CCID escape) waits for your answer: Send, Allow for the session (its CLA and \
-               INS, to that card, until ApduStudio closes), or Refuse. A .apdu script is asked once, before \
+               CCID escape) waits for your answer, which names the reader: Send, Allow for the \
+               session (its CLA and INS, to that card in that reader, until ApduStudio closes \
+               or the card is taken out), or Refuse. A .apdu script is asked once, before \
                it runs."),
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
                commands only, unless --allow \"80 60\" (the commands of a pattern) or \
                --dangerously-allow-all-commands (every one: the agent is told that nothing \
                stops a wrong PIN or key). Test cards only: the commands, the answers and what \
-               a script prints reach the agent's model."),
+               a script prints reach the agent's model. A phone is a reader like the others, \
+               which agents reach through this window only."),
             H("Task prompts"),
             P("A prompt starts a task with its method. Copy one into the agent, changed as you \
                need. A client that lists a server's prompts also offers them as commands, and \
@@ -405,7 +461,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
     Topic {
         title: "Keys",
         blocks: &[
-            Rows(&[
+            Names(&[
                 ("Enter", "Transmit the command line, or evaluate it in JS mode."),
                 ("Shift+Enter", "A new line in JS mode."),
                 ("Up, Down", "The command line's history."),

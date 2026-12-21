@@ -75,6 +75,40 @@ impl Stamp {
     }
 }
 
+/// A day the settings keep ("2026-12-20"), written as the exchanges write theirs: "20 December
+/// 2026", or "Sunday 20 December 2026" with `weekday`. One that doesn't read as a day stays as
+/// it is.
+pub(super) fn written_day(day: &str, weekday: bool) -> String {
+    let mut parts = day.trim().splitn(3, '-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return day.to_string();
+    };
+    let (Ok(year), Ok(month), Ok(day_of)) = (y.parse::<i32>(), m.parse::<u8>(), d.parse::<u8>())
+    else {
+        return day.to_string();
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day_of) {
+        return day.to_string();
+    }
+    let s = Stamp {
+        year,
+        month,
+        day: day_of,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milli: 0,
+    };
+    let line = s.day_line();
+    if weekday {
+        line
+    } else {
+        line.split_once(' ')
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or(line)
+    }
+}
+
 /// `t` in UTC.
 fn utc(t: SystemTime) -> Stamp {
     let since = t.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -192,6 +226,14 @@ pub(super) mod tests {
             second: 5,
             milli: 123,
         }
+    }
+
+    #[test]
+    fn a_kept_day_is_written_as_the_exchanges_write_theirs() {
+        assert_eq!(written_day("2026-12-20", false), "20 December 2026");
+        assert_eq!(written_day("2026-12-20", true), "Sunday 20 December 2026");
+        assert_eq!(written_day("2026-02-31x", false), "2026-02-31x");
+        assert_eq!(written_day("", true), "");
     }
 
     #[test]

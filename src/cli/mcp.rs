@@ -20,8 +20,8 @@ use crate::js::engine::Console;
 use crate::js::host::Served;
 use crate::mcp::guard::{self, Guard as Reading};
 use crate::mcp::{self as protocol, channel, Reply, Tools};
-use crate::reader::stall::{self, Stall};
-use crate::reader::{Error, ReaderStatus};
+use crate::reader::stall::{self, Late, Stall};
+use crate::reader::{Clearance, Error, ReaderStatus};
 use crate::scenario::parse_hex;
 
 /// Serves MCP on the standard input and output until the input ends.
@@ -232,11 +232,48 @@ impl Tools for Attaching {
 
 /// What the person answers when a command doesn't only read: Ok, or why not. Called on the
 /// thread that serves the call, which waits for the answer. `script`: the `.apdu` script the
-/// commands are in (asked once, before it runs); None: one command, about to go.
-/// Asks the person to approve commands: one command, or a `.apdu` script's (its path, and how
-/// many times it runs).
-pub(crate) type Ask =
-    Arc<dyn Fn(Option<(&Path, u32)>, &[Outgoing]) -> Result<(), String> + Send + Sync>;
+/// commands are in (asked once, before it runs), and how many times it runs; None: one
+/// command, about to go. `to`: where they go, which the approval names.
+pub(crate) type Ask = Arc<
+    dyn Fn(Option<(&Path, u32)>, &Destination, &[Outgoing]) -> Result<(), String> + Send + Sync,
+>;
+
+/// Where commands go, for the person's approval: the reader, its card's ATR, and why the
+/// connection takes no CCID escape command when it takes none (a phone's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Destination {
+    pub(crate) reader: String,
+    pub(crate) atr: Option<Vec<u8>>,
+    pub(crate) no_escape: Option<String>,
+}
+
+impl Destination {
+    /// The connection `link` to `reader`, whose card's ATR is `atr` (None: as the card says).
+    pub(crate) fn of(reader: &str, atr: Option<Vec<u8>>, link: &dyn CardLink) -> Destination {
+        Destination {
+            reader: reader.to_string(),
+            atr: atr.or_else(|| link.status().ok().map(|s| s.atr)),
+            no_escape: link.refuses_escape(),
+        }
+    }
+}
+
+/// Refuses an escape command to a connection that takes none (a phone's), before anyone is
+/// asked: the person would approve a command the reader can only refuse.
+fn escape_refused(cmd: &Outgoing, to: Option<&Destination>) -> Result<(), String> {
+    match to {
+        Some(d) if cmd.target == Target::Reader => match &d.no_escape {
+            Some(why) => Err(format!(
+                "ApduStudio didn't send {}, {}, to {}: {why}",
+                hex(&cmd.apdu),
+                guard::name(cmd.target, &cmd.apdu),
+                d.reader
+            )),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
 
 /// Which commands go.
 #[derive(Clone)]
@@ -296,6 +333,20 @@ pub(crate) struct Local {
     pub(super) allowed: Vec<String>,
     /// The stalled commands the agent was told of (`tell_stalls`).
     told: Vec<Stall>,
+    /// The look at the stalled commands that `readers` listed, for `tell_stalls` to tell
+    /// after its reply: the list and the notes under it then say the same.
+    look: Option<StallLook>,
+    /// The late answers of a look whose call panicked before telling them: the next look
+    /// tells them.
+    late_left: Vec<Late>,
+}
+
+/// One look at the commands the readers haven't answered (`Local::look_at_stalls`).
+struct StallLook {
+    /// Those the readers answered at last since the last look, each once.
+    late: Vec<Late>,
+    /// Those still unanswered.
+    stalls: Vec<Stall>,
 }
 
 /// The default time limits of `run`, `eval` and `send`, in seconds.
@@ -306,7 +357,10 @@ const SEND_LIMIT: f64 = 60.0;
 impl Local {
     pub(super) fn new(base: RunArgs, permit: Permit, open: SystemOpener) -> Local {
         Local {
-            base,
+            base: RunArgs {
+                origin: Origin::Agent,
+                ..base
+            },
             permit,
             open,
             system: None,
@@ -320,18 +374,22 @@ impl Local {
             trusted: Vec::new(),
             allowed: Vec::new(),
             told: Vec::new(),
+            look: None,
+            late_left: Vec::new(),
         }
     }
 
     /// The window's session: the person approves the commands that don't only read (`ask`),
     /// and the window shows the lines of each call as they come (`watch`). Its service and
-    /// connection are the window's, lent for each call.
-    pub(crate) fn window(ask: Ask, watch: Watch) -> Local {
+    /// connection are the window's, lent for each call; its exchanges take the window's
+    /// `numbers`.
+    pub(crate) fn window(ask: Ask, watch: Watch, numbers: Numbers) -> Local {
         let mut l = Local::new(
             RunArgs::new(PathBuf::new()),
             Permit::Ask(ask),
             Box::new(|| Err(Error::NoService)),
         );
+        l.base.numbers = numbers;
         l.watch = Some(watch);
         l
     }
@@ -432,15 +490,41 @@ impl Local {
         g
     }
 
+    /// How the guard of a call lets each of its card commands go, which `allowed` and a run's
+    /// first check decide with the same `reading`: the guard's reading commands read; what
+    /// `--allow` or `--dangerously-allow-all-commands` lets go is allowed; any other went
+    /// because the person approved it in the window, for the call or for the session, as
+    /// nothing else lets it go (phone link §9.5).
+    fn judge(permit: &Permit, reading: &Reading) -> Judge {
+        let all = matches!(permit, Permit::All);
+        let reading = reading.clone();
+        Arc::new(move |apdu: &[u8]| {
+            if reading.reads(Target::Card, apdu) {
+                Clearance::Reads
+            } else if all || reading.reading(Target::Card, apdu).is_some() {
+                Clearance::Allowed
+            } else {
+                Clearance::Approved
+            }
+        })
+    }
+
     /// Ok when `cmd` may go: it reads, every command may (`--dangerously-allow-all-commands`), or the
-    /// person approves it.
-    fn allowed(permit: &Permit, reading: &Reading, cmd: &Outgoing) -> Result<(), String> {
+    /// person approves it. `to` says where it goes, asked only for a command that doesn't read.
+    fn allowed(
+        permit: &Permit,
+        reading: &Reading,
+        cmd: &Outgoing,
+        to: &mut dyn FnMut() -> Option<Destination>,
+    ) -> Result<(), String> {
         if reading.reading(cmd.target, &cmd.apdu).is_some() {
             return Ok(());
         }
+        let to = to();
+        escape_refused(cmd, to.as_ref())?;
         match permit {
             Permit::All => Ok(()),
-            Permit::Ask(ask) => ask(None, std::slice::from_ref(cmd)),
+            Permit::Ask(ask) => ask(None, &to.unwrap_or_default(), std::slice::from_ref(cmd)),
             Permit::Reading => {
                 let options = match (cmd.target, &cmd.apdu[..]) {
                     (Target::Card, [cla, ins, ..]) => format!(
@@ -486,7 +570,7 @@ impl Local {
         let system = self.system()?;
         let link = system
             .connect(&name, share, proto)
-            .map_err(|e| format!("{name}: {}", card::error_text(e)))?;
+            .map_err(|e| format!("{name}: {}", card::connect_error_text(&**system, &name, e)))?;
         let (atr, protocol) = card_state(link.as_ref());
         self.decoding = Decoding::start(&self.base, &name, atr.as_deref());
         let mut text = format!("{}.", card::connection_text(&name, share, &protocol));
@@ -553,10 +637,14 @@ impl Local {
     // ------------------------------------------------------------------------ tools
 
     fn readers(&mut self) -> Result<Reply, String> {
+        // The notes after the reply come from the same look: an answer that lands meanwhile is
+        // told by the next call, not under a list that says its reader is busy.
+        let look = self.look_at_stalls();
+        let stalls = look.stalls.clone();
+        self.look = Some(look);
         let names = self.reader_names()?;
         let states: Vec<ReaderStatus> = self.system()?.reader_states(&names).unwrap_or_default();
         let connected = self.card.as_ref().map(|c| c.name.clone());
-        let stalls = self.stalls();
         let mut text = String::new();
         let mut list = Vec::new();
         for (i, name) in names.iter().enumerate() {
@@ -661,8 +749,9 @@ impl Local {
         match c.link.disconnect(disp) {
             Ok(()) => Ok(Reply::text(readers::disconnected_text(&name, disp))),
             Err((link, e)) => {
+                let text = card::link_error_text(link.as_ref(), e);
                 self.card = Some(Card { link, ..c });
-                Err(format!("{name}: {}", card::error_text(e)))
+                Err(format!("{name}: {text}"))
             }
         }
     }
@@ -704,15 +793,27 @@ impl Local {
             code,
             ..Outgoing::default()
         };
-        Self::allowed(&self.permit, &self.reading(), &out)?;
+        // Connected first: the approval names the reader and the card it goes to.
         let connected = self.ensure_card()?;
+        let reading = self.reading();
         let card = self.card.as_mut().expect("connected above");
+        let mut to = || {
+            Some(Destination::of(
+                &card.name,
+                card.atr.clone(),
+                card.link.as_ref(),
+            ))
+        };
+        Self::allowed(&self.permit, &reading, &out, &mut to)?;
         let (mut session, _) = Session::start("agent", 1, settings(&self.base));
+        session.sent_as(self.base.origin, self.base.numbers.clone());
+        session.within(Some(Duration::from_secs_f64(limit)));
+        session.judged_by(Some(Self::judge(&self.permit, &reading)));
         let watchdog = cancel.after(Duration::from_secs_f64(limit));
         let (ex, done) = session.send(&out, Some(card.link.as_mut()), &mut |_| {});
         drop(watchdog);
         let number = self.next_exchange();
-        let line = exchange_json(1, &done, "", None, None, None);
+        let line = exchange_json(1, &done, "", None, None, None, self.base.hosted);
         self.show(&line);
         self.record(&line, "send");
         let mut text = connected.unwrap_or_default();
@@ -887,6 +988,7 @@ impl Local {
             a.iterations = n as u32;
         }
         let limit = limit(args, RUN_LIMIT)?;
+        a.limit = Some(Duration::from_secs_f64(limit));
         if !path.is_file() {
             return Err(format!("can't read {}: no such file", path.display()));
         }
@@ -921,9 +1023,7 @@ impl Local {
                 .collect();
             if !others.is_empty() {
                 match &permit {
-                    Permit::All => {}
-                    Permit::Ask(ask) => ask(Some((&path, a.iterations)), &others)
-                        .map_err(|e| format!("ApduStudio didn't run {}: {e}", path.display()))?,
+                    Permit::All | Permit::Ask(_) => {}
                     Permit::Reading => {
                         let list: Vec<String> = others
                             .iter()
@@ -940,9 +1040,23 @@ impl Local {
                     }
                 }
             }
-            Some(sc)
+            Some((sc, others))
         };
         let connected = self.ensure_card()?;
+        // The person approves the script's commands for the card it runs on, once.
+        if let Some((_, others)) = &sc {
+            let c = self.card.as_ref().expect("connected above");
+            let to = Destination::of(&c.name, c.atr.clone(), c.link.as_ref());
+            for o in others {
+                escape_refused(o, Some(&to))
+                    .map_err(|e| format!("ApduStudio didn't run {}: {e}", path.display()))?;
+            }
+            if let (false, Permit::Ask(ask)) = (others.is_empty(), &permit) {
+                ask(Some((&path, a.iterations)), &to, others)
+                    .map_err(|e| format!("ApduStudio didn't run {}: {e}", path.display()))?;
+            }
+        }
+        let sc = sc.map(|(sc, _)| sc);
         // The service may have stopped since the connection (readers failed): open it again.
         let system = match self.system.take() {
             Some(s) => s,
@@ -965,13 +1079,17 @@ impl Local {
         let mut out = Watched::new(self.watch.as_ref());
         let mut err = Vec::new();
         let watchdog = cancel.after(Duration::from_secs_f64(limit));
+        let judge = Self::judge(&permit, &reading);
         let (ran, system, link) = match &sc {
             None => {
-                let check = |o: &Outgoing| Self::allowed(&permit, &reading, o);
+                let check = |o: &Outgoing, to: &mut dyn FnMut() -> Option<Destination>| {
+                    Self::allowed(&permit, &reading, o, to)
+                };
                 let lent = Lent {
                     journal: None,
                     input: None,
                     guard: Some(&check),
+                    judge: Some(judge),
                     cancel: Some(cancel),
                 };
                 let (code, system, link) =
@@ -979,7 +1097,8 @@ impl Local {
                 (Ok(code), system, link)
             }
             Some(sc) => {
-                let (ran, system, link) = run_apdu_on(&a, sc, c, None, &mut out, Some(cancel));
+                let (ran, system, link) =
+                    run_apdu_on(&a, sc, c, None, &mut out, Some((cancel, judge)));
                 (ran, system, Some(link))
             }
         };
@@ -1041,7 +1160,9 @@ impl Local {
         }
         let reading = self.reading();
         let permit = self.permit.clone();
-        let check = |o: &Outgoing| Self::allowed(&permit, &reading, o);
+        let check = |o: &Outgoing, to: &mut dyn FnMut() -> Option<Destination>| {
+            Self::allowed(&permit, &reading, o, to)
+        };
         let (link, conn, atr, protocol) = match self.card.take() {
             Some(c) => (
                 Some(c.link),
@@ -1069,7 +1190,10 @@ impl Local {
             .take()
             .or_else(|| (self.open)().ok())
             .unwrap_or_else(|| Box::new(Absent));
-        let (session, _) = Session::start("console", 1, settings(&a));
+        let (mut session, _) = Session::start("console", 1, settings(&a));
+        session.sent_as(a.origin, a.numbers.clone());
+        session.within(Some(Duration::from_secs_f64(limit)));
+        session.judged_by(Some(Self::judge(&self.permit, &reading)));
         let mut out = Watched::new(self.watch.as_ref());
         let mut err = Vec::new();
         let console = self.console.as_ref().expect("started above");
@@ -1182,22 +1306,42 @@ impl Local {
         stalls
     }
 
-    /// Tells the agent, after the reply `r`, of a command ApduStudio stopped waiting for in
-    /// this call (or in one whose reply the client didn't take), once, and of those the readers
-    /// answered at last.
-    fn tell_stalls(&mut self, r: &mut Reply, cancel: &Cancel) {
-        let mut notes: Vec<String> = self
+    /// One look at the stalled commands: the service's, those still unanswered and those
+    /// answered at last read at once, then the connection's. A command the connection's read
+    /// no longer finds is answered: the next look tells it.
+    fn look_at_stalls(&mut self) -> StallLook {
+        let (mut stalls, now) = self
             .system
             .as_mut()
-            .map(|s| s.answered_late())
-            .unwrap_or_default()
-            .iter()
-            .map(card::late_note)
-            .collect();
-        let stalls = self.stalls();
+            .map(|s| s.look_at_stalls(&|_| true))
+            .unwrap_or_default();
+        if let Some(s) = self.card.as_ref().and_then(|c| c.link.stall()) {
+            if !stalls.contains(&s) {
+                stalls.push(s);
+            }
+        }
+        let mut late = std::mem::take(&mut self.late_left);
+        late.extend(now);
+        StallLook { late, stalls }
+    }
+
+    /// Tells the agent, after the reply `r`, of a command ApduStudio stopped waiting for in
+    /// this call (or in one whose reply the client didn't take), once, and of those the readers
+    /// answered at last: as `readers` saw them, when it listed them.
+    fn tell_stalls(&mut self, r: &mut Reply, cancel: &Cancel) {
+        let StallLook { late, stalls } = match self.look.take() {
+            Some(look) => look,
+            None => self.look_at_stalls(),
+        };
         self.told.retain(|t| stalls.contains(t));
         // The client gets no reply to a call it cancelled: the next one tells it.
         let replied = !cancel.cancelled() || cancel.timed_out();
+        let mut notes: Vec<String> = Vec::new();
+        if replied {
+            notes.extend(late.iter().map(card::late_note));
+        } else {
+            self.late_left = late;
+        }
         for s in stalls {
             if self.told.contains(&s) {
                 continue;
@@ -1284,6 +1428,9 @@ impl Tools for Local {
         self.close();
         self.decoded_for = None;
         self.console = None;
+        if let Some(look) = self.look.take() {
+            self.late_left = look.late;
+        }
         name.map(|n| {
             format!("Its connection to {n} was closed, to be safe: connect again to go on.")
         })

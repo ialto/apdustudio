@@ -14,6 +14,7 @@
 //! - `view`: the window's panels (`view/`: the connection bar, the Script panel of each kind of
 //!   script, the exchanges, the command bar);
 //! - `dialogs`: the few questions that need an answer before going on;
+//! - `phones`: phones as readers: the Phones dialog, the pairing;
 //! - `help`: the help window (F1), its topics as data (`help/topics.rs`);
 //! - `widgets`: the theme and small drawing helpers.
 
@@ -28,6 +29,7 @@ mod editor;
 mod files;
 mod help;
 mod local_time;
+mod phones;
 mod run;
 mod script;
 #[cfg(test)]
@@ -41,6 +43,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::journal::Journal;
+use crate::reader::phone::Phones;
 use crate::reader::{Disp, Proto, Share, SystemOpener};
 use crate::runner::{time_taken, Mark, Run};
 use crate::scenario::{Command, Scenario, Target};
@@ -179,10 +182,16 @@ pub struct ApduStudio {
     stop_requested: bool,
     /// Waiting for a card: the last check found one in the reader.
     card_seen: bool,
-    /// The last look at the selected reader: its name, and whether a card was in it.
-    seen: Option<(String, bool)>,
+    /// The last look at the selected reader: its name, whether a card was in it, and the
+    /// reader's count of cards in and out (`ReaderStatus::events`; None after the window
+    /// connected again, which may count).
+    seen: Option<(String, bool, Option<u32>)>,
     /// The connected card was taken out: the connection is lost until Reconnect.
     card_removed: bool,
+    /// Why the connection's phone isn't there, its link down or its reader off (the phone's
+    /// words): the connection waits, and goes on only if the phone comes back with the card
+    /// still activated (phone link §8.2).
+    phone_away: Option<String>,
     /// The commands ApduStudio stopped waiting for that the window told of, while their
     /// readers haven't answered (`reader::stall`), and whether each was the person's.
     stalls: Vec<(crate::reader::stall::Stall, bool)>,
@@ -204,6 +213,10 @@ pub struct ApduStudio {
 
     /// Where the scenario panel's parts were on the last frame.
     scenario_layout: ScenarioLayout,
+    /// The rows that ran past their pane on the last frame, as egui lets a row do with nothing
+    /// to show it: none should, at any size.
+    #[cfg(test)]
+    overflows: Vec<&'static str>,
     /// What is kept between runs (the theme), as read at start and changed since.
     settings: Settings,
     /// The settings file couldn't be read at the start: it is never written over.
@@ -221,6 +234,8 @@ pub struct ApduStudio {
     decoders: decoders::DecoderState,
     /// The agents' calls.
     agent: agent::AgentState,
+    /// The phones: listening for them, pairing them.
+    phone: phones::PhoneState,
 
     frames: u32,
     shot_requested: bool,
@@ -250,9 +265,18 @@ impl Default for ScenarioLayout {
 }
 
 impl ApduStudio {
-    pub fn new(cc: &eframe::CreationContext<'_>, opts: Options, open_system: SystemOpener) -> Self {
+    /// The window, on the smart card service `open_system` gives, which lists the phones
+    /// `phones` lists after its readers (`reader::phone::opener`).
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        opts: Options,
+        open_system: SystemOpener,
+        phones: Phones,
+    ) -> Self {
         widgets::apply_style(&cc.egui_ctx);
-        let mut app = Self::create(opts, open_system);
+        let ctx = cc.egui_ctx.clone();
+        phones.on_change(move || ctx.request_repaint());
+        let mut app = Self::create_with(opts, open_system, phones);
         app.apply_theme(&cc.egui_ctx);
         if app.serves_agents() {
             let name = crate::mcp::channel::default_name();
@@ -302,6 +326,7 @@ impl ApduStudio {
         if reader.is_some() {
             s.last_reader = reader;
         }
+        self.phones_from_disk();
         if let Some(path) = &self.opts.settings {
             if !self.settings.is_newer() && !self.settings_unreadable {
                 let _ = settings::save(path, &self.settings);
@@ -310,8 +335,15 @@ impl ApduStudio {
     }
 
     /// Writes the settings for the next runs; `what` names the change in the message if it
-    /// can't be kept.
+    /// can't be kept. The paired phones are the file's: `apdustudio-cli phone` changes them
+    /// too.
     fn keep_settings(&mut self, what: &str) {
+        self.phones_from_disk();
+        self.write_settings(what);
+    }
+
+    /// Writes the settings as they are.
+    fn write_settings(&mut self, what: &str) {
         let Some(path) = self.opts.settings.clone() else {
             return;
         };
@@ -339,11 +371,17 @@ impl ApduStudio {
 
     /// The app state without a window: `open_system` gives it the smart card service.
     pub fn create(opts: Options, open_system: SystemOpener) -> Self {
+        Self::create_with(opts, open_system, Phones::default())
+    }
+
+    /// As `create`, with the phones `open_system` lists after its readers.
+    pub fn create_with(opts: Options, open_system: SystemOpener, phones: Phones) -> Self {
         let (kept, unreadable) = match &opts.settings {
             Some(p) => settings::load(p),
             None => (Settings::default(), None),
         };
         let log_path = kept.log_file.clone().unwrap_or_else(log_path);
+        phones.set_timeout(kept.phone_time());
 
         let mut app = ApduStudio {
             opts,
@@ -385,6 +423,7 @@ impl ApduStudio {
             card_seen: false,
             seen: None,
             card_removed: false,
+            phone_away: None,
             stalls: Vec::new(),
             gave_up: None,
             #[cfg(test)]
@@ -393,6 +432,8 @@ impl ApduStudio {
             filter: transcript::Filter::default(),
             last_presence_check: None,
             scenario_layout: ScenarioLayout::default(),
+            #[cfg(test)]
+            overflows: Vec::new(),
             settings: kept,
             settings_unreadable: unreadable.is_some(),
             quitting: None,
@@ -401,6 +442,7 @@ impl ApduStudio {
             help: help::HelpState::default(),
             decoders: decoders::DecoderState::default(),
             agent: agent::AgentState::default(),
+            phone: phones::PhoneState::new(phones),
             frames: 0,
             shot_requested: false,
         };
@@ -428,6 +470,18 @@ impl ApduStudio {
             Some(crate::Show::Approval) if app.opts.demo => app.show_sample_approval(),
             Some(crate::Show::Approval) => app.message(
                 "--show approval shows a sample of an agent's approval with --demo only: it was \
+                 left aside.",
+            ),
+            Some(crate::Show::Phones) => app.open_phones(),
+            Some(crate::Show::Pairing) if app.opts.demo => app.show_pairing(),
+            Some(crate::Show::Pairing) => app.message(
+                "--show pairing shows a sample of the pairing's code with --demo only: it was \
+                 left aside.",
+            ),
+            // Once the readers are listed (`refresh_readers`).
+            Some(crate::Show::CardInfo) if app.opts.demo => {}
+            Some(crate::Show::CardInfo) => app.message(
+                "--show card-info shows the demo phone's Card info with --demo only: it was \
                  left aside.",
             ),
             None => {}
@@ -482,6 +536,7 @@ impl ApduStudio {
         self.card_open = false;
         self.card_info = None;
         self.card_removed = false;
+        self.phone_away = None;
     }
 
     fn reader_name(&self) -> String {
@@ -559,8 +614,9 @@ impl ApduStudio {
                 self.start_run();
             }
         }
-        // ...with the first answer that carries data shown in detail.
-        if self.opts.demo && self.frames == 90 {
+        // ...with the first answer that carries data shown in detail, unless the Card info
+        // asked is shown there.
+        if self.opts.demo && self.frames == 90 && self.opts.show != Some(crate::Show::CardInfo) {
             let first = self
                 .transcript
                 .entries()
@@ -737,6 +793,7 @@ impl ApduStudio {
         let ctx = ui.ctx().clone();
         self.pump();
         self.serve_agents();
+        self.phones_tick(&ctx);
         let (esc, f1, f5) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),

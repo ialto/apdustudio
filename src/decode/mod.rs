@@ -3,7 +3,8 @@
 
 //! What the bytes mean, by the standards that define them: the ATR (ISO/IEC 7816-3 §8, the
 //! historical bytes of ISO/IEC 7816-4 §8, and the ATR a contactless reader builds per PC/SC
-//! part 3), the command APDU (ISO/IEC 7816-4 §5) and the status word (ISO/IEC 7816-4 §5.6).
+//! part 3), the command APDU (ISO/IEC 7816-4 §5), the status word (ISO/IEC 7816-4 §5.6), and
+//! what a contactless card tells as it is activated (ISO/IEC 14443-3).
 //!
 //! Each field says which bytes it covers, what they mean and where the standard defines them.
 //! Values outside what the standards define are said to be so, never guessed. The texts are
@@ -168,13 +169,15 @@ pub const SW: &str = "SW1 SW2";
 /// The name of a response's data field.
 pub const DATA: &str = "Data";
 
-/// Widest bytes column in `to_text` (8 bytes); longer bytes push their row's other columns on.
+/// Widest bytes column in `to_text` (8 bytes); longer bytes have a line of their own, above
+/// their row.
 const TEXT_BYTES: usize = 3 * 8 - 1;
 
 /// Fields decoded from `source`, as plain text, one per line, in the detail's columns: the
 /// bytes (in full, or the bits), the name (indented two spaces a level), the meaning, then the
 /// standard's clause in brackets. Each column is padded to its widest entry, the bytes column
-/// to 8 bytes at most.
+/// to 8 bytes at most: longer bytes (a 13-byte ATR) are on a line of their own, whole, and
+/// their row under them keeps the names' column.
 pub fn to_text(fields: &[Field], source: &[u8]) -> String {
     fn rows(fs: &[Field], depth: usize, source: &[u8], out: &mut Vec<[String; 4]>) {
         for f in fs {
@@ -201,6 +204,13 @@ pub fn to_text(fields: &[Field], source: &[u8]) -> String {
     let name_w = all.iter().map(|r| r[1].chars().count()).max().unwrap_or(0);
     let mut s = String::new();
     for [bytes, name, meaning, reference] in all {
+        let bytes = if bytes.chars().count() > bytes_w {
+            s.push_str(&bytes);
+            s.push('\n');
+            String::new()
+        } else {
+            bytes
+        };
         let mut line = format!("{bytes:bytes_w$}  {name:name_w$}  {meaning}");
         if !reference.is_empty() {
             line.push_str(&format!("  [{reference}]"));
@@ -287,6 +297,7 @@ const PCSC3_SUP2: &str = "PC/SC part 3, supplemental document for contactless IC
 
 mod apdu;
 mod atr;
+pub mod iso14443;
 
 pub use apdu::{command, response, response_to};
 pub use atr::atr;
@@ -720,7 +731,8 @@ mod tests {
         let long = field(at(2, 10), "Data", "Ten bytes", "Ref");
         let text = to_text(&[parent, long], &source);
         let lines: Vec<&str> = text.lines().collect();
-        // The bytes column is 8 bytes wide; longer bytes push their row on.
+        // The bytes column is 8 bytes wide; longer bytes are on a line of their own, and the
+        // names keep their column.
         assert_eq!(
             lines.first().copied(),
             Some("3B                       TS     Direct convention  [ISO/IEC 7816-3 §8.1]")
@@ -729,11 +741,12 @@ mod tests {
             lines.get(1).copied(),
             Some("01                         Bit  One")
         );
+        assert_eq!(lines.get(2).copied(), Some(["AA"; 10].join(" ").as_str()));
         assert_eq!(
-            lines.get(2).copied(),
-            Some(format!("{}  Data   Ten bytes  [Ref]", ["AA"; 10].join(" ")).as_str())
+            lines.get(3).copied(),
+            Some(format!("{}  Data   Ten bytes  [Ref]", " ".repeat(23)).as_str())
         );
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 4);
         assert_eq!(to_text(&[], &[]), "");
     }
 

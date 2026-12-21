@@ -10,15 +10,28 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, Id, Layout, RichText, TextStyle, Ui};
 
 use super::transcript::{exchange_label, hex, Body, Channel, Decoded, Entry, Verdict};
-use super::widgets::{copy_button, Palette};
+use super::widgets::{button_width, copy_button, label_width, Palette};
 use super::ApduStudio;
 use crate::decode::{self, Field, Span};
 use crate::iso;
 use crate::js::host::View;
 use crate::scenario::Target;
 
-/// Most characters of bytes shown in the first column (8 bytes); the rest is in its tooltip.
-const BYTES_SHOWN: usize = 3 * 8 - 1;
+/// An exchange's buttons in the detail's header.
+const TO_COMMAND_LINE: &str = "To command line";
+const COPY_ANSWER: &str = "Copy answer";
+const ADD_TO_SCRIPT: &str = "Add to script";
+
+/// Most bytes shown in the first column; the rest is in its tooltip.
+const BYTES_SHOWN: usize = 8;
+
+/// Most bytes shown in the first column of a pane narrower than `NARROW`: 8 left the meaning a
+/// word a line.
+const BYTES_SHOWN_NARROW: usize = 4;
+
+/// The pane's width under which the first column shows `BYTES_SHOWN_NARROW` bytes: the
+/// detail's width at the window's smallest size.
+const NARROW: f32 = 600.0;
 
 impl ApduStudio {
     /// The detail panel's content for entry `e`.
@@ -26,11 +39,33 @@ impl ApduStudio {
         let mut close = false;
         let mut use_command = None;
         let mut to_script = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Detail").strong());
+        // An exchange's own buttons go to a second row when the title's can't hold them: the
+        // header never gets wider than the pane, which moved the fields with it.
+        let extras: Vec<&str> = match &e.body {
+            Body::Exchange { reply, .. } => {
+                let mut b = vec![TO_COMMAND_LINE];
+                if reply.is_ok() {
+                    b.push(COPY_ANSWER);
+                }
+                b.push(ADD_TO_SCRIPT);
+                b
+            }
+            Body::Note { .. } => Vec::new(),
+        };
+        let bounds = ui.max_rect();
+        let time = e.at.time();
+        let title = RichText::new("Detail").strong();
+        let clock = RichText::new(time.as_str()).color(p.weak).monospace();
+        let needed = label_width(ui, title.clone())
+            + label_width(ui, clock.clone())
+            + button_width(ui, "Close")
+            + button_width(ui, "Copy detail")
+            + extras.iter().map(|b| button_width(ui, b)).sum::<f32>();
+        let one_row = needed <= ui.available_width();
+        let row = ui.horizontal(|ui| {
+            ui.label(title);
             // The day on hover: the list says it once a day.
-            ui.label(RichText::new(e.at.time()).color(p.weak).monospace())
-                .on_hover_text(e.at.day_line());
+            ui.label(clock).on_hover_text(e.at.day_line());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Close").clicked() {
                     close = true;
@@ -42,43 +77,22 @@ impl ApduStudio {
                 {
                     ui.ctx().copy_text(detail_text(e));
                 }
-                if let Body::Exchange { .. } = &e.body {
-                    if ui
-                        .add_enabled(
-                            !self.running && self.js.is_none(),
-                            egui::Button::new("Add to script"),
-                        )
-                        .on_hover_text(
-                            "A row after the selected one, with this command; its expected \
-                             answer is this answer's length and status word (edit it to check \
-                             the data too)",
-                        )
-                        .on_disabled_hover_text("For a .apdu script, when no run is going on")
-                        .clicked()
-                    {
-                        to_script = true;
-                    }
-                }
-                if let Body::Exchange { sent, reply, .. } = &e.body {
-                    if let Ok(r) = reply {
-                        if ui
-                            .button("Copy answer")
-                            .on_hover_text("The answer's bytes, as hex")
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(hex(r).replace(' ', ""));
-                        }
-                    }
-                    if ui
-                        .add_enabled(!self.running, egui::Button::new("To command line"))
-                        .on_hover_text("Put this command in the command line")
-                        .clicked()
-                    {
-                        use_command = Some(hex(sent).replace(' ', ""));
+                if one_row {
+                    for b in extras.iter().rev() {
+                        self.detail_button(ui, b, e, &mut use_command, &mut to_script);
                     }
                 }
             });
         });
+        self.check_fit("the detail's header", bounds, row.response.rect);
+        if !one_row && !extras.is_empty() {
+            let row = ui.horizontal(|ui| {
+                for b in &extras {
+                    self.detail_button(ui, b, e, &mut use_command, &mut to_script);
+                }
+            });
+            self.check_fit("the detail's buttons", bounds, row.response.rect);
+        }
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .id_salt("detail")
@@ -89,10 +103,17 @@ impl ApduStudio {
                     answer,
                     text,
                     view,
+                    told,
                     ..
                 } => {
                     if let Some(v) = view {
                         show_view(ui, p, e.id, text, v);
+                    }
+                    if let Some(t) = told {
+                        ui.label(RichText::new(&t.title).strong());
+                        let hover = Hover::new(ui, ("told", e.id));
+                        fields(ui, p, &hover, &t.fields, &t.source, p.text);
+                        ui.add_space(8.0);
                     }
                     for (k, (whose, atr)) in atrs.iter().enumerate() {
                         if k > 0 {
@@ -141,9 +162,10 @@ impl ApduStudio {
                     decoded,
                     via,
                 } => {
+                    // No time when it has none, rather than a lone "-".
                     let took = took
-                        .map(|d| format!("{} ms", d.as_millis()))
-                        .unwrap_or_else(|| "-".into());
+                        .map(|d| format!("  ·  {} ms", d.as_millis()))
+                        .unwrap_or_default();
                     let to = match via {
                         Some(v) => format!(
                             "{}  ·  {}",
@@ -152,8 +174,26 @@ impl ApduStudio {
                         ),
                         None => exchange_label(*channel, None),
                     };
-                    ui.label(RichText::new(format!("{to}  ·  {took}")).color(p.weak));
+                    // The number a phone shows with the command (phone link §9.5).
+                    ui.label(
+                        RichText::new(format!("#{}  ·  {to}{took}", e.id)).color(p.weak),
+                    )
+                    .on_hover_text(
+                        "The exchange's number: a phone shows it with the command, and the \
+                         agents' exchanges tool lists the exchange by it",
+                    );
                     ui.add_space(4.0);
+                    // Why it failed first: it is what the person opened it for. Below, under
+                    // the answer, it would be a scroll away.
+                    let problem = match (reply, verdict) {
+                        (Err(why), _) => Some(why.as_str()),
+                        (Ok(_), Verdict::Failed(why)) => Some(why.as_str()),
+                        _ => None,
+                    };
+                    if let Some(why) = problem {
+                        ui.add(egui::Label::new(RichText::new(why).color(p.err)).wrap());
+                        ui.add_space(6.0);
+                    }
                     // A CCID escape goes to the reader in its maker's format: nothing to decode.
                     let iso = *channel == Channel::Card;
                     if let Some(clear) = plain {
@@ -190,8 +230,8 @@ impl ApduStudio {
                                 dump(ui, p, data, p.text, hover.now(ui));
                             }
                         }
-                        Err(why) => {
-                            ui.label(RichText::new(why).color(p.err));
+                        Err(_) => {
+                            ui.label(RichText::new("None: why is said above").color(p.weak));
                         }
                     }
                     let data = reply.as_deref().map(|r| answer_data(r, iso)).ok();
@@ -210,10 +250,8 @@ impl ApduStudio {
                             ui.add_space(6.0);
                             ui.label(RichText::new("As expected").color(p.ok));
                         }
-                        Verdict::Failed(why) => {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(why).color(p.err));
-                        }
+                        // Said at the top.
+                        Verdict::Failed(_) => {}
                     }
                 }
             });
@@ -226,6 +264,59 @@ impl ApduStudio {
         }
         if to_script {
             self.add_to_script(e);
+        }
+    }
+
+    /// One of an exchange's buttons in the detail's header: `which` of `TO_COMMAND_LINE`,
+    /// `COPY_ANSWER` and `ADD_TO_SCRIPT`.
+    fn detail_button(
+        &self,
+        ui: &mut Ui,
+        which: &str,
+        e: &Entry,
+        use_command: &mut Option<String>,
+        to_script: &mut bool,
+    ) {
+        let Body::Exchange { sent, reply, .. } = &e.body else {
+            return;
+        };
+        match which {
+            TO_COMMAND_LINE => {
+                if ui
+                    .add_enabled(!self.running, egui::Button::new(TO_COMMAND_LINE))
+                    .on_hover_text("Put this command in the command line")
+                    .clicked()
+                {
+                    *use_command = Some(hex(sent).replace(' ', ""));
+                }
+            }
+            COPY_ANSWER => {
+                if let Ok(r) = reply {
+                    if ui
+                        .button(COPY_ANSWER)
+                        .on_hover_text("The answer's bytes, as hex")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(hex(r).replace(' ', ""));
+                    }
+                }
+            }
+            _ => {
+                if ui
+                    .add_enabled(
+                        !self.running && self.js.is_none(),
+                        egui::Button::new(ADD_TO_SCRIPT),
+                    )
+                    .on_hover_text(
+                        "A row after the selected one, with this command; its expected answer \
+                         is this answer's length and status word (edit it to check the data too)",
+                    )
+                    .on_disabled_hover_text("For a .apdu script, when no run is going on")
+                    .clicked()
+                {
+                    *to_script = true;
+                }
+            }
         }
     }
 
@@ -389,8 +480,16 @@ pub(super) fn detail_text(e: &Entry) -> String {
             answer,
             text,
             view,
+            told,
             ..
         } => {
+            if let Some(t) = told {
+                s.push_str(&format!(
+                    "{}:\n{}",
+                    t.title,
+                    decode::to_text(&t.fields, &t.source)
+                ));
+            }
             match view {
                 Some(View::Tree { source, tree }) if !source.is_empty() => {
                     section(s, text, source, Some(vec![tree.clone()]));
@@ -479,13 +578,26 @@ impl Hover {
 /// Fields decoded from `source`, as a table: bytes or bits, name (its standard's clause on
 /// hover), meaning. Hovering a row lights its bytes up in the section's dump.
 fn fields(ui: &mut Ui, p: &Palette, hover: &Hover, fs: &[Field], source: &[u8], bytes: Color32) {
+    // Measured outside the grid: inside, the width is the cell's.
+    let most = if ui.available_width() < NARROW {
+        BYTES_SHOWN_NARROW
+    } else {
+        BYTES_SHOWN
+    };
+    // Fields that aren't bytes (a reader's state, its attributes) leave the bytes' column
+    // out, rather than an empty one before them.
+    fn any_bytes(fs: &[Field]) -> bool {
+        fs.iter()
+            .any(|f| f.at != Span::None || any_bytes(&f.children))
+    }
+    let with_bytes = any_bytes(fs);
     egui::Grid::new(hover.id.with("grid"))
-        .num_columns(3)
+        .num_columns(if with_bytes { 3 } else { 2 })
         .spacing([14.0, 3.0])
         .striped(true)
         .show(ui, |ui| {
             for f in fs {
-                row(ui, p, hover, f, source, 0, bytes);
+                row(ui, p, hover, f, source, (0, most, with_bytes), bytes);
             }
         });
 }
@@ -496,20 +608,25 @@ fn row(
     hover: &Hover,
     f: &Field,
     source: &[u8],
-    depth: usize,
+    (depth, most, with_bytes): (usize, usize, bool),
     bytes: Color32,
 ) {
     let text = f.at.text(source);
-    let b = ui.label(RichText::new(shorten(&text)).monospace().color(bytes));
-    let b_rect = b.rect;
-    match f.at.bits(source) {
-        // A bit field: its bits, and their value.
-        Some((digits, value)) => {
-            let value = value.map(|v| format!("= {v} (0x{v:X})"));
-            copy_tooltip(b, &digits, value.as_deref());
+    let b_rect = if with_bytes {
+        let b = ui.label(RichText::new(shorten(&text, most)).monospace().color(bytes));
+        let b_rect = b.rect;
+        match f.at.bits(source) {
+            // A bit field: its bits, and their value.
+            Some((digits, value)) => {
+                let value = value.map(|v| format!("= {v} (0x{v:X})"));
+                copy_tooltip(b, &digits, value.as_deref());
+            }
+            None => copy_tooltip(b, &text, None),
         }
-        None => copy_tooltip(b, &text, None),
-    }
+        Some(b_rect)
+    } else {
+        None
+    };
     let name = ui
         .horizontal(|ui| {
             ui.add_space(depth as f32 * 14.0);
@@ -527,7 +644,10 @@ fn row(
             .selectable(true),
     );
     // The whole row, from its bytes to the table's right edge.
-    let mut rect = b_rect.union(name.rect).union(meaning.rect);
+    let mut rect = name.rect.union(meaning.rect);
+    if let Some(b) = b_rect {
+        rect = rect.union(b);
+    }
     rect.max.x = rect.max.x.max(ui.max_rect().max.x);
     if f.at != Span::None && ui.rect_contains_pointer(rect) {
         hover.set(ui, f.at);
@@ -535,7 +655,15 @@ fn row(
     ui.end_row();
     if depth < decode::MAX_DEPTH {
         for c in &f.children {
-            row(ui, p, hover, c, source, depth + 1, bytes);
+            row(
+                ui,
+                p,
+                hover,
+                c,
+                source,
+                (depth + 1, most, with_bytes),
+                bytes,
+            );
         }
     }
 }
@@ -569,9 +697,10 @@ fn copy_tooltip(shown: egui::Response, bytes: &str, extra: Option<&str>) {
 }
 
 /// The first bytes of a long run, with "…".
-fn shorten(bytes: &str) -> String {
-    match bytes.get(..BYTES_SHOWN) {
-        Some(head) if bytes.len() > BYTES_SHOWN => format!("{head} …"),
+fn shorten(bytes: &str, most: usize) -> String {
+    let chars = (3 * most).saturating_sub(1);
+    match bytes.get(..chars) {
+        Some(head) if bytes.len() > chars => format!("{head} …"),
         _ => bytes.to_string(),
     }
 }
@@ -656,11 +785,15 @@ mod tests {
 
     #[test]
     fn long_byte_runs_are_shortened_on_a_byte_boundary() {
-        assert_eq!(shorten("3B 88"), "3B 88");
+        assert_eq!(shorten("3B 88", BYTES_SHOWN), "3B 88");
         let long = vec!["AA"; 20].join(" ");
-        let s = shorten(&long);
+        let s = shorten(&long, BYTES_SHOWN);
         assert!(s.ends_with("AA …"), "{s}");
         assert_eq!(s.matches("AA").count(), 8);
+        // In a narrow pane, 4.
+        let s = shorten(&long, BYTES_SHOWN_NARROW);
+        assert_eq!(s, "AA AA AA AA …");
+        assert_eq!(shorten("AA AA AA AA", BYTES_SHOWN_NARROW), "AA AA AA AA");
     }
 
     #[test]
@@ -690,6 +823,7 @@ mod tests {
             atrs: vec![("Demo Reader 0".into(), atr.clone())],
             answer: None,
             view: None,
+            told: None,
         });
         let text = detail_text(&e);
         let mut lines = text.lines();

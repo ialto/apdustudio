@@ -51,7 +51,8 @@ impl ApduStudio {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let (run, log_line) = Run::start(&file, iterations);
+        let (mut run, log_line) = Run::start(&file, iterations);
+        run.sent_as(crate::reader::Origin::Script, self.transcript.numbers());
         self.log(&log_line);
         self.reset_row_results();
         let n = self.scenario.commands.len();
@@ -80,9 +81,11 @@ impl ApduStudio {
 
     /// Records one command the run sent (or skipped): its exchange and its row's result.
     fn record(&mut self, done: Done) {
+        let number = done.exchange;
         match done.outcome {
             Outcome::Skipped(why) => {
-                self.transcript.note(
+                self.transcript.note_as(
+                    number,
                     Level::Warning,
                     format!("Command {} skipped: {}", done.index + 1, why),
                 );
@@ -120,10 +123,11 @@ impl ApduStudio {
                         Err(e) => (Err(e), None),
                     };
                     self.transcript
-                        .exchange(channel, apdu, reply, took, verdict);
+                        .exchange_as(number, channel, apdu, reply, took, verdict);
                 } else {
                     let whole = reply.as_ref().ok().map(|(r, _)| r.clone());
                     self.show_legs(
+                        number,
                         &legs,
                         reply.err(),
                         verdict,

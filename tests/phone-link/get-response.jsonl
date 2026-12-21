@@ -1,0 +1,26 @@
+{"transcript": "get-response", "about": "With its follow-up setting on, ApduStudio follows the status words itself, as through any reader: GET RESPONSE after the card's 61 0A, and GET DATA again with the right Le after the phone's 6C 04. Each call returns the whole answer. The commands of a call carry its number, the one the window gives its first command (4, then 7): the window lists the GET RESPONSE and the whole answer as entries of their own, so the second call's number skips theirs (§9.5).", "protocol": 1, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}], "follow_up": true}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": {"tech": "A", "uid": "08 A1 23 45", "atqa": "04 00", "sak": "20", "historical": "41 50 44 55", "iso_dep": true, "max_command": 65279, "extended": true}, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "hello", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}}
+{"pc": {"type": "hello", "version": 1, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}
+{"phone": {"type": "reader", "state": "ready"}}
+{"phone": {"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "A", "uid": "08 A1 23 45", "atr": "3B 84 80 01 41 50 44 55 05", "historical": "41 50 44 55", "atqa": "04 00", "sak": "20", "max_command": 65279, "extended": true}}
+{"event": "pc.call.connect", "share": "shared", "protocol": "any"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "from": "person", "approved": false, "exchange": 4}
+{"event": "phone.card.will", "do": "answer", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "answer": "61 0A", "us": 17400, "nfc_timeout": 5068}
+{"pc": {"type": "command", "id": 1, "card": 1041, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "reading": true, "show": {"name": "SELECT", "reads": true, "from": "person", "approved": false, "exchange": 4}}}
+{"phone": {"type": "response", "id": 1, "outcome": "ok", "answer": "61 0A", "us": 17400}}
+{"pc": {"type": "meaning", "id": 1, "text": "More data: 10 bytes are available"}}
+{"event": "phone.card.will", "do": "answer", "apdu": "00 C0 00 00 0A", "answer": "6F 08 84 06 F0 41 50 44 55 01 90 00", "us": 6900, "nfc_timeout": 5005}
+{"pc": {"type": "command", "id": 2, "card": 1041, "apdu": "00 C0 00 00 0A", "timeout": 5000, "reading": true, "show": {"name": "GET RESPONSE", "reads": true, "from": "person", "approved": false, "exchange": 4}}}
+{"phone": {"type": "response", "id": 2, "outcome": "ok", "answer": "6F 08 84 06 F0 41 50 44 55 01 90 00", "us": 6900}}
+{"pc": {"type": "meaning", "id": 2, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "6F 08 84 06 F0 41 50 44 55 01 90 00"}}
+{"event": "pc.call.transmit", "apdu": "FF CA 00 00 02", "timeout": 5000, "from": "person", "approved": false, "exchange": 7}
+{"pc": {"type": "command", "id": 3, "card": 1041, "apdu": "FF CA 00 00 02", "timeout": 5000, "reading": true, "show": {"name": "PC/SC GET DATA", "reads": true, "from": "person", "approved": false, "exchange": 7}}}
+{"phone": {"type": "response", "id": 3, "outcome": "ok", "answer": "6C 04", "us": 0}}
+{"pc": {"type": "meaning", "id": 3, "text": "Wrong Le: 4 bytes are available"}}
+{"pc": {"type": "command", "id": 4, "card": 1041, "apdu": "FF CA 00 00 04", "timeout": 5000, "reading": true, "show": {"name": "PC/SC GET DATA", "reads": true, "from": "person", "approved": false, "exchange": 7}}}
+{"phone": {"type": "response", "id": 4, "outcome": "ok", "answer": "08 A1 23 45 90 00", "us": 0}}
+{"pc": {"type": "meaning", "id": 4, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "08 A1 23 45 90 00"}}

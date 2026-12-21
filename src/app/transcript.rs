@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::local_time::Stamp;
 use crate::decode;
 use crate::js::host::View;
+use crate::runner::Numbers;
 
 /// Most entries kept; the oldest go first, so a long session can't fill the memory.
 pub(super) const MAX_ENTRIES: usize = 5000;
@@ -90,7 +91,20 @@ pub(super) enum Body {
         answer: Option<Vec<u8>>,
         /// A value a script shows (`show()`): the detail shows it, the note's text is its title.
         view: Option<View>,
+        /// What a reader told of its card, decoded (Card info through a phone): the detail
+        /// shows it before the ATRs.
+        told: Option<Box<Told>>,
     },
+}
+
+/// Fields decoded where they came from rather than from one run of bytes, under a title: what a
+/// phone told of its card. Laid out in the detail as an ATR's fields are.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Told {
+    pub(super) title: String,
+    /// The bytes the fields are placed in, one after another.
+    pub(super) source: Vec<u8>,
+    pub(super) fields: Vec<decode::Field>,
 }
 
 impl Body {
@@ -100,8 +114,12 @@ impl Body {
         match self {
             Body::Exchange { .. } => true,
             Body::Note {
-                atrs, answer, view, ..
-            } => !atrs.is_empty() || answer.is_some() || view.is_some(),
+                atrs,
+                answer,
+                view,
+                told,
+                ..
+            } => !atrs.is_empty() || answer.is_some() || view.is_some() || told.is_some(),
         }
     }
 }
@@ -118,7 +136,9 @@ pub(super) struct Entry {
 
 pub(super) struct Transcript {
     entries: VecDeque<Entry>,
-    next_id: u64,
+    /// The entries' ids, from 0: an exchange's is the number its command took as it went
+    /// (`runner::Numbers`), which a phone shows with it and the `exchanges` tool lists it by.
+    numbers: Numbers,
     /// The entry shown in detail.
     pub(super) selected: Option<u64>,
     /// The notes of a card's connection: the registered decoders start again there.
@@ -132,7 +152,7 @@ impl Transcript {
     pub(super) fn new() -> Self {
         Transcript {
             entries: VecDeque::new(),
-            next_id: 0,
+            numbers: Numbers::from(0),
             selected: None,
             connections: HashSet::new(),
             other_readers: HashSet::new(),
@@ -140,8 +160,12 @@ impl Transcript {
     }
 
     fn push(&mut self, body: Body) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+        self.push_as(None, body)
+    }
+
+    /// Adds an entry whose id was taken before (`numbers`), or the next.
+    fn push_as(&mut self, id: Option<u64>, body: Body) -> u64 {
+        let id = id.unwrap_or_else(|| self.numbers.take());
         if self.entries.len() >= MAX_ENTRIES {
             self.entries.pop_front();
         }
@@ -157,6 +181,22 @@ impl Transcript {
         self.note_atrs(level, text, Vec::new());
     }
 
+    /// A note with the number its command took as it went (`numbers`), if it took one: a
+    /// command skipped.
+    pub(super) fn note_as(&mut self, number: Option<u64>, level: Level, text: impl Into<String>) {
+        self.push_as(
+            number,
+            Body::Note {
+                level,
+                text: text.into(),
+                atrs: Vec::new(),
+                answer: None,
+                view: None,
+                told: None,
+            },
+        );
+    }
+
     /// A note that shows ATRs; the detail decodes them.
     pub(super) fn note_atrs(
         &mut self,
@@ -170,7 +210,26 @@ impl Transcript {
             atrs,
             answer: None,
             view: None,
+            told: None,
         });
+    }
+
+    /// A note with what a reader told of its card, decoded, and the ATR it built: the detail
+    /// lays out both. Returns its id.
+    pub(super) fn note_told(
+        &mut self,
+        text: impl Into<String>,
+        told: Told,
+        atrs: Vec<(String, Vec<u8>)>,
+    ) -> u64 {
+        self.push(Body::Note {
+            level: Level::Info,
+            text: text.into(),
+            atrs,
+            answer: None,
+            view: None,
+            told: Some(Box::new(told)),
+        })
     }
 
     /// A value a script shows, under `title`; returns its id.
@@ -181,6 +240,7 @@ impl Transcript {
             atrs: Vec::new(),
             answer: None,
             view: Some(view),
+            told: None,
         })
     }
 
@@ -225,7 +285,13 @@ impl Transcript {
 
     /// The id the next entry will have.
     pub(super) fn next_id(&self) -> u64 {
-        self.next_id
+        self.numbers.next()
+    }
+
+    /// Where the entries' ids come from: a command takes its exchange's as it goes, and its
+    /// entry gets it (`exchange_as`).
+    pub(super) fn numbers(&self) -> Numbers {
+        self.numbers.clone()
     }
 
     /// Forgets the registered decoders' trees (they are about to decode again): a script's
@@ -247,6 +313,7 @@ impl Transcript {
             atrs: Vec::new(),
             answer: Some(answer),
             view: None,
+            told: None,
         });
     }
 
@@ -259,16 +326,33 @@ impl Transcript {
         took: Option<Duration>,
         verdict: Verdict,
     ) -> u64 {
-        self.push(Body::Exchange {
-            channel,
-            sent,
-            reply,
-            took,
-            verdict,
-            plain: None,
-            decoded: Vec::new(),
-            via: None,
-        })
+        self.exchange_as(None, channel, sent, reply, took, verdict)
+    }
+
+    /// Adds an exchange with the number its command took as it went (`numbers`), if it took
+    /// one; returns its id.
+    pub(super) fn exchange_as(
+        &mut self,
+        number: Option<u64>,
+        channel: Channel,
+        sent: Vec<u8>,
+        reply: Result<Vec<u8>, String>,
+        took: Option<Duration>,
+        verdict: Verdict,
+    ) -> u64 {
+        self.push_as(
+            number,
+            Body::Exchange {
+                channel,
+                sent,
+                reply,
+                took,
+                verdict,
+                plain: None,
+                decoded: Vec::new(),
+                via: None,
+            },
+        )
     }
 
     /// Exchange `id`'s entry, if it is still kept.
@@ -480,7 +564,20 @@ pub(super) fn exchange_label(c: Channel, via: Option<&Via>) -> String {
     }
 }
 
-/// One entry as text: its time of day (optional), then the sent and received lines.
+/// An exchange's number, "#12", right-aligned in `width` columns and followed by two spaces:
+/// under the time, the number a phone shows with the command (phone link §9.5).
+pub(super) fn number_lead(id: u64, width: usize) -> String {
+    format!("{:>width$}  ", format!("#{id}"))
+}
+
+/// What a note with a tree in the detail says after its line, in the list only: Copy, Save and
+/// Find leave it out.
+pub(super) const SELECT_HINT: &str = " Select it for the details.";
+
+/// One entry as text: its time of day (optional), then the sent and received lines, the second
+/// under the exchange's number. A note with a tree (Card info, the readings) has its fields
+/// under its line, indented, as the detail gives them, so that Copy, Save and Find hold what it
+/// read; the list shows the line alone.
 pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
     let t = if with_clock {
         format!("{}  ", e.at.time())
@@ -488,7 +585,9 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
         String::new()
     };
     match &e.body {
-        Body::Note { level, text, .. } => {
+        Body::Note {
+            level, text, told, ..
+        } => {
             let mark = match level {
                 Level::Info => "",
                 Level::Warning => "! ",
@@ -498,9 +597,17 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
             let text = if *level == Level::Console {
                 text.replace('\n', "\n    ")
             } else {
-                text.clone()
+                text.strip_suffix(SELECT_HINT).unwrap_or(text).to_string()
             };
-            format!("{t}{mark}{text}")
+            let mut out = format!("{t}{mark}{text}");
+            if let Some(told) = told {
+                let pad = " ".repeat(t.len() + mark.len() + 2);
+                out.push_str(&format!("\n{pad}{}:", told.title));
+                for line in decode::to_text(&told.fields, &told.source).lines() {
+                    out.push_str(&format!("\n{pad}{line}"));
+                }
+            }
+            out
         }
         Body::Exchange {
             channel,
@@ -511,7 +618,7 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
             via,
             ..
         } => {
-            let pad = " ".repeat(t.len());
+            let pad = number_lead(e.id, t.len().saturating_sub(2));
             let ms = took
                 .map(|d| format!("  {} ms", d.as_millis()))
                 .unwrap_or_default();
@@ -536,6 +643,49 @@ pub(super) fn entry_text(e: &Entry, with_clock: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A note has a detail through its tree alone, as Card info of a card with no ATR (NFC-F,
+    /// NFC-V) has; a note with nothing to decode has none. Copy and Find leave the selection
+    /// hint out, and hold the tree's fields under the line.
+    #[test]
+    fn a_note_with_a_tree_alone_has_a_detail() {
+        let mut t = Transcript::new();
+        t.note(Level::Info, "Connected");
+        let plain = t.entries().last().unwrap().body.has_detail();
+        assert!(!plain, "nothing to decode");
+        let told = Told {
+            title: "As the phone gives it".into(),
+            source: vec![0xA1, 0x23],
+            fields: vec![crate::decode::field(
+                crate::decode::Span::bytes(0, 2),
+                "System code",
+                "Shown as it is",
+                "",
+            )],
+        };
+        let id = t.note_told(
+            format!("Card info, R: an NFC-F card.{SELECT_HINT}"),
+            told,
+            vec![],
+        );
+        let e = t.entries().find(|e| e.id == id).unwrap().clone();
+        assert!(e.body.has_detail());
+        assert_eq!(
+            entry_text(&e, false),
+            "Card info, R: an NFC-F card.\n  As the phone gives it:\n  A1 23  System code  Shown \
+             as it is"
+        );
+        let find = |text: &str| {
+            Filter {
+                text: text.into(),
+                problems_only: false,
+            }
+            .matches(&e)
+        };
+        assert!(!find("Select it"));
+        assert!(find("system code"), "Find looks in the fields");
+        assert!(find("a123"), "and in their bytes");
+    }
 
     /// The exchanges after a night: each entry with its time of day, and a line with the
     /// day before the session's first entry and before the first of the next day, in the text
@@ -619,6 +769,33 @@ mod tests {
         assert!(text.contains("> 00 A4  [card]"), "{text}");
         assert!(text.contains("< 90 00  FAIL: Compare error!"), "{text}");
         assert!(text.contains("! between"), "{text}");
+    }
+
+    /// Each exchange shows its number under its time, the answer's line beginning there; a
+    /// note shows none.
+    #[test]
+    fn an_exchange_shows_its_number_under_its_time() {
+        let mut t = Transcript::new();
+        t.note(Level::Info, "Connected");
+        t.exchange(
+            Channel::Card,
+            vec![0x00, 0xA4],
+            Ok(vec![0x90, 0x00]),
+            None,
+            Verdict::Unchecked,
+        );
+        let text = t.to_text();
+        // After the line with the day.
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert!(!lines[0].contains('#'), "{text}");
+        assert_eq!(lines[2].trim_start(), "#1  < 90 00", "{text}");
+        assert_eq!(lines[1].find('>'), lines[2].find('<'), "{text}");
+        // The filter finds it by its number.
+        let by = |q: &str| Filter {
+            text: q.into(),
+            ..Filter::default()
+        };
+        assert!(t.to_text_of(&by("#1")).contains("> 00 A4"));
     }
 
     #[test]

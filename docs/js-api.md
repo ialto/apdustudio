@@ -572,7 +572,7 @@ section of their own.
   tree or passes its time has a field that says why, in red, in the detail.
 - They read in their folders and the library folders; they don't send commands, ask questions
   or write files. Their `console` lines go to the exchanges, prefixed with their name.
-- In the window, **Decoders** above the exchanges lists them: **Add...** a module, **Remove**,
+- In the window, **Decoders** above the exchanges lists them: **Add decoder...**, **Remove**,
   **Reload** after editing one. Each change decodes the exchanges in the list again. They are
   kept in `ApduStudio.toml` (`decoders = [...]`).
 - In a terminal, `--decoder MODULE` adds one, before those of the settings; `--no-decoders`

@@ -141,7 +141,7 @@ impl ApduStudio {
         if self.log_path.exists() {
             self.dialogs.push_back(Dialog::Confirm {
                 text: format!(
-                    "{} already exists. Add to it? No starts it again.",
+                    "{} already exists. Add to it, or start it again?",
                     self.log_path.display()
                 ),
                 what: Confirm::ContinueLog,

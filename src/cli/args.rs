@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Ialto
 
-//! The command line: `run`, `send`, `readers`, `init` and `mcp`, with their options.
+//! The command line: `run`, `send`, `readers`, `init`, `mcp` and `phone`, with their options.
 
 use super::*;
 
@@ -20,6 +20,9 @@ pub(super) struct RunArgs {
     pub(super) disconnect: Disp,
     pub(super) json: bool,
     pub(super) timeout: Option<Duration>,
+    /// An agent's time limit for its call (`mcp`): a phone's card gets no more for a command,
+    /// as with `timeout` (phone link §9.3).
+    pub(super) limit: Option<Duration>,
     pub(super) params: Vec<(String, String)>,
     pub(super) libs: Vec<PathBuf>,
     pub(super) out: Option<PathBuf>,
@@ -43,6 +46,10 @@ pub(super) struct RunArgs {
     /// follow those of the command line; None: none (the tests, which don't read the
     /// machine's).
     pub(super) settings: Option<PathBuf>,
+    /// Who sends the commands (`send`: the person; `run`: a script; an agent's session), and
+    /// the numbers their exchanges take: a count from 1, or the window's for its agent.
+    pub(super) origin: Origin,
+    pub(super) numbers: Numbers,
 }
 
 impl RunArgs {
@@ -61,6 +68,7 @@ impl RunArgs {
             disconnect: Disp::Leave,
             json: false,
             timeout: None,
+            limit: None,
             params: Vec::new(),
             libs: Vec::new(),
             out: None,
@@ -75,6 +83,8 @@ impl RunArgs {
             no_time: false,
             sent: Vec::new(),
             settings: None,
+            origin: Origin::Script,
+            numbers: Numbers::default(),
         }
     }
 }
@@ -88,6 +98,8 @@ pub(super) enum Command {
     Readers(bool),
     /// The folder, and the library folders its editor resolves imports in.
     Init(PathBuf, Vec<PathBuf>),
+    /// `phone pair`, `phone list`, `phone forget`.
+    Phone(PhoneCommand),
     Help,
     Version,
 }
@@ -141,6 +153,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, String> {
         }
         Some("run" | "send") => {}
         Some("mcp") => return parse_mcp(it),
+        Some("phone") => return parse_phone(it),
         Some(other) => return Err(format!("unknown command: {other}")),
     }
     let sending = first == Some("send");
@@ -273,6 +286,7 @@ pub(super) fn sent(mut a: RunArgs, js_only: bool) -> Result<Command, String> {
         }
     }
     a.file = PathBuf::from(SENT);
+    a.origin = Origin::Person;
     Ok(Command::Run(Box::new(a)))
 }
 

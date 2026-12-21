@@ -84,7 +84,9 @@ impl ApduStudio {
         self.log(&format!("js> {}\n", code.replace('\n', "\n    ")));
         // A run of its own, so that its commands are judged, numbered and logged as a
         // script's; the connected card is its reader.
-        let (session, _) = Session::start("console", 1, self.run_settings());
+        let (mut session, _) = Session::start("console", 1, self.run_settings());
+        // Typed by the person: a phone says so.
+        session.sent_as(crate::reader::Origin::Person, self.transcript.numbers());
         let first = Conn {
             name: self.reader_name(),
             share: self.card_info.as_ref().map_or(self.share, |c| c.share),

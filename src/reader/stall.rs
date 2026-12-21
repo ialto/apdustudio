@@ -15,7 +15,9 @@
 //! So each connection makes its PC/SC calls on a thread of its own, and the thread that asks
 //! waits for the answer. When its call is stopped (`stop_when`: an agent's cancel or time
 //! limit, the person's Stop or Esc in the window, `run --timeout`), it waits a moment more
-//! (`GRACE`), then stops waiting: the command is "stalled".
+//! (`GRACE`), then stops waiting: the command is "stalled". A link that can be told to stop
+//! (`CardLink::stopper`: a phone's, which sends `cancel`) is told so, and the call waits as
+//! long as the link says the call may still take, then `GRACE`, before it stalls.
 //! The connection's thread keeps the handle until PC/SC answers. Meanwhile the connection's
 //! calls answer at once that the reader is busy (`STALLED`), a new connection to that reader
 //! is refused, and the service's other calls go through a new context. Once the reader
@@ -30,8 +32,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{
-    Attribute, CardLink, CardStatus, CardSystem, Disp, Error, Proto, ReaderStatus, Share,
-    SystemOpener,
+    Attribute, CardLink, CardStatus, CardSystem, Disp, Error, Proto, ReaderStatus, Sender, Share,
+    Stopper, SystemOpener,
 };
 
 /// What a stalled connection's calls give, and a connection to its reader: the reader still
@@ -131,6 +133,25 @@ impl Book {
     fn waiting(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.ended.is_none())
     }
+
+    /// Takes the stalled calls of `which` the readers answered at last.
+    fn take_late(&mut self, which: &dyn Fn(&Stall) -> bool) -> Vec<Late> {
+        let (ended, rest) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|e| e.ended.is_some() && which(&e.stall));
+        self.entries = rest;
+        ended
+            .into_iter()
+            .filter_map(|e: Entry| {
+                let (at, answer) = e.ended?;
+                Some(Late {
+                    after: at.saturating_duration_since(e.stall.since),
+                    stall: e.stall,
+                    answer,
+                })
+            })
+            .collect()
+    }
 }
 
 // ------------------------------------------------------------------------- service
@@ -226,35 +247,29 @@ impl CardSystem for Service {
     }
 
     fn answered_late(&mut self) -> Vec<Late> {
-        self.take_late(|_| true)
+        book(&self.shared).take_late(&|_| true)
     }
 
     fn answered_late_of(&mut self, stalls: &[Stall]) -> Vec<Late> {
-        self.take_late(|s| stalls.contains(s))
+        book(&self.shared).take_late(&|s| stalls.contains(s))
+    }
+
+    fn look_at_stalls(&mut self, which: &dyn Fn(&Stall) -> bool) -> (Vec<Stall>, Vec<Late>) {
+        let mut b = book(&self.shared);
+        let stalls = b.waiting().map(|e| e.stall.clone()).collect();
+        (stalls, b.take_late(which))
+    }
+
+    fn explain_connect(&self, reader: &str, e: Error) -> Option<String> {
+        self.inner.explain_connect(reader, e)
+    }
+
+    fn card_info(&self, reader: &str) -> Option<super::Info> {
+        self.inner.card_info(reader)
     }
 }
 
-impl Service {
-    /// Takes the stalled calls of `which` the readers answered at last.
-    fn take_late(&mut self, which: impl Fn(&Stall) -> bool) -> Vec<Late> {
-        let mut b = book(&self.shared);
-        let (ended, rest) = std::mem::take(&mut b.entries)
-            .into_iter()
-            .partition(|e| e.ended.is_some() && which(&e.stall));
-        b.entries = rest;
-        ended
-            .into_iter()
-            .filter_map(|e: Entry| {
-                let (at, answer) = e.ended?;
-                Some(Late {
-                    after: at.saturating_duration_since(e.stall.since),
-                    stall: e.stall,
-                    answer,
-                })
-            })
-            .collect()
-    }
-}
+impl Service {}
 
 // ---------------------------------------------------------------------- connection
 
@@ -272,9 +287,25 @@ struct Connection {
     /// The call ApduStudio stopped waiting for, while the reader hasn't answered it.
     stalled: Cell<Option<u64>>,
     direct: bool,
+    /// What stops a call in flight, for a link that can be told to: its calls stall only once
+    /// past the time it gives them.
+    stopper: Option<Arc<dyn Stopper>>,
+    /// Who sends the next commands, given to the link with each (`CardLink::sent_by`).
+    sender: Option<Sender>,
     reader: String,
     context: u64,
     shared: Shared,
+}
+
+/// Tells the stopper that the call it stopped ended, however it ends.
+struct Over<'a>(Option<&'a dyn Stopper>);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.0 {
+            s.over();
+        }
+    }
 }
 
 impl Connection {
@@ -300,12 +331,15 @@ impl Connection {
             return link;
         };
         let direct = link.direct();
+        let stopper = link.stopper();
         let _ = jobs.send(Box::new(move |h: &mut Held| *h = Some(link)));
         Box::new(Connection {
             jobs: Some(jobs),
             thread: Some(thread),
             stalled: Cell::new(None),
             direct,
+            stopper,
+            sender: None,
             reader: reader.to_string(),
             context,
             shared,
@@ -364,15 +398,24 @@ impl Connection {
             return Err(Error::InvalidHandle);
         }
         let mut stop_seen: Option<Instant> = None;
+        let mut grace = GRACE;
+        let mut over = Over(None);
         loop {
             match rx.recv_timeout(POLL) {
                 Ok(r) => return answered(r),
                 Err(RecvTimeoutError::Disconnected) => return Err(Error::InvalidHandle),
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            match stop_seen {
-                None if stopped() => stop_seen = Some(Instant::now()),
-                Some(t) if t.elapsed() >= GRACE => {
+            match (stop_seen, &self.stopper) {
+                (None, stopper) if stopped() => {
+                    stop_seen = Some(Instant::now());
+                    // The link stops the call, which ends as the link says.
+                    if let Some(s) = stopper {
+                        grace += s.stop();
+                        over.0 = Some(s.as_ref());
+                    }
+                }
+                (Some(t), _) if t.elapsed() >= grace => {
                     let mut b = book(&self.shared);
                     if let Ok(r) = rx.try_recv() {
                         drop(b);
@@ -451,11 +494,21 @@ impl CardLink for Connection {
 
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
         let cmd = apdu.to_vec();
+        let sender = self.sender;
         self.call(
             || command_text(apdu),
             bytes,
-            on(move |l| l.transmit(&cmd, max_response)),
+            on(move |l| {
+                if let Some(s) = sender {
+                    l.sent_by(s);
+                }
+                l.transmit(&cmd, max_response)
+            }),
         )
+    }
+
+    fn sent_by(&mut self, sender: Sender) {
+        self.sender = Some(sender);
     }
 
     fn control(&mut self, code: u32, data: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
@@ -503,6 +556,26 @@ impl CardLink for Connection {
         )?;
         self.direct = share == Share::Direct;
         Ok(())
+    }
+
+    fn explain(&self, e: Error) -> Option<String> {
+        self.call(
+            || "the error's words".into(),
+            nothing,
+            on(move |l| Ok(l.explain(e))),
+        )
+        .ok()
+        .flatten()
+    }
+
+    fn refuses_escape(&self) -> Option<String> {
+        self.call(
+            || "whether it takes escape commands".into(),
+            nothing,
+            on(|l| Ok(l.refuses_escape())),
+        )
+        .ok()
+        .flatten()
     }
 
     fn stall(&self) -> Option<Stall> {
@@ -584,6 +657,10 @@ mod tests {
         assert_eq!(stall.reader, "R");
         assert_eq!(stall.what, "the command 00 B0 00 00 02");
         assert_eq!(s.stalls(), vec![stall.clone()]);
+        assert_eq!(
+            s.look_at_stalls(&|_| true),
+            (vec![stall.clone()], Vec::new())
+        );
 
         // Busy, at once, without a stop: the command still waits on the connection's thread.
         let t = Instant::now();
@@ -610,7 +687,11 @@ mod tests {
         }
         assert!(l.stall().is_none() && s.stalls().is_empty());
         assert_eq!(l.transmit(&READ, 256), Ok(vec![0x90, 0x00]));
-        let late = s.answered_late();
+        // One look gives it answered and no longer waiting; one that leaves it out leaves it.
+        let (waiting, none) = s.look_at_stalls(&|s| s.reader != "R");
+        assert!(waiting.is_empty() && none.is_empty(), "{none:?}");
+        let (waiting, late) = s.look_at_stalls(&|_| true);
+        assert!(waiting.is_empty());
         assert_eq!(late.len(), 1, "{late:?}");
         assert_eq!(late[0].stall, stall);
         assert_eq!(late[0].answer, Ok(Some(vec![0x90, 0x00])));

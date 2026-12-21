@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Ialto -->
+<!-- The window behind the faceplate, before Compose draws it: the dark theme's slate. No forced
+     dark, as in values/themes.xml. -->
+<resources>
+    <style name="Theme.ApduStudio" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/plate_dark</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

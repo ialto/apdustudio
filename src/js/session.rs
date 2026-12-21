@@ -58,6 +58,21 @@ impl Session {
         self.run.report()
     }
 
+    /// See `Run::sent_as`.
+    pub fn sent_as(&mut self, origin: crate::reader::Origin, numbers: crate::runner::Numbers) {
+        self.run.sent_as(origin, numbers);
+    }
+
+    /// See `Run::within`.
+    pub fn within(&mut self, limit: Option<std::time::Duration>) {
+        self.run.within(limit);
+    }
+
+    /// See `Run::judged_by`.
+    pub fn judged_by(&mut self, judge: Option<crate::runner::Judge>) {
+        self.run.judged_by(judge);
+    }
+
     /// See `Run::forget_report`.
     pub fn forget_report(&mut self) {
         self.run.forget_report();

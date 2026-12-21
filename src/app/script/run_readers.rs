@@ -35,7 +35,8 @@ impl ApduStudio {
         }
         let field = |alias: &str, choices: Vec<String>| Field {
             name: format!("{READER_FIELD}{alias}"),
-            label: format!("Reader of {alias}"),
+            // The script's name for it, quoted: "Reader of sam" read oddly.
+            label: format!("Reader for \"{alias}\""),
             kind: Kind::Choice(choices),
             default: None,
         };

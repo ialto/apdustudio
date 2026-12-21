@@ -295,9 +295,12 @@ impl ApduStudio {
                         let text = readers::reconnected_text(&label, how.disposition, &info);
                         app.js_note(&text);
                         let reset = how.disposition != Disp::Leave;
+                        // A reset may count as a card out and in: the watch starts again.
+                        app.forget_events();
                         if first {
                             app.card_open = true;
                             app.card_removed = false;
+                            app.phone_away = None;
                             app.card_info = Some(crate::app::CardInfo {
                                 share: conn.share,
                                 proto: conn.proto,

@@ -5,14 +5,17 @@
 //! with the connections that start a card's context again; their trees come back to the
 //! exchange, for the detail. The Decoders window chooses them (`decoders` in the settings).
 
-use egui::{RichText, Ui};
+use egui::{Align, Layout, RichText, Ui};
 
 use super::transcript::{Body, Channel, Decoded, Level};
-use super::widgets::Palette;
+use super::widgets::{folder_line, Palette, ADD_FOLDER};
 use super::ApduStudio;
 use crate::js::decoders::{self, Decoders, Job, Out, Status};
 use crate::scenario::Target;
 use std::path::{Path, PathBuf};
+
+/// The Decoders window's button for a module: "Add..." alone looked like the library folders'.
+const ADD_DECODER: &str = "Add decoder...";
 
 /// The registered decoders of the window.
 #[derive(Default)]
@@ -228,8 +231,12 @@ impl ApduStudio {
         let modules = self.settings.decoders.clone();
         let libraries = self.settings.libraries.clone();
         let status = self.decoders.status.clone();
+        // The list and the folders scroll within the screen: the window grew past it.
+        let most = (ctx.content_rect().height() - 220.0).max(120.0);
         egui::Window::new("Decoders")
+            .id(egui::Id::new("decoders"))
             .open(&mut open)
+            .collapsible(false)
             .resizable(true)
             .default_width(460.0)
             .show(ctx, |ui| {
@@ -240,59 +247,82 @@ impl ApduStudio {
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    add = ui.button("Add...").clicked();
+                    add = ui
+                        .button(ADD_DECODER)
+                        .on_hover_text("A JavaScript module to decode the exchanges with")
+                        .clicked();
                     reload = ui
                         .add_enabled(!modules.is_empty(), egui::Button::new("Reload"))
                         .on_hover_text("Reads the decoders again, after they were edited, and decodes the exchanges again")
                         .clicked();
                 });
                 ui.add_space(6.0);
-                if modules.is_empty() {
-                    ui.label(RichText::new("None").color(p.weak));
-                }
-                egui::Grid::new("decoders")
-                    .num_columns(3)
-                    .spacing([12.0, 4.0])
+                egui::ScrollArea::vertical()
+                    .id_salt("decoders")
+                    .max_height(most)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        if modules.is_empty() {
+                            ui.label(RichText::new("None").color(p.weak));
+                        }
+                        // A decoder a line, its error under it across the window: in a grid's
+                        // middle column, a long name left it a few letters a line.
                         for (i, m) in modules.iter().enumerate() {
-                            ui.label(RichText::new(decoders::name_of(m)).strong())
-                                .on_hover_text(m);
-                            match status.get(i) {
-                                None => ui.label(RichText::new("Loading...").color(p.weak)),
-                                Some(Status { error: None, .. }) => {
-                                    ui.label(RichText::new("Ready").color(p.ok))
-                                }
-                                Some(Status { error: Some(e), .. }) => ui.add(
-                                    egui::Label::new(RichText::new(e).color(p.err)).wrap(),
-                                ),
-                            };
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some(i);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                    let (said, color) = match status.get(i) {
+                                        None => ("Loading...", p.weak),
+                                        Some(Status { error: None, .. }) => ("Ready", p.ok),
+                                        Some(Status { error: Some(_), .. }) => ("Failed", p.err),
+                                    };
+                                    ui.label(RichText::new(said).color(color));
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(decoders::name_of(m)).strong(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(m);
+                                    });
+                                });
+                            });
+                            if let Some(Status { error: Some(e), .. }) = status.get(i) {
+                                ui.label(RichText::new(e).color(p.err));
+                                ui.label(
+                                    RichText::new("Fix the module, then Reload.").color(p.weak),
+                                );
+                                ui.add_space(4.0);
                             }
-                            ui.end_row();
+                        }
+                        // Decoders, the console and scripts import from them: set here too,
+                        // without a script open.
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Library folders").color(p.weak));
+                            add_folder = ui
+                                .add_enabled(idle, egui::Button::new(ADD_FOLDER).small())
+                                .clicked();
+                            clear_folders = ui
+                                .add_enabled(
+                                    idle && !libraries.is_empty(),
+                                    egui::Button::new("Clear").small(),
+                                )
+                                .clicked();
+                        });
+                        if libraries.is_empty() {
+                            ui.label(
+                                RichText::new("None: a decoder names its module by its path")
+                                    .color(p.weak),
+                            );
+                        }
+                        for l in &libraries {
+                            folder_line(ui, l);
                         }
                     });
-                // Decoders, the console and scripts import from them: set here too, without a
-                // script open.
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Library folders").color(p.weak));
-                    add_folder = ui.add_enabled(idle, egui::Button::new("Add...").small()).clicked();
-                    clear_folders = ui
-                        .add_enabled(
-                            idle && !libraries.is_empty(),
-                            egui::Button::new("Clear").small(),
-                        )
-                        .clicked();
-                });
-                if libraries.is_empty() {
-                    ui.label(
-                        RichText::new("None: a decoder names its module by its path").color(p.weak),
-                    );
-                }
-                for l in &libraries {
-                    ui.label(RichText::new(l.display().to_string()).monospace());
-                }
             });
         self.decoders.open = open;
         let folders = self.settings.libraries.clone();

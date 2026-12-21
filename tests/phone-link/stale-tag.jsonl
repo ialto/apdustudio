@@ -1,0 +1,23 @@
+{"transcript": "stale-tag", "about": "The card leaves and comes back while a command goes to it: the command meets the stale tag object, and the phone reports the new activation before its response.", "protocol": 1, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}]}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": {"tech": "A", "uid": "08 A1 23 45", "atqa": "04 00", "sak": "20", "historical": "41 50 44 55", "iso_dep": true, "max_command": 65279, "extended": true}, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "hello", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}}
+{"pc": {"type": "hello", "version": 1, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}
+{"phone": {"type": "reader", "state": "ready"}}
+{"phone": {"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "A", "uid": "08 A1 23 45", "atr": "3B 84 80 01 41 50 44 55 05", "historical": "41 50 44 55", "atqa": "04 00", "sak": "20", "max_command": 65279, "extended": true}}
+{"event": "pc.call.connect", "share": "shared", "protocol": "any"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "do": "stale", "us": 1500}
+{"pc": {"type": "command", "id": 1, "card": 1041, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "reading": true, "show": {"name": "SELECT", "reads": true, "from": "person", "approved": false, "exchange": 1}}}
+{"phone": {"type": "card", "state": "out", "card": 1041}}
+{"phone": {"type": "card", "state": "in", "card": 1042, "cause": "arrived", "tech": "A", "uid": "08 A1 23 45", "atr": "3B 84 80 01 41 50 44 55 05", "historical": "41 50 44 55", "atqa": "04 00", "sak": "20", "max_command": 65279, "extended": true}}
+{"phone": {"type": "response", "id": 1, "outcome": "stale", "us": 1500}}
+{"event": "pc.call.returns", "result": {"error": "SCARD_W_REMOVED_CARD"}}
+{"event": "pc.call.reconnect", "disposition": "leave"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "do": "answer", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "answer": "6F 08 84 06 F0 41 50 44 55 01 90 00", "us": 17250, "nfc_timeout": 5068}
+{"pc": {"type": "command", "id": 2, "card": 1042, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "reading": true, "show": {"name": "SELECT", "reads": true, "from": "person", "approved": false, "exchange": 2}}}
+{"phone": {"type": "response", "id": 2, "outcome": "ok", "answer": "6F 08 84 06 F0 41 50 44 55 01 90 00", "us": 17250}}
+{"pc": {"type": "meaning", "id": 2, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "6F 08 84 06 F0 41 50 44 55 01 90 00"}}

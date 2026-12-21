@@ -117,6 +117,18 @@ fn pcsc_name(ins: u8, p2: Option<u8>) -> Option<&'static str> {
     })
 }
 
+/// A card command's name alone, for a phone's screen: "VERIFY", "PC/SC UPDATE BINARY", "PC/SC
+/// TRANSPARENT EXCHANGE"; None when neither ISO/IEC 7816-4 nor PC/SC part 3 names it.
+pub fn short_name(apdu: &[u8]) -> Option<String> {
+    match apdu {
+        [0xFF, 0xC2, _, p2, ..] => pcsc_name(0xC2, Some(*p2)).map(|n| format!("PC/SC {n}")),
+        [0xFF, 0x70, ..] => Some("A reader maker's command".into()),
+        [0xFF, ins, ..] => pcsc_name(*ins, None).map(|n| format!("PC/SC {n}")),
+        [cla, ins, ..] if interindustry(*cla) => iso::instruction_name(*cla, *ins).map(Into::into),
+        _ => None,
+    }
+}
+
 /// A command's name for a person: "VERIFY (00 20)", "PC/SC UPDATE BINARY (FF D6)", "PC/SC
 /// TRANSPARENT EXCHANGE (FF C2 00 01)", "a command 80 60", "a CCID escape command".
 pub fn name(target: Target, apdu: &[u8]) -> String {
@@ -176,8 +188,19 @@ impl Guard {
         g
     }
 
-    /// Some(its name) when the command only reads.
+    /// Some(its name) when the command goes without asking: it only reads, or `--allow` lets it
+    /// go.
     pub fn reading(&self, target: Target, apdu: &[u8]) -> Option<String> {
+        self.judge(target, apdu, true)
+    }
+
+    /// Whether the command only reads: by ISO/IEC 7816-4 or PC/SC, or by a library's
+    /// declaration the person trusted; not what `--allow` lets go besides.
+    pub fn reads(&self, target: Target, apdu: &[u8]) -> bool {
+        self.judge(target, apdu, false).is_some()
+    }
+
+    fn judge(&self, target: Target, apdu: &[u8], allowed: bool) -> Option<String> {
         if target != Target::Card || apdu.len() < 4 {
             return None;
         }
@@ -188,9 +211,10 @@ impl Guard {
         if cla == 0xFF && PCSC_READING.contains(&ins) {
             return Some(name(target, apdu));
         }
+        let allowed: &[Declared] = if allowed { &self.allowed } else { &[] };
         self.declared
             .iter()
-            .chain(&self.allowed)
+            .chain(allowed)
             .find(|d| d.trusted && d.matches(apdu))
             .map(|d| d.name.clone())
     }
@@ -390,6 +414,21 @@ mod tests {
                 Guard::default().reading(Target::Card, &cmd(apdu)).is_none(),
                 "{apdu}"
             );
+        }
+    }
+
+    /// A phone's screen shows a command's name alone (phone link §9.5).
+    #[test]
+    fn a_phone_s_screen_shows_the_name_alone() {
+        for (apdu, named) in [
+            ("00 20 00 81 02 1234", Some("VERIFY")),
+            ("FF D6 00 04 04 01020304", Some("PC/SC UPDATE BINARY")),
+            ("FF C2 00 01 03 950130", Some("PC/SC TRANSPARENT EXCHANGE")),
+            ("FF 70 07 2F 00", Some("A reader maker's command")),
+            ("FF C2 00 09 00", None),
+            ("80 60 00 00", None),
+        ] {
+            assert_eq!(short_name(&cmd(apdu)).as_deref(), named, "{apdu}");
         }
     }
 

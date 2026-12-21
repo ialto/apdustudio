@@ -26,6 +26,8 @@ from [Measurements](#measurements). What wasn't verified is said so.
 | On the phone | The card shown even with no PC linked; ApduStudio's words with each command; a Stop button always in view |
 | Distribution | Google Play only, as "ApduStudio for Android"; no APK on GitHub |
 | Code | In this repository, under `android/`, kept in step with ApduStudio by the protocol's version |
+| Pairing | By QR code only in the first increment (2026-12-19): a typed code short enough to type would let a machine on the same network pose as the PC. A typed code comes back later, with a design of its own |
+| Agents | Through the window only in the first increment (2026-12-19): the window holds the listener and shows it; `apdustudio-cli mcp` alone lists no phone and opens no port |
 
 ## Use cases
 
@@ -106,8 +108,9 @@ implementation of the traits. The ways to build it:
 
 - A module `reader::phone` implements the traits over the link. A composite system lists the
   PC/SC readers, then the paired phones ("Phone Pixel 6 (NFC)").
-- It sits in the library, so the window, `apdustudio-cli` (`readers`, `send`, `run`) and the MCP
-  server all use phones. Scripts and JavaScript libraries work unchanged through a phone.
+- It sits in the library, so the window, `apdustudio-cli` (`readers`, `send`, `run`) and agents
+  all use phones; agents through the window only, which holds the listener and shows it. Scripts
+  and JavaScript libraries work unchanged through a phone.
 - The listener is off by default: the **Phones** dialog in the window, `--phones` in a terminal.
   It stops when ApduStudio closes.
 - An agent's command to a phone reader goes through the same guard (`src/mcp/guard.rs`) and the
@@ -214,7 +217,7 @@ ApduStudio has no network access today: its channel to agents is a named pipe or
 2. **Pair a phone...** in the window, or `apdustudio-cli phone pair`, shows a QR code: the PC's
    addresses, the port, the SHA-256 fingerprint of its certificate, and a token valid once, for
    two minutes.
-3. The app scans it, or the person types the code. It connects over TLS 1.3, checks the
+3. The app scans it (no typed code in the first increment). It connects over TLS 1.3, checks the
    fingerprint, and sends the token and its own certificate, whose key the phone's keystore
    keeps.
 4. The window asks: "Pair Pixel 6? It will be able to act as a reader for ApduStudio."
@@ -382,7 +385,8 @@ someone, a script or an agent drives ApduStudio.
 - No account. Phones without NFC don't see the app on Google Play, as it declares NFC a required
   feature [S24]. If NFC is off, a button opens the NFC settings: an app can't turn NFC on
   [S4] [S24].
-- The camera is asked for when the person taps **Scan**; a typed pairing code works without it.
+- The camera is asked for when the person taps **Scan**: pairing needs it, since the first
+  increment has no typed code.
   For an app that targets API 37, the local network permission [S10] is asked with a sentence
   that says why.
 - The paired PCs are listed, the last one first, and the app links to it when opened.
@@ -430,7 +434,7 @@ draws the antenna only on a phone that gives its place.
 | then Pair a phone. Scan the code it      |    |           |  |  antenna   |  |           |
 | shows.                                   |    |           |  +------------+  |           |
 | [            Scan the code             ] |    |           |                  |           |
-| [ Type the pairing code_______________ ] |    |           |   back of the    |           |
+|                                          |    |           |   back of the    |           |
 | The camera is asked for only when you    |    |           |   phone          |           |
 | scan.                                    |    |           +------------------+           |
 |                                          |    | Center the card here. The phone vibrates |

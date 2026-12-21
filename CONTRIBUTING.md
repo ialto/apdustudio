@@ -1,8 +1,8 @@
 # Contributing to ApduStudio
 
 What the README leaves to those who change ApduStudio: how the code is laid out, the tests, the
-checks before pushing, the workflows, how a release is published, and where the studies of a
-feature go. Rust's version is the one in `rust-toolchain.toml`.
+checks before pushing, the workflows, how a release is published, where the studies of a feature
+go, and where the Android app stands. Rust's version is the one in `rust-toolchain.toml`.
 
 ## Code
 
@@ -105,6 +105,7 @@ Checks are run locally, before pushing; GitHub's CI minutes are kept for release
 scripts/check.sh                    # the version's notes, format, clippy and the tests, for this system
 scripts/check.sh --cross            # also clippy for the other systems' targets
 scripts/check.sh --cross --release  # and the release build
+scripts/check.sh --android          # also the Android app's unit tests and lint
 ```
 
 `--cross` checks the targets rustup has (`rustup target add x86_64-unknown-linux-gnu
@@ -152,6 +153,27 @@ The release holds the three archives and `SHA256SUMS.txt`, their SHA-256.
 
 To move to a newer Rust: set its version in `rust-toolchain.toml`, run `scripts/check.sh
 --cross`, and fix what its lints find, before a tag rather than on its day.
+
+## The Android app
+
+ApduStudio for Android, which makes a phone a contactless reader, is in `android/`: a Gradle
+project of its own, in Kotlin with Compose, that shares no code with the Rust one. Its
+[README](android/README.md) says how to build it, test it and put it on a phone, and how its
+code is laid out. No workflow builds it, and no release ships it yet.
+
+The two sides meet in the phone link only. [docs/phone-link.md](docs/phone-link.md) is its
+specification, and `tests/phone-link/` holds what both sides' tests read: `vectors.jsonl`, and
+the transcripts each side replays from its end, as its
+[README](tests/phone-link/README.md) says. A change to the protocol changes the document, those
+files and both sides together; a change to one side alone leaves the files as they are.
+
+`scripts/check.sh --android` runs the app's unit tests (`:app:testDebugUnitTest`, on the JVM
+with Robolectric, no phone needed) and lint (`:app:lintDebug`). It needs JDK 17 and the Android
+SDK, as `ANDROID_HOME` or `sdk.dir` in `android/local.properties`, and is skipped without them,
+saying so. It runs Gradle offline, so it fetches nothing: Gradle and what the build needs come
+from the caches that a first run of the same tasks filled, online (`./gradlew
+:app:testDebugUnitTest :app:lintDebug` from `android/`), Robolectric's Android jar too. It runs
+without a daemon: `./gradlew --stop` would stop every Gradle daemon on the machine, other builds' too.
 
 ## Studies
 

@@ -5,9 +5,19 @@
 
 use super::*;
 
+/// The exchanges' filter of problems.
+const PROBLEMS_ONLY: &str = "Problems only";
+
+/// The narrowest Find field beside the toolbar's buttons: narrower, it takes a row of its own.
+const FIND_LEAST: f32 = 100.0;
+
 impl ApduStudio {
     pub(super) fn exchanges(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.horizontal(|ui| {
+        let bounds = ui.max_rect();
+        // Find and Problems only go to a second row when they don't fit beside the buttons
+        // (Find shrank onto the title).
+        let mut below = false;
+        let row = ui.horizontal(|ui| {
             ui.label(RichText::new("Exchanges").strong());
             let total = self.transcript.len();
             let count = if self.filter.is_active() {
@@ -42,21 +52,26 @@ impl ApduStudio {
                     ui.ctx().copy_text(self.transcript.to_text_of(&self.filter));
                 }
                 self.decoders_button(ui, p);
-                ui.checkbox(&mut self.filter.problems_only, "Problems only")
-                    .on_hover_text(
-                        "Failed exchanges, unexpected answers, status words other than 9000 \
-                         and 61xx, warnings and errors",
-                    );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter.text)
-                        .hint_text("Find: hex or text")
-                        .desired_width(150.0),
-                )
-                .on_hover_text(
-                    "Shows the exchanges and notes holding this (spaces and case don't count)",
-                );
+                let problems = checkbox_width(ui, PROBLEMS_ONLY);
+                let spacing = ui.spacing().item_spacing.x;
+                let left = ui.available_width() - problems - spacing;
+                if left >= FIND_LEAST {
+                    self.problems_only(ui);
+                    self.find_field(ui, left.min(150.0));
+                } else {
+                    below = true;
+                }
             });
         });
+        self.check_fit("the exchanges' toolbar", bounds, row.response.rect);
+        if below {
+            ui.horizontal(|ui| {
+                let problems = checkbox_width(ui, PROBLEMS_ONLY);
+                let spacing = ui.spacing().item_spacing.x;
+                self.find_field(ui, (ui.available_width() - problems - spacing).min(320.0));
+                self.problems_only(ui);
+            });
+        }
         ui.add_space(2.0);
         let selected = self
             .transcript
@@ -79,10 +94,28 @@ impl ApduStudio {
         self.exchange_list(ui, p);
     }
 
+    fn problems_only(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.filter.problems_only, PROBLEMS_ONLY)
+            .on_hover_text(
+                "Failed exchanges, unexpected answers, status words other than 9000 and 61xx, \
+                 warnings and errors",
+            );
+    }
+
+    fn find_field(&mut self, ui: &mut Ui, width: f32) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter.text)
+                .hint_text("Find: hex or text")
+                .desired_width(width),
+        )
+        .on_hover_text("Shows the exchanges and notes holding this (spaces and case don't count)");
+    }
+
     /// The entries, drawn only where visible (a session may hold thousands).
     pub(super) fn exchange_list(&mut self, ui: &mut Ui, p: &Palette) {
         let font = FontId::monospace(12.5);
         let line_h = ui.fonts_mut(|f| f.row_height(&font));
+        let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0')).max(1.0);
         let gap = 6.0;
         let filter = self.filter.clone();
         let shown: Vec<&Entry> = self
@@ -90,23 +123,32 @@ impl ApduStudio {
             .entries()
             .filter(|e| filter.matches(e))
             .collect();
+        // Nothing shown of what there is: why, and how to see it all (the pane stayed blank).
+        if shown.is_empty() && filter.is_active() && self.transcript.len() > 0 {
+            ui.add_space(6.0);
+            ui.label(RichText::new(nothing_found(&filter, self.transcript.len())).color(p.weak));
+        }
         // A line with the day above the first entry shown of each day.
         let days = day_lines(&shown);
-        let heights: Vec<f32> = shown
-            .iter()
-            .zip(&days)
-            .map(|(e, day)| (entry_lines(e) + usize::from(day.is_some())) as f32 * line_h + gap)
-            .collect();
-        let total: f32 = heights.iter().sum();
         let mut clicked = None;
         egui::ScrollArea::vertical()
             .id_salt("exchanges")
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show_viewport(ui, |ui, viewport| {
+                let width = ui.available_width();
+                // The characters a line holds, between the margins: long text wraps within.
+                let cols = ((width - 12.0) / char_w).floor().max(0.0) as usize;
+                let heights: Vec<f32> = shown
+                    .iter()
+                    .zip(&days)
+                    .map(|(e, day)| {
+                        (entry_lines(e, cols) + usize::from(day.is_some())) as f32 * line_h + gap
+                    })
+                    .collect();
+                let total: f32 = heights.iter().sum();
                 ui.set_height(total);
                 let origin = ui.min_rect().min;
-                let width = ui.available_width();
                 let mut y = 0.0;
                 for ((e, h), day) in shown
                     .iter()
@@ -142,7 +184,7 @@ impl ApduStudio {
                     } else if resp.hovered() && e.body.has_detail() {
                         ui.painter().rect_filled(rect, 2.0, p.stripe);
                     }
-                    paint_entry(ui, e, rect, &font, line_h, p);
+                    paint_entry(ui, e, rect, (&font, line_h, cols), p);
                     if resp.clicked() {
                         clicked = Some(e.id);
                     }
@@ -159,13 +201,42 @@ impl ApduStudio {
     }
 }
 
-/// One entry of the list: time, then what was sent and what came back, or the note.
-fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &Palette) {
+/// What the list says when `filter` shows none of its `total` entries.
+fn nothing_found(filter: &Filter, total: usize) -> String {
+    let text = filter.text.trim();
+    let all = if total == 1 {
+        "the one there is".to_string()
+    } else {
+        format!("all {total}")
+    };
+    match (text.is_empty(), filter.problems_only) {
+        (false, false) => format!("Nothing holds \"{text}\". Clear the search to see {all}."),
+        (false, true) => format!(
+            "No problem holds \"{text}\". Clear the search, or untick Problems only, to see {all}."
+        ),
+        _ => format!("No problems: nothing failed or warned. Untick Problems only to see {all}."),
+    }
+}
+
+/// One entry of the list: time, then what was sent and what came back, or the note; in
+/// `font`, `line_h` high, `cols` characters wide (`entry_lines`).
+fn paint_entry(
+    ui: &Ui,
+    e: &Entry,
+    rect: Rect,
+    (font, line_h, cols): (&FontId, f32, usize),
+    p: &Palette,
+) {
     let painter = ui.painter_at(rect);
     let x = rect.left() + 6.0;
     let y = rect.top() + 3.0;
     let time = e.at.time();
-    let indent = " ".repeat(time.len() + 2);
+    let indent = " ".repeat(TIME_LEAD);
+    let width = cols.saturating_sub(TIME_LEAD);
+    let row = |k: usize, pieces: &[(&str, Color32)]| {
+        let g = ui.fonts_mut(|f| f.layout_job(line_job(pieces, font)));
+        painter.galley(egui::pos2(x, y + k as f32 * line_h), g, p.text);
+    };
     match &e.body {
         Body::Note { level, text, .. } => {
             let color = match level {
@@ -174,20 +245,24 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
                 Level::Error => p.err,
                 Level::Console => p.sent,
             };
-            for (k, l) in text.lines().enumerate() {
-                let lead = if k == 0 {
-                    format!("{time}  ")
-                } else {
-                    indent.clone()
-                };
-                let prompt = match (level, k) {
-                    (Level::Console, 0) => "js> ",
-                    (Level::Console, _) => "    ",
-                    _ => "",
-                };
-                let job = line_job(&[(&lead, p.weak), (prompt, p.weak), (l, color)], font);
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                painter.galley(egui::pos2(x, y + k as f32 * line_h), g, p.text);
+            let width = width.saturating_sub(prompt_len(*level));
+            let mut k = 0;
+            for (n, l) in text.lines().enumerate() {
+                for (m, piece) in wrapped(l, width).into_iter().enumerate() {
+                    let first = n == 0 && m == 0;
+                    let lead = if first {
+                        format!("{time}  ")
+                    } else {
+                        indent.clone()
+                    };
+                    let prompt = match level {
+                        Level::Console if first => "js> ",
+                        Level::Console => "    ",
+                        _ => "",
+                    };
+                    row(k, &[(&lead, p.weak), (prompt, p.weak), (piece, color)]);
+                    k += 1;
+                }
             }
         }
         Body::Exchange {
@@ -199,23 +274,38 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
             via,
             ..
         } => {
-            let sent_hex = list_hex(sent);
             let tag = format!("   {}", exchange_label(*channel, via.as_ref()));
-            let job = line_job(
+            let room = width.saturating_sub(2);
+            let (sent_hex, tag, _) = fit_line(sent, ("", &tag, ""), room);
+            row(
+                0,
                 &[
                     (&format!("{time}  "), p.weak),
                     ("> ", p.weak),
                     (&sent_hex, p.sent),
                     (&tag, p.weak),
                 ],
-                font,
             );
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            painter.galley(egui::pos2(x, y), g, p.text);
-
-            let (got, got_color) = match reply {
-                Ok(r) => (list_hex(r), p.text),
-                Err(why) => (why.clone(), p.err),
+            // Under the time, the exchange's number: the one a phone shows with the command.
+            let number = number_lead(e.id, time.len());
+            let r = match reply {
+                Ok(r) => r,
+                Err(why) => {
+                    // Why it got no answer, and its check: wrapped, under the "< ".
+                    let under = format!("{indent}  ");
+                    let line = error_line(why, *took, verdict);
+                    for (k, piece) in wrapped(&line, width.saturating_sub(2)).iter().enumerate() {
+                        let lead: &[(&str, Color32)] = if k == 0 {
+                            &[(&number, p.weak), ("< ", p.weak)]
+                        } else {
+                            &[(&under, p.weak)]
+                        };
+                        let pieces: Vec<(&str, Color32)> =
+                            lead.iter().copied().chain([(*piece, p.err)]).collect();
+                        row(1 + k, &pieces);
+                    }
+                    return;
+                }
             };
             let ms = took
                 .map(|d| format!("   {} ms", d.as_millis()))
@@ -228,34 +318,30 @@ fn paint_entry(ui: &Ui, e: &Entry, rect: Rect, font: &FontId, line_h: f32, p: &P
             // The status word's meaning, when the check doesn't already say why it failed. With
             // nothing to compare it with, it takes its category's colour: amber for a warning,
             // red for an error. An answer that matched the expected one stays plain.
-            let meaning = match (reply, verdict) {
-                (Ok(r), Verdict::Unchecked | Verdict::Passed) => iso::sw_of(r)
+            let meaning = match verdict {
+                Verdict::Unchecked | Verdict::Passed => iso::sw_of(r)
                     .and_then(|(_, _, m)| m)
                     .map(|m| format!("   · {m}"))
                     .unwrap_or_default(),
-                _ => String::new(),
+                Verdict::Failed(_) => String::new(),
             };
-            let meaning_color = match (reply, verdict) {
-                (Ok(r), Verdict::Unchecked) => match iso::level_of(r) {
-                    Some(iso::SwLevel::Warning) => p.warn,
-                    Some(iso::SwLevel::Error) => p.err,
-                    _ => p.weak,
-                },
+            let (got, check, meaning) = fit_line(r, (&ms, &check, &meaning), room);
+            let meaning_color = match (verdict, iso::level_of(r)) {
+                (Verdict::Unchecked, Some(iso::SwLevel::Warning)) => p.warn,
+                (Verdict::Unchecked, Some(iso::SwLevel::Error)) => p.err,
                 _ => p.weak,
             };
-            let job = line_job(
+            row(
+                1,
                 &[
-                    (&indent, p.weak),
+                    (&number, p.weak),
                     ("< ", p.weak),
-                    (&got, got_color),
+                    (&got, p.text),
                     (&ms, p.weak),
                     (&check, check_color),
                     (&meaning, meaning_color),
                 ],
-                font,
             );
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            painter.galley(egui::pos2(x, y + line_h), g, p.text);
         }
     }
 }

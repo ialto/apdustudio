@@ -1,0 +1,10 @@
+{"transcript": "pair-expired-paired", "about": "A phone already paired scans a QR code past its two minutes: the PC knows it, so it answers no_pairing; the phone stays paired.", "protocol": 1, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}], "pairing_token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": null, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "pc.person.pair", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "shown": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "wait", "ms": 120001}
+{"event": "phone.scan", "code": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "phone.expect", "shows": "C145 444E A191 87A5"}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "pair", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}}
+{"pc": {"type": "error", "code": "no_pairing", "text": "ApduStudio has no pairing open: the code expired, was used, or its dialog was closed."}}
+{"event": "closed", "by": "pc"}
+{"event": "phone.expect", "told": "no_pairing", "paired": true}

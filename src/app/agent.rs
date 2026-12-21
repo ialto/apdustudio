@@ -23,7 +23,7 @@ use serde_json::{json, Map, Value};
 use super::dialogs::Dialog;
 use super::transcript::{Body, Channel, Level, Verdict};
 use super::{ApduStudio, CardInfo};
-use crate::cli::mcp::{known, Ask, Card, Hosted, Local, Watch};
+use crate::cli::mcp::{known, Ask, Card, Destination, Hosted, Local, Watch};
 use crate::js::host::Outgoing;
 use crate::mcp::channel::{self, Stream};
 use crate::mcp::{guard, Cancel, Reply, Tools};
@@ -102,6 +102,8 @@ struct Asked {
     script: Option<PathBuf>,
     /// How many times the script runs.
     times: u32,
+    /// Where they go: the reader and its card.
+    to: Destination,
     commands: Vec<Outgoing>,
     reply: Sender<Result<(), String>>,
 }
@@ -112,6 +114,10 @@ pub(super) struct Approval {
     pub(super) script: Option<PathBuf>,
     /// How many times the script runs (`iterations`).
     pub(super) times: u32,
+    /// Where the commands go, which the dialog names: the reader and its card.
+    pub(super) to: Destination,
+    /// The reader is a phone's.
+    pub(super) phone: bool,
     pub(super) commands: Vec<Outgoing>,
     /// What the libraries declare as reading among the commands, not trusted yet.
     pub(super) declared: Vec<guard::Declared>,
@@ -137,6 +143,33 @@ impl Approval {
         Some(((c.apdu[0], c.apdu[1]), name))
     }
 
+    /// Where a script runs, for the dialog: " on the card in ACS ACR122U 0".
+    pub(super) fn on_card(&self) -> String {
+        match (self.to.reader.is_empty(), self.phone) {
+            (true, _) => String::new(),
+            (false, false) => format!(" on the card in {}", self.to.reader),
+            (false, true) => format!(
+                " on the card on {}, a phone linked over the local network",
+                self.to.reader
+            ),
+        }
+    }
+
+    /// Where one command goes, for the dialog: "to the card in ACS ACR122U 0", "to the card
+    /// on Phone Pixel 6 (NFC), a phone linked over the local network", "to the reader ...".
+    pub(super) fn to_whom(&self) -> String {
+        let to_reader = self.commands.iter().all(|c| c.target == Target::Reader);
+        match (self.to.reader.is_empty(), to_reader, self.phone) {
+            (true, _, _) => "to the card".into(),
+            (false, true, _) => format!("to the reader {}", self.to.reader),
+            (false, false, false) => format!("to the card in {}", self.to.reader),
+            (false, false, true) => format!(
+                "to the card on {}, a phone linked over the local network",
+                self.to.reader
+            ),
+        }
+    }
+
     fn what(&self) -> String {
         match (&self.script, &self.commands[..]) {
             (Some(p), _) => format!("the run of {}", p.display()),
@@ -148,6 +181,17 @@ impl Approval {
             (None, _) => "its commands".into(),
         }
     }
+}
+
+/// A card command the person allowed for the session: its CLA and INS, to one reader's card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Allowed {
+    reader: String,
+    atr: Option<Vec<u8>>,
+    /// On a phone, the activation of the card when allowed (§8.2): another number, another
+    /// card laid, or the same activated again. None for a PC/SC reader.
+    activation: Option<u64>,
+    key: (u8, u8),
 }
 
 /// The agents' side of the window.
@@ -169,10 +213,9 @@ pub(super) struct AgentState {
     pub(super) channel: Option<Result<String, String>>,
     /// The agent of the latest call ("Claude Code").
     pub(super) client: Option<String>,
-    /// The card commands the person allowed for the session: CLA and INS.
-    approved: HashSet<(u8, u8)>,
-    /// The ATR of the card they were allowed for: another card asks again.
-    approved_atr: Option<Vec<u8>>,
+    /// The card commands the person allowed for the session, each for a reader and its card:
+    /// another reader, or another card, asks again.
+    approved: Vec<Allowed>,
     /// The exchanges the agent's calls made, by their entry in the transcript: the call that
     /// made each ("send", "run x.js") and its record, as the `exchanges` tool gives them.
     entries: HashMap<u64, (String, ExchangeRecord)>,
@@ -197,8 +240,7 @@ impl Default for AgentState {
             session: None,
             channel: None,
             client: None,
-            approved: HashSet::new(),
-            approved_atr: None,
+            approved: Vec::new(),
             entries: HashMap::new(),
             ctx: None,
         }
@@ -457,7 +499,7 @@ impl ApduStudio {
 
     /// What holds a call that needs the card: the window waits for the person (a dialog that
     /// asks them, a wait for a card), or their run or a job of the reader thread's goes on.
-    /// About holds nothing: it only shows.
+    /// About and Phones hold nothing: they only show and set.
     fn held(&self) -> Option<Held> {
         if let Some(what) = self.dialogs.iter().find_map(Dialog::asks) {
             return Some(Held::Person(what));
@@ -621,26 +663,29 @@ impl ApduStudio {
     /// lines.
     fn agent_session(&self) -> Local {
         let (asks, ctx) = (self.agent.asks_tx.clone(), self.agent.ctx.clone());
-        let ask: Ask = Arc::new(move |script: Option<(&Path, u32)>, commands: &[Outgoing]| {
-            let (reply, answer) = mpsc::channel();
-            asks.send(Asked {
-                script: script.map(|(p, _)| p.to_path_buf()),
-                times: script.map_or(1, |(_, n)| n),
-                commands: commands.to_vec(),
-                reply,
-            })
-            .map_err(|_| "ApduStudio's window closed.".to_string())?;
-            wake(&ctx);
-            answer
-                .recv()
-                .unwrap_or_else(|_| Err("the call ended before the person answered".into()))
-        });
+        let ask: Ask = Arc::new(
+            move |script: Option<(&Path, u32)>, to: &Destination, commands: &[Outgoing]| {
+                let (reply, answer) = mpsc::channel();
+                asks.send(Asked {
+                    script: script.map(|(p, _)| p.to_path_buf()),
+                    times: script.map_or(1, |(_, n)| n),
+                    to: to.clone(),
+                    commands: commands.to_vec(),
+                    reply,
+                })
+                .map_err(|_| "ApduStudio's window closed.".to_string())?;
+                wake(&ctx);
+                answer
+                    .recv()
+                    .unwrap_or_else(|_| Err("the call ended before the person answered".into()))
+            },
+        );
         let (lines, ctx) = (self.agent.lines_tx.clone(), self.agent.ctx.clone());
         let watch: Watch = Box::new(move |l: &str| {
             let _ = lines.send(l.to_string());
             wake(&ctx);
         });
-        Local::window(ask, watch)
+        Local::window(ask, watch, self.transcript.numbers())
     }
 
     fn start_agent_call(&mut self, c: Call) {
@@ -830,6 +875,8 @@ impl ApduStudio {
                 self.reader = Some(i);
                 self.card_open = true;
                 self.card_removed = false;
+                self.phone_away = None;
+                self.forget_events();
                 self.waiting = None;
                 self.share = info.share;
                 self.proto = info.proto;
@@ -888,6 +935,8 @@ impl ApduStudio {
                     (None, None) => Err(r.problem.clone().unwrap_or_else(|| "not sent".into())),
                 };
                 let took = r.ms.map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0));
+                // The number its command took as it went, which a phone showed with it.
+                let number = v.get("exchange").and_then(Value::as_u64);
                 let verdict = match r.verdict.as_deref() {
                     Some("failed") => {
                         Verdict::Failed(r.problem.clone().unwrap_or_else(|| "failed".into()))
@@ -901,7 +950,7 @@ impl ApduStudio {
                 };
                 let id = self
                     .transcript
-                    .exchange(channel, sent, reply, took, verdict);
+                    .exchange_as(number, channel, sent, reply, took, verdict);
                 let source = self
                     .agent
                     .current
@@ -994,30 +1043,30 @@ impl ApduStudio {
                 }
             }
         }
+        let phone = self.phone.phones.has(&a.to.reader);
         let ap = Approval {
             client,
             script: a.script,
             times: a.times,
+            to: a.to,
+            phone,
             commands: a.commands,
             declared,
             trust: false,
             reply: a.reply,
         };
-        let atr = self.card_info.as_ref().map(|c| c.atr.clone());
-        if self.agent.approved_atr != atr {
-            self.agent.approved.clear();
-        }
         if let Some((key, _)) = ap.for_session() {
-            if self.agent.approved.contains(&key) {
+            let here = self.allowance(&ap.to, key);
+            if self.agent.approved.contains(&here) {
                 let _ = ap.reply.send(Ok(()));
                 return;
             }
         }
-        // In front of About, which only shows: the person sees the approval at once.
+        // In front of About and Phones, which hold no call: the person sees the approval at once.
         let at = self
             .dialogs
             .iter()
-            .position(|d| matches!(d, Dialog::About))
+            .position(|d| matches!(d, Dialog::About | Dialog::Phones))
             .unwrap_or(self.dialogs.len());
         self.dialogs.insert(at, Dialog::Agent(ap));
     }
@@ -1031,6 +1080,11 @@ impl ApduStudio {
                 client: "An agent".into(),
                 script: None,
                 times: 1,
+                to: Destination {
+                    reader: crate::demo::READER.into(),
+                    ..Destination::default()
+                },
+                phone: false,
                 commands: vec![Outgoing {
                     target: Target::Card,
                     apdu: vec![0x00, 0x20, 0x00, 0x80, 0x04, 0x31, 0x32, 0x33, 0x34],
@@ -1083,18 +1137,38 @@ impl ApduStudio {
         }
         if session {
             if let Some((key, name)) = ap.for_session() {
-                self.agent.approved.insert(key);
-                self.agent.approved_atr = self.card_info.as_ref().map(|c| c.atr.clone());
+                let allowed = self.allowance(&ap.to, key);
+                self.agent.approved.push(allowed);
                 self.transcript.note(
                     Level::Info,
                     format!(
-                        "Agents may send {name} to this card until ApduStudio closes or the \
-                         card changes."
+                        "Agents may send {name} to the card {} {} until ApduStudio closes, or \
+                         the card is taken out or changes.",
+                        if ap.phone { "on" } else { "in" },
+                        ap.to.reader
                     ),
                 );
             }
         }
         let _ = ap.reply.send(Ok(()));
+    }
+
+    /// What "for the session" allows: `key` (CLA, INS) to the card `to` holds now. On a
+    /// phone, the card is also told apart by the phone's count of cards laid on it: one taken
+    /// away and laid again, or another of the same product (the same ATR), asks again.
+    fn allowance(&self, to: &Destination, key: (u8, u8)) -> Allowed {
+        Allowed {
+            reader: to.reader.clone(),
+            atr: to.atr.clone(),
+            activation: self.phone.phones.activation(&to.reader),
+            key,
+        }
+    }
+
+    /// The card in `reader` was taken out, or the connection to it lost its card: what agents
+    /// were allowed to send it ends.
+    pub(super) fn end_allowances(&mut self, reader: &str) {
+        self.agent.approved.retain(|a| a.reader != reader);
     }
 
     /// The exchanges `keep` lets through, as the `exchanges` tool and **Save** give them.

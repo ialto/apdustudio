@@ -610,8 +610,11 @@ The whole design, with these differences.
   another thread, so it holds on both systems; its cost is a thread left waiting on a reader
   that may never answer, until the program ends. In the window, the reader thread runs each
   job in a scope of its own (`Worker::stop_waiting`), and its look at the reader, every half
-  second, tells the person of a command left unanswered and of the late answer. Not covered
-  yet: a connect or a reader list that PC/SC doesn't answer.
+  second, tells the person of a command left unanswered and of the late answer. A phone's
+  reader can be told to stop (`CardLink::stopper`): the phone is sent `cancel`, and the call
+  waits for its response within the link's own deadline (`docs/phone-link.md`, §9.4), then
+  half a second more, before it gives up as for PC/SC. Not covered yet: a connect or a reader
+  list that PC/SC doesn't answer.
 - The end of the standard input cancels nothing: the calls already read are served, then the
   server exits. A client may write its requests and close its input (`printf ... |
   apdustudio-cli mcp`, a test bench), and MCP's own shutdown closes the input first, then stops

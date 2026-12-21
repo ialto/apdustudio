@@ -830,6 +830,105 @@ fn a_reader_that_doesnt_answer_holds_no_call() {
     assert!(r.text.contains("0  Test Reader 0  (no card)"), "{}", r.text);
 }
 
+/// A late answer that lands after readers listed its reader busy, before the notes under the
+/// list, is told by the next call, under a list that no longer says busy: the list and its notes
+/// come from one look at the stalled commands.
+#[test]
+fn readers_and_the_notes_under_it_say_the_same_of_a_late_answer() {
+    let f = hanging();
+    let mut s = session(&f, false);
+    assert!(!call(&mut s, "connect", json!({})).error);
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send(\"00 B0 00 00 02\")", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(!call(&mut s, "connect", json!({ "reader": "Other" })).error);
+
+    // The list says the reader is busy; then it answers, before the notes are added.
+    let mut r = s.readers().expect("the readers");
+    f.set_card(None);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !s.stalls().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(s.stalls().is_empty(), "the reader answered");
+    s.tell_stalls(&mut r, &Cancel::default());
+    assert!(
+        r.text
+            .contains("0  Test Reader 0  (card, ATR 3B 02 14 50, busy: it hasn't answered "),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("answered at last"), "{}", r.text);
+
+    // The next call tells the answer, and lists the reader as it is now.
+    let r = call(&mut s, "readers", json!({}));
+    assert!(
+        r.text
+            .contains("Test Reader 0 answered at last the command 00 B0 00 00 02"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("0  Test Reader 0  (no card)"), "{}", r.text);
+    assert!(!r.text.contains("busy:"), "{}", r.text);
+}
+
+/// A session whose eval left Test Reader 0 a command it answered at last, the answer not told
+/// yet: the session is connected to the other reader.
+fn answered_late(f: &FakeSystem) -> Local {
+    let mut s = session(f, false);
+    assert!(!call(&mut s, "connect", json!({})).error);
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send(\"00 B0 00 00 02\")", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(!call(&mut s, "connect", json!({ "reader": "Other" })).error);
+    f.set_card(None);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !s.stalls().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(s.stalls().is_empty(), "the reader answered");
+    s
+}
+
+const ANSWERED: &str = "Test Reader 0 answered at last the command 00 B0 00 00 02";
+
+/// The client gets no reply to a call it cancelled: a late answer that call took is told by the
+/// next one, as a command left unanswered is.
+#[test]
+fn a_cancelled_call_leaves_its_late_answers_to_the_next() {
+    let f = hanging();
+    let mut s = answered_late(&f);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let Value::Object(m) = json!({ "module": "apdustudio/ui" }) else {
+        unreachable!()
+    };
+    let _ = s.call("reference", &m, &cancel);
+    let r = call(&mut s, "reference", json!({ "module": "apdustudio/ui" }));
+    assert!(r.text.contains(ANSWERED), "{}", r.text);
+    let r = call(&mut s, "reference", json!({ "module": "apdustudio/ui" }));
+    assert!(!r.text.contains(ANSWERED), "told once: {}", r.text);
+}
+
+/// A call that panicked after its look at the stalled commands gets no reply either: the
+/// session, recovered, tells their late answers in the next call.
+#[test]
+fn a_panicked_call_leaves_its_late_answers_to_the_next() {
+    let f = hanging();
+    let mut s = answered_late(&f);
+    // readers looked, and took the late answer; the call panics there.
+    let _ = s.readers().expect("the readers");
+    let _ = s.recover();
+    let r = call(&mut s, "reference", json!({ "module": "apdustudio/ui" }));
+    assert!(r.text.contains(ANSWERED), "{}", r.text);
+}
+
 /// send has a time limit of its own, and says so.
 #[test]
 fn send_stops_waiting_at_its_time_limit() {
@@ -939,4 +1038,183 @@ fn a_cancelled_call_frees_the_server_for_the_next() {
     drop(tx);
     server.join().unwrap();
     f.release();
+}
+
+/// Without the window, an agent's commands to a phone are held to the same guard as to any
+/// reader: reading goes, VERIFY is refused and never reaches the phone, which approves
+/// nothing.
+#[test]
+fn a_phone_reader_is_guarded_as_any_reader() {
+    let phones = crate::reader::phone::Phones::default();
+    let mut s = Local::new(
+        RunArgs::new(PathBuf::new()),
+        Permit::Reading,
+        crate::demo::opener(&phones),
+    );
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let r = call(&mut s, "send", json!({ "command": "FF CA 00 00 00" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(r.text.contains("< 08 A1 23 45 90 00"), "{}", r.text);
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "00 20 00 80 04 31323334" }),
+    );
+    assert!(r.error);
+    assert!(
+        r.text
+            .contains("didn't send 00 20 00 80 04 31 32 33 34, VERIFY (00 20):"),
+        "{}",
+        r.text
+    );
+    // An escape command is refused in the phone's words, which no option changes.
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "01 02", "to": "reader" }),
+    );
+    assert!(r.error);
+    assert_eq!(
+        r.text,
+        "ApduStudio didn't send 01 02, a CCID escape command, to Phone Demo (NFC): A phone \
+         reader takes no escape commands."
+    );
+}
+
+/// Phone link §9.5: each command of an agent's call tells its reader how the guard let it go,
+/// in `send`, `eval` and `run`: one a library declares and the person trusted reads; what
+/// `--allow` or `--dangerously-allow-all-commands` lets go isn't approved; one the person
+/// approved in the window is.
+#[test]
+fn each_agent_command_tells_its_reader_how_the_guard_let_it_go() {
+    use crate::reader::Clearance::{Allowed, Approved, Reads};
+    const VERIFY: &str = "00 20 00 80 04 31 32 33 34";
+    let f = FakeSystem::with_card(READER, &ATR);
+    // A VERIFY that fails stops a script: this one passes.
+    f.answer(
+        &[0x00, 0x20, 0x00, 0x80, 0x04, 0x31, 0x32, 0x33, 0x34],
+        &[0x90, 0x00],
+    );
+    let cleared = |f: &FakeSystem| f.senders().last().and_then(|s| s.cleared);
+    let send = |s: &mut Local, command: &str| {
+        let r = call(s, "send", json!({ "command": command }));
+        assert!(!r.error, "{command}: {}", r.text);
+    };
+    let libs = folder("clearance-libs");
+    std::fs::write(
+        libs.join(guard::FILE_NAME),
+        r#"{ "reading": [ { "command": "84 B2", "name": "READ RECORD" } ] }"#,
+    )
+    .unwrap();
+    let mut s = session(&f, false);
+    s.base.libs = vec![libs.clone()];
+    s.trusted = vec!["84 B2".into()];
+    s.allowed = vec!["80 60".into()];
+    call(&mut s, "connect", json!({}));
+    for (command, how) in [
+        ("00 84 00 00 08", Reads),
+        ("84 B2 01 04 10", Reads),
+        ("80 60 00 00 08", Allowed),
+    ] {
+        send(&mut s, command);
+        assert_eq!(cleared(&f), Some(how), "{command}");
+    }
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send('80 60 00 00 08'); reader().send('84 B2 01 04 10')" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let last: Vec<_> = f
+        .senders()
+        .iter()
+        .rev()
+        .take(2)
+        .map(|s| s.cleared)
+        .collect();
+    assert_eq!(last, [Some(Reads), Some(Allowed)]);
+
+    // Every command may go: VERIFY too, which nobody approved.
+    let mut s = session(&f, true);
+    send(&mut s, VERIFY);
+    assert_eq!(cleared(&f), Some(Allowed));
+
+    // In the window, the person approves VERIFY: for this call, or the session.
+    let ask: Ask = Arc::new(|_, _, _| Ok(()));
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Ask(ask), f.opener());
+    send(&mut s, VERIFY);
+    assert_eq!(cleared(&f), Some(Approved));
+    send(&mut s, "00 84 00 00 08");
+    assert_eq!(cleared(&f), Some(Reads));
+    let script = libs.join("t.apdu");
+    std::fs::write(
+        &script,
+        format!(
+            "{} {}\ncard: {VERIFY}\ncard: 00 84 00 00 08\n",
+            scenario::HEADER,
+            scenario::VERSION
+        ),
+    )
+    .unwrap();
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": script.display().to_string() }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let last: Vec<_> = f
+        .senders()
+        .iter()
+        .rev()
+        .take(2)
+        .map(|s| s.cleared)
+        .collect();
+    assert_eq!(last, [Some(Reads), Some(Approved)]);
+    let _ = std::fs::remove_dir_all(&libs);
+}
+
+/// Phone link §9.5, without the window: a `run` line skipped (a value to replace) takes its
+/// number, as the `exchanges` tool lists it; after it, the numbers a reader is told and the
+/// tool's agree.
+#[test]
+fn without_the_window_a_skipped_line_keeps_a_reader_s_numbers_and_the_tool_s_together() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00]);
+    let dir = folder("skipped-number");
+    let script = dir.join("t.apdu");
+    std::fs::write(
+        &script,
+        format!(
+            "{} {}\ncard: 00 84 00 00 08\ncard: 00 A4 <P1>\ncard: 00 84 00 00 08\n",
+            scenario::HEADER,
+            scenario::VERSION
+        ),
+    )
+    .unwrap();
+    let mut s = session(&f, false);
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": script.display().to_string() }),
+    );
+    assert!(r.text.contains("skipped"), "{}", r.text);
+    let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    assert!(!r.error, "{}", r.text);
+    let r = call(&mut s, "exchanges", json!({}));
+    let listed = r.data.unwrap()["exchanges"].as_array().unwrap().clone();
+    let sent: Vec<u64> = listed
+        .iter()
+        .filter(|e| e["response"].is_string())
+        .map(|e| e["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert_eq!(sent, [1, 3, 4], "{listed:?}");
+    let told: Vec<u64> = f.senders().iter().map(|s| s.exchange).collect();
+    assert_eq!(told, sent);
+    let _ = std::fs::remove_dir_all(&dir);
 }

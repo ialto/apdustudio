@@ -28,8 +28,9 @@ impl ApduStudio {
         let path = js.path.clone();
         let granted = js.granted.clone();
         let iterations = self.repeat_count.trim().parse::<u32>().unwrap_or(1).max(1);
-        let (session, first) =
+        let (mut session, first) =
             Session::start(&path.display().to_string(), iterations, self.run_settings());
+        session.sent_as(crate::reader::Origin::Script, self.transcript.numbers());
         self.log(&first);
         let handle = engine::start(&path, self.js_options(&granted));
         // The connected card is the run's first reader; the others connect when it asks.
@@ -153,7 +154,8 @@ impl ApduStudio {
     pub(super) fn record_js(&mut self, done: &Done) -> u64 {
         match &done.outcome {
             Outcome::Skipped(why) => {
-                self.transcript.note(
+                self.transcript.note_as(
+                    done.exchange,
                     Level::Warning,
                     format!("Command {} skipped: {why}", done.index + 1),
                 );
@@ -181,12 +183,19 @@ impl ApduStudio {
                         Ok((a, d)) => (Ok(a.clone()), Some(*d)),
                         Err(e) => (Err(e.clone()), None),
                     };
-                    self.transcript
-                        .exchange(channel, apdu.clone(), answer, took, verdict)
+                    self.transcript.exchange_as(
+                        done.exchange,
+                        channel,
+                        apdu.clone(),
+                        answer,
+                        took,
+                        verdict,
+                    )
                 } else {
                     let whole = reply.as_ref().ok().map(|(a, _)| a.clone());
                     let err = reply.as_ref().err().cloned();
-                    self.show_legs(legs, err, verdict, whole.as_deref(), done.index + 1);
+                    let index = done.index + 1;
+                    self.show_legs(done.exchange, legs, err, verdict, whole.as_deref(), index);
                     self.transcript.last_exchange_id().unwrap_or(u64::MAX)
                 }
             }

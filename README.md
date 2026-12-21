@@ -28,13 +28,14 @@ With your reader and a card:
    Each reader is listed, with the card in it and the card's ATR.
 3. Start the window (`./ApduStudio`), choose the reader and press **Connect**. Click the
    Connected note in the exchanges: the card's ATR is decoded byte by byte. For a contactless
-   card, the UID is one of the readings, beside the ATR.
+   card, **Card info** gives its UID, beside the ATR.
 4. Send a command that only reads, the SELECT of the master file for one: type
    `00 A4 00 00 02 3F 00` in the command line, at the bottom, and press Enter. Click the
    exchange to see the command and the answer decoded. Keep what writes, presents a PIN or
    authenticates for test cards: a wrong PIN or key counts against the card's tries.
 
-Without a card, `--demo` gives two simulated readers, a card's and a SAM's:
+Without a card, `--demo` gives simulated readers, a card's and a SAM's, and a simulated phone
+holding a contactless card:
 
 ```sh
 ./ApduStudio --demo examples/first-steps.apdu
@@ -55,7 +56,9 @@ Then, with your reader:
 - [write a `.apdu` script](#scripts-apdu), a fixed sequence that checks each answer;
 - [write a JavaScript script](#javascript-scripts-js) when commands must be computed;
 - [run scripts from a terminal](#running-scripts-from-a-terminal), on a test bench or in its CI, with exit codes and JSON lines;
-- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval.
+- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval;
+- [use a phone as a contactless reader](#a-phone-as-a-contactless-reader), over the local
+  network.
 
 ## Download
 
@@ -141,10 +144,12 @@ What changes from one system to another:
 | `--expert` | A run doesn't check the card's ATR against the script's `atr:` line |
 | `--no-times` | No durations in the log |
 | `--command-buffer N`, `--response-buffer N` | The longest command / answer, 1000–65536 bytes (default 65536) |
-| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. A demo window takes no agent's calls |
+| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. After them, a simulated phone, `Phone Demo (NFC)`, holds a contactless card whose application answers as the demo card. A demo window takes no agent's calls, and listens for no phone |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
 | `--show approval` | With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it; nothing is sent |
+| `--show phones`, `--show pairing` | Opens the Phones dialog at start; `pairing`, with `--demo`, with a sample of the pairing's code |
+| `--show card-info` | With `--demo`: connects to the demo's phone and shows its Card info in the detail |
 | `--help`, `--version` | Open the help, or About with the version, at start: the window has no console. An option it doesn't know is said in the exchanges |
 | `script.apdu`, `script.js` | Opens this script at start |
 
@@ -154,34 +159,41 @@ What changes from one system to another:
   what the reader does with the card: power down, reset, leave, eject). The second row shows the
   connection and the card's ATR, and holds the readings: readers' state (up to 64 readers), card
   state, reader info (with or without a card: a direct connection is opened for it when none is
-  open) and the contactless card's UID (PC/SC part 3 GET DATA). An empty reader is waited for; Cancel or Esc
+  open) and card info: through a PC/SC reader, the card's ATR and the contactless card's UID
+  (PC/SC part 3 GET DATA); through a phone, what the phone told of the card, decoded by ISO/IEC
+  14443-3. An empty reader is waited for; Cancel or Esc
   stops waiting. Cards put in or taken out of the selected reader are noted in the exchanges,
-  during a run too, between its commands; taking out the connected card offers **Reconnect**,
-  which connects again the same way.
+  during a run too, between its commands; taking out the connected card loses the connection,
+  as the top line says, and offers **Reconnect**, which connects again the same way.
 - **Script** (left): **Open...** a script, or one of the last ones from the list beside it;
   the commands with their step, expected answer and last result; a command
   to the reader shows "reader" before it. Run, Step (sends the selected command, to the card or
   the reader, and selects the next), Stop, iterations. The selected command is edited below the
   table (where it goes, its bytes, the expected answer, its step); Add, Delete, Up and Down
   change the list.
-- **Exchanges** (right): every command and answer of the session, with its time of day,
-  channel, duration, verdict and the meaning of its status word; connections, readings and
-  warnings in between. A line with the day comes before the session's first entry and before
-  the first of each new day, in the list and in what Copy and Save... write. Click an exchange to see its bytes decoded by the standards that define them: the
-  command by ISO/IEC 7816-4 (CLA, INS, P1/P2 of the common commands, case, Lc, Le; class FF
-  by PC/SC part 3), the status word's category and meaning, and hex and ASCII dumps. Click a
-  note with an ATR (Connected, Card state, Readers' state) to see the ATR decoded by ISO/IEC
-  7816-3 and 7816-4 (interface bytes, historical bytes, TCK checked), and a contactless
-  card's ATR as PC/SC part 3 builds it. Answer data that is BER-TLV (an FCI, an FCP, GET DATA
-  objects) is shown object by object, with the ISO/IEC 7816-4 names and codings. Hovering a
-  field's bytes (or an ATR) shows them whole, past the eight shown, with **Copy**. **Copy detail**
-  copies what the detail decodes as text, one field per line with its clause. **Add to
-  script** makes an exchange a row of the script, expecting its answer's length and status
-  word (`?? ?? 90 00`): an exploration by hand becomes a test. **Find** shows the entries
-  holding a hex or text string, and **Problems only** keeps failures, status words other than
-  9000 and 61xx, warnings and errors. **Save...** writes the exchanges shown in a file, as text
-  or as JSON lines (`.jsonl`, the fields of the agents' `exchanges` tool); **Copy** copies them.
-  The **Decoders** window also sets the library folders, without a script open.
+- **Exchanges** (right): every command and answer of the session, with its time of day, channel,
+  duration, verdict and the meaning of its status word, and under the time its number (`#12`, the
+  one a phone shows with the command); connections, readings and warnings in between. A long note,
+  or why a command got no answer, wraps within the list; a command's bytes stay on their line, and
+  the detail shows them whole. A line with the day comes before the session's first entry and
+  before the first of each new day, in the list and in what Copy and Save... write. Click an
+  exchange to see its bytes decoded by the standards that define them: the command by ISO/IEC
+  7816-4 (CLA, INS, P1/P2 of the common commands, case, Lc, Le; class FF by PC/SC part 3), the
+  status word's category and meaning, and hex and ASCII dumps. Readers' state, Card state, Reader
+  info and Card info are each one line in the exchanges, and the detail opens on what they read,
+  in columns; Copy, Save... and Find hold it too, indented under the line. Click a note with an
+  ATR (Connected, Card state, Readers' state) to see the ATR decoded by ISO/IEC 7816-3 and 7816-4
+  (interface bytes, historical bytes, TCK checked), and a contactless card's ATR as PC/SC part 3
+  builds it. Answer data that is BER-TLV (an FCI, an FCP, GET DATA objects) is shown object by
+  object, with the ISO/IEC 7816-4 names and codings. Hovering a field's bytes (or an ATR) shows
+  them whole, past the eight shown, with **Copy**. **Copy detail** copies what the detail decodes
+  as text, one field per line with its clause. **Add to script** makes an exchange a row of the
+  script, expecting its answer's length and status word (`?? ?? 90 00`): an exploration by hand
+  becomes a test. **Find** shows the entries holding a hex or text string, and **Problems only**
+  keeps failures, status words other than 9000 and 61xx, warnings and errors. **Save...** writes
+  the exchanges shown in a file, as text or as JSON lines (`.jsonl`, the fields of the agents'
+  `exchanges` tool); **Copy** copies them. The **Decoders** window also sets the library folders,
+  without a script open.
 - **Command line** (bottom): an APDU in hex. **Follow 61xx / 6Cxx** (off at first, kept in the
   settings) sends GET RESPONSE after 61xx and the command again with the right Le after 6Cxx;
   every command sent is shown, and the whole answer is what a script compares. The CCID
@@ -203,11 +215,204 @@ What changes from one system to another:
 
 On macOS, Cmd takes the place of Ctrl.
 
-Colour only marks state: green passed, red failed, amber warning, blue what was sent. Both
-palettes are checked by a test for contrast (text 7:1, marks 4.5:1). In the light theme the
-panels are a step darker than the white tables and fields they hold. The interface's text is set
-in Ubuntu Regular; a command or description too long for its row ends with "…", and the row's
-tooltip shows it whole.
+The menu beside **?**, at the top right, chooses the theme: System (light or dark, as the system
+is), Light or Dark, kept for the next runs; `--theme` sets one for a single run. Colour only
+marks state: green passed, red failed, amber warning, blue what was sent. Both palettes are
+checked by a test for contrast (text 7:1, marks 4.5:1). In the light theme the panels are a step
+darker than the white tables and fields they hold. The interface's text is set in Ubuntu
+Regular; a command or description too long for its row ends with "…", and the row's tooltip
+shows it whole.
+
+## A phone as a contactless reader
+
+A phone with NFC and ApduStudio for Android acts as a contactless reader over the local
+network: hold a card against its back. The phone is listed after PC/SC's readers, as
+`Phone Pixel 6 (NFC)`, in the window, in `apdustudio-cli` and for agents alike. It sends the
+card the commands and brings back the answers; it builds the contactless card's ATR as PC/SC
+part 3 does, and answers PC/SC's GET DATA (`FF CA`, the UID) itself. The protocol between them
+is in [docs/phone-link.md](docs/phone-link.md).
+
+To start:
+
+1. Install ApduStudio for Android on the phone: Android 10 or later, with NFC, and a camera to
+   pair. No release ships it yet: build it from `android/`, as
+   [android/README.md](android/README.md) says. Its settings choose its theme, System (the
+   phone's), Light or Dark, and turn its tones and vibrations off.
+2. In the window, open **Phones...**, then **Pair a phone...**, and scan the QR code with the
+   app. Pair the phone if its screen shows the value the window asks about.
+3. Tick **Listen for the paired phones**, if it isn't. The phone links, and its reader is chosen
+   when the reader chosen isn't there (a paired phone that isn't linked, say). Hold a card
+   against the phone's back, and **Connect**.
+
+**ApduStudio listens on the network only when you say so.** Nothing listens until you tick
+**Listen for the paired phones** in the **Phones...** dialog (a green dot and the adapter beside
+the button say it listens, and where), or give `--phones` to `apdustudio-cli readers`, `send` or
+`run`, which says it on its standard error; listening stops when the window closes or the
+command ends. When it stops, each linked phone is told first, and the exchanges say so
+("Listening for phones is off: Pixel 6 was told, and its link ended.", or "the link to Pixel 6
+ended" when the message couldn't go out); with phones paired and no reader listed, the window
+says to turn listening on. It listens on port 7816 (`phone_port`
+in the [settings](#settings)); if another program holds that port, ApduStudio says so and tries
+no other: choose one in the settings.
+
+The link is IPv4 only. ApduStudio listens on the local IPv4 addresses (private, RFC 1918, or
+link-local) of this PC's Wi-Fi and Ethernet adapters that are connected, four at most, each
+named where it is shown (`Wi-Fi 192.168.1.20`), and the pairing's code carries those addresses,
+those of the adapter holding the default route first (the 0.0.0.0/0 route of the lowest metric;
+on macOS, the address the PC sends from towards the internet). No other adapter listens: not a
+VPN's tunnel, an overlay network's, a dial-up link, a virtual machine's or a container's. Nor
+does an Ethernet adapter that isn't hardware, a virtual switch's on Windows (Hyper-V's, WSL's)
+or a bridge on Linux, unless no Wi-Fi adapter (the PC's hotspot included) and no hardware
+Ethernet adapter has a local address, and it holds the default route (Hyper-V's External switch,
+or a bridge, carries the PC's own address on the network). On macOS, only its name tells a
+virtual machine's host-only adapter, and it never listens. A TAP-based VPN's adapter passes as
+Ethernet all the same: the window and the terminal say so beside the adapters they name, as
+phones beyond the network might reach ApduStudio through it; turn listening off while such a VPN
+is connected. Without a Wi-Fi or Ethernet address, ApduStudio says which adapters it left out,
+and why, and doesn't listen.
+It takes a connection only when both ends are local IPv4 addresses, a second barrier to a relay
+through the internet, not proof against a tunnel. A connection has 5 s for its TLS 1.3
+handshake and 5 s more for its first message, and at most 4 wait at a time: a slow or silent
+peer on the network can't keep a phone out. Only a paired phone gets past the handshake, each
+end checking the other's key, or, while a pairing is open, a phone that comes to pair, whose
+code then decides; every handshake is a full one: a phone forgotten since it linked can't
+resume its last session. A phone ApduStudio doesn't know reads why, the TLS alert
+`access_denied`, so the app can ask to pair again. On Windows, the first listening may bring
+the firewall's question: allow ApduStudio on **private networks** only; ApduStudio adds no rule
+itself. JavaScript scripts still have no network: a script sees a reader, never the link.
+
+**When a phone doesn't link.** If the phone keeps trying to link and the window tells no link,
+nothing reaches ApduStudio, which can't see why. Check two things:
+- The phone is on the network of an address named beside **Phones...**. A guest Wi-Fi often
+  keeps its devices apart, and mobile data reaches no PC.
+- The firewall lets ApduStudio take connections there. On Windows, closing the firewall's
+  question, or answering **Block**, leaves inbound rules that block the program. In **Windows
+  Defender Firewall with Advanced Security**, under **Inbound Rules**, they bear the program's
+  name with a block sign. Open each, choose **Allow the connection** and keep it to the
+  **Private** profile; or delete them, and Windows asks again at the next listening. A copy of
+  ApduStudio in another folder (a new download, a build of your own) is another program to the
+  firewall, which asks again. On macOS, the firewall's **Options...** in **System Settings**,
+  **Network**, list ApduStudio. On Linux, the distribution's firewall (ufw, firewalld) must let
+  the local network reach TCP port 7816, or the one set in `phone_port`.
+
+**Versions of the link.** The phone and ApduStudio speak the highest version of the link they
+both know. With none in common, ApduStudio says which to update, ApduStudio or the app on the
+phone, and the phone says the same. A link that ends on an error says so in the window's log;
+the log file, when one is open, keeps the details, the phone's own words cleaned as its name is.
+
+**Pairing.** **Pair a phone...** in the Phones dialog, or `apdustudio-cli phone pair`, shows a
+QR code to scan with the app: the PC's addresses, the port, the fingerprint of ApduStudio's key,
+and a token valid for two minutes. The code is shown as a QR code only, never as text to type or
+copy. The phone then shows a value of four groups of four characters, and the window, or the
+terminal, asks: "A phone that calls itself "Pixel 6" asks to pair. Pair it only if its screen
+shows C145 444E A191 87A5. It will then be able to act as a reader for ApduStudio." The value
+comes from the token and the two keys: a device that read the code over your shoulder, or on a
+shared screen, shows another. A second device presenting the code while you are asked stops the
+pairing, as three wrong codes do; with no answer within two minutes, the phone is told nobody
+answered. A phone that stops pairing while you are asked withdraws the question, and the code
+stays valid until its two minutes end, to be scanned again. `apdustudio-cli phone pair` asks on
+a terminal only. The settings keep the phone's name, as ApduStudio shows it
+everywhere, to agents too: on one line, 40 characters at most, spaces and line breaks made one
+space, without the characters that show nothing or could make it read as another text (format
+characters, the bidirectional controls and the invisible tags among them, unassigned and
+private-use ones; a name left empty is shown "Phone", the next "Phone (2)", their readers "Phone
+(NFC)" and "Phone (2) (NFC)"). They keep its key's fingerprint too, and the days it paired
+and last linked, which the Phones dialog and `apdustudio-cli phone list` show; **Forget**, or
+`apdustudio-cli phone forget`, ends the pairing. Forgotten while it is linked, the phone is told
+so, its link ends at once, and it forgets this PC too. A phone that forgets this PC while it is
+linked tells it, and ApduStudio forgets the phone too and says so; one forgotten while it
+isn't linked stays here, with the day it last linked, until you forget it.
+
+**ApduStudio's key.** ApduStudio makes its key and certificate the first time it listens. The
+key makes this PC for every paired phone, so it is kept apart from the settings, for you alone:
+on Windows in `%LOCALAPPDATA%\ApduStudio\phone-link.key` (the local profile, which a domain
+doesn't copy to its servers), encrypted for you by Windows (DPAPI); on Linux in
+`$XDG_DATA_HOME/apdu-studio/` (else `~/.local/share/apdu-studio/`) and on macOS in
+`~/Library/Application Support/ApduStudio/`, readable by you only. Nothing of it goes to the
+log, `--json`, scripts or agents. **New identity...** in the Phones dialog, or
+`apdustudio-cli phone new-identity`, makes another, if the key may have leaked: every paired
+phone is forgotten then, and pairs again.
+
+What a phone does differently from a USB reader:
+
+- **Power down** is refused, as no call turns the phone's field off: take the card away and lay
+  it back, or disconnect with Leave or Reset. The window's Disconnect resets the card instead:
+  the phone activates it again, which drops its selected application and what was verified (a
+  PIN, say). It ends the connection and says so; if the reset fails (the link down, say), Reset
+  chosen too, it leaves the card as it is, with a warning. A script or an agent that asks for
+  Power down is told the phone can't, its connection still open. Reset turns the phone's reader
+  mode off and on, and the phone doesn't tell whether the card lost its power.
+- A CCID escape command is a USB reader's own: a phone refuses it, and an agent's is refused
+  before you are asked to approve it.
+- A command longer than the phone sends, or an extended APDU when it takes none, is refused
+  before it goes, with the phone's limit. When a long command fails, ApduStudio says the
+  longest that went through with that card.
+- **Card info** shows what the phone told of the card as it found it, which a PC/SC reader keeps
+  to itself, decoded by ISO/IEC 14443-3: a type A card's UID, ATQA and SAK; a type B card's PUPI,
+  application data and protocol information (its largest frame, its frame waiting time, its
+  bit rates, NAD and CID). An NFC-F or NFC-V card's own values show as bytes, for a card that
+  takes no APDUs too. The exchanges show one line, with the card's UID (a type B card's PUPI,
+  an NFC-F card's IDm), which the detail opens on: the fields in columns, as an ATR's, then the
+  ATR the phone built, decoded. Nothing is sent to the card, and
+  no connection is needed; the log keeps it all. Android gives the SAK of the last cascade level
+  only, and of the ATS the historical bytes only.
+- The phone is told, for its screen, each command's name, whether it only reads, who sent it
+  (you, a script, or an agent, and whether you approved it), and its exchange's number: the
+  one the window shows under each exchange's time, which its saved exchanges and the agents'
+  `exchanges` tool list it by, or a count from 1 in `apdustudio-cli`. The numbers have gaps
+  (the notes between the exchanges take some). A GET RESPONSE has its command's number (the
+  window lists it apart, with a number of its own), and a command skipped or refused before
+  it went takes one too, as each is listed. An agent's command reads as the guard judged it
+  for the call (a library's reading command you trusted reads), and is approved only when you
+  approved it in the window, for the call or for the session: not when `--allow` let it go.
+- Each command gives the card 10 s, or the time set in the Phones dialog (**Time a card has
+  for each command**, `phone_timeout` in the settings), or less when a run's `--timeout` or an
+  agent's time limit is shorter. If the phone doesn't answer within that time and 5 s more,
+  ApduStudio ends the link, and the phone links again. Within 2 s of a command that failed
+  with the card still on the phone, the phone may give a reading command (as the guard judges
+  it) about 1.5 s only, so that a card lifted during a loop of reads doesn't hold the next
+  command for the whole time; the error then says so: "The card didn't answer within 1.57 s,
+  which the phone shortened after a failed command, ..."
+- Stop or Esc, an agent's cancel or time limit, or `--timeout` stops a phone's command: the
+  phone is told, and the command ends as the phone says. Stopped before the card had it, the
+  command fails and nothing reached the card. Stopped while the card had it, the phone
+  activates the card again: the command fails, whether the card received it isn't known, and
+  the connection says so until it reconnects. If the card answered as the phone stopped, the
+  answer is the command's. A phone's command is never left waiting as a USB reader's can be.
+- A card moved away from the phone is lost: the window says so, and **Reconnect** connects
+  again once it is back. A connection is bound to the card as the phone activated it: once the
+  phone activates a card again, laid again or reset, the connection says so until it
+  reconnects.
+- Each link is told in the exchanges, once, where it came in and the phone's reader as it
+  begins: "Pixel 6 linked over Wi-Fi 192.168.1.20: its reader is ready." So is its end, and why,
+  a connection open or not; one that ends without a word from the phone reads "The link to
+  Pixel 6 ended: its connection closed, as when the app leaves the phone's screen or the network
+  drops." So is each change of its reader while the link stays, a connection open or not:
+  "Pixel 6's reader isn't there. The phone's app left the screen: bring it back to go on." (or
+  its NFC off, or not answering), then "Pixel 6's reader is ready again." A card on the phone
+  when its reader goes, its link ended or its reader off, is told removed, unless a connection
+  to it waits for the phone. A card on the phone as it links again is told put in, as in a
+  reader plugged in again: the link's end took the reader, and its card, from the PC.
+- While the phone isn't there with its card still activated (its link ended, its app left the
+  screen, or its NFC is off), its connection waits, as the top line says ("Waiting for the
+  phone"), and its commands fail. It goes on only if the phone comes back with the card still
+  activated, as after a cut in the network with the app on the screen. A phone activates its
+  card again when its app comes back to the screen or its NFC is turned on again: the
+  connection is then lost, as when the card was taken away, and **Reconnect** connects to it
+  again. An app that leaves the screen with its link up tells its card gone as it goes: the
+  connection is lost at once, and the card told removed, then put in as the app comes back.
+- A card that takes no APDUs (one of the FeliCa family, an ISO/IEC 15693 tag, a memory card)
+  is shown present, and connecting to it says the phone can't use it.
+- The reader is there while the phone is linked, with its app on the screen and its NFC on;
+  otherwise connecting says what to do. A link that ends during a command fails it, and
+  ApduStudio doesn't send it again: whether the card received it isn't known. Two connections
+  to one phone take turns.
+
+An agent reaches phones through the window only: its commands to a phone wait for the same
+approval as to any reader, which names the phone, and the phone approves nothing. What you
+allow for the session ends once the phone activates a card again, laid again or reset: another
+card of the same product has the same ATR. `apdustudio-cli mcp` alone lists no
+phone and opens no port. With `--demo`, the simulated phone is listed and nothing listens.
 
 ## Scripts (`.apdu`)
 
@@ -250,8 +455,8 @@ expect: 90 00
   authentication), an answer that counts tries, `63Cx` or `69 83`, stops it too unless the script
   expects it.
 - A command whose error ends the connection stops the run: each command after it would fail at
-  once. Such errors come when the card was taken out, reset or left without power, or when the
-  reader or the smart card service went away. Connect again
+  once. Such errors come when the card was taken out, reset or left without power, when the
+  reader or the smart card service went away, or when a phone's link ended. Connect again
   (**Reconnect** in the window), then run the script again.
 - A command with an expected answer passes when the answer matches, whatever its status word (a
   test that expects `6D00` and gets it passes). A card command without one should succeed, so
@@ -357,7 +562,14 @@ apdustudio-cli run tests.apdu --reader Contactless --iterations 3 --log run.log
 apdustudio-cli run examples/demo.apdu --demo # the simulated reader and card
 apdustudio-cli run examples/js/verify-pin.js --demo --param pin=31323335 --json
 apdustudio-cli init --lib ~/cards             # apdustudio.d.ts and jsconfig.json, for an editor
+apdustudio-cli phone pair                    # a code for a phone to scan, then a question
+apdustudio-cli run read.js --phones --reader "Phone Pixel 6"  # listening while it runs
 ```
+
+`--phones` listens for the paired phones while `readers`, `send` or `run` works, and waits up
+to 10 seconds for one to link; `phone list` lists the paired phones (`--json` too),
+`phone forget` forgets one, and `phone new-identity` gives this PC a new key (every phone pairs
+again). See [A phone as a contactless reader](#a-phone-as-a-contactless-reader).
 
 `send` takes the options of `run` but those for JavaScript scripts and `--watch`; put a command
 written with spaces in quotes. It is a `.apdu` script typed on the command line: each command
@@ -493,7 +705,8 @@ comes first: while the window waits for their answer (a script's form or questio
 a card), a call that needs the card is answered at once that it didn't start, and why; while
 their run or command goes on, it waits up to 5 seconds, then is answered the same. The
 exchanges say so, and the agent calls again later. `readers`, `exchanges`, `describe` and
-`reference` go meanwhile, and About doesn't hold a call.
+`reference` go meanwhile; About and the Phones dialog don't hold a call, and a phone that asks
+to pair holds it as a question does.
 
 **Reading only, by default.** Commands that read go at once: SELECT, READ BINARY, READ RECORD,
 GET DATA, GET CHALLENGE and GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET
@@ -501,10 +714,12 @@ DATA and READ BINARY (class `FF`), and the commands the libraries declare as rea
 person trusts them (see [docs/js-api.md](docs/js-api.md#reading-commands): an agent can write a
 library's declarations, so the approval of a declared command has a box to trust them). Any other command (one that writes, verifies
 a PIN or authenticates, of a proprietary class, a CCID escape command) waits for the person's
-answer in the window: **Send**, **Allow ... for the session** (that CLA and INS, to that card,
-until ApduStudio closes), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
+answer in the window, which names the reader the command goes to: **Send**, **Allow ... for the
+session** (that CLA and INS, to that card in that reader, until ApduStudio closes or the card is
+taken out), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
 commands that don't only read. Without the window, `apdustudio-cli mcp` serves the agent itself
-and sends reading commands only.
+and sends reading commands only. A phone is a reader like the others: its commands go through
+the same approval, and an agent reaches phones through the window only.
 
 | Option of `mcp` | Does |
 |---|---|
@@ -522,7 +737,8 @@ defaults the rest.
 may stop answering, until the card is taken out; PC/SC documents no way to end that wait. When the
 call passes its time limit, or the agent's client cancels it (or the person stops it in the
 window), ApduStudio stops waiting and tells the agent which reader hasn't answered which
-command, and what ends it: taking the card out, or unplugging the reader. Until the reader
+command, and what ends it: taking the card out, or unplugging the reader. A phone is told to
+stop the command instead, and the call ends as the phone says. Until the reader
 answers, the calls that need it say that it is busy, while `readers` (which marks it busy),
 `exchanges`, `describe` and `reference` answer, and `connect` can choose another reader. The
 reader's late answer is told with the next call.
@@ -530,8 +746,8 @@ reader's late answer is told with the next call.
 ## Settings
 
 The theme chosen in the window (System, Light or Dark), the **Follow 61xx / 6Cxx** box, the
-JavaScript library folders, the editor scripts open in and the registered decoders are kept for
-the next runs, in `ApduStudio.toml`:
+JavaScript library folders, the editor scripts open in, the registered decoders and the paired
+phones are kept for the next runs, in `ApduStudio.toml`:
 
 | System | File |
 |---|---|
@@ -552,6 +768,14 @@ libraries = ['C:\cards\lib']
 editor = 'C:\Program Files\Notepad++\notepad++.exe'
 # the JavaScript modules that decode every exchange
 decoders = ['C:\cards\lib\mycards\decoder.js']
+# the port ApduStudio listens for phones on (7816 when absent)
+phone_port = 7816
+# the time a card has for each command through a phone, in ms (10000 when absent)
+phone_timeout = 5000
+# the phones paired as readers: name = [its key's fingerprint (SHA-256), the day paired, the day
+# it last linked]
+[phones]
+'Pixel 6' = ['A1234567A1234567A1234567A1234567A1234567A1234567A1234567A1234567', '2026-12-19', '2026-12-20']
 ```
 
 - The file is written when a setting changes, through a temporary file renamed over the old
@@ -559,6 +783,9 @@ decoders = ['C:\cards\lib\mycards\decoder.js']
 - A missing file, or a value ApduStudio can't read, gives the system's theme. A file that can't be
   read at all is reported at start.
 - `--theme` sets the theme for one run and leaves the file alone.
+- The window and `apdustudio-cli phone` read the paired phones from the file again before they
+  change them, so that one doesn't write over the other's. ApduStudio's key for the phones isn't
+  in the file: see [ApduStudio's key](#a-phone-as-a-contactless-reader).
 - A file written by a newer ApduStudio (a higher `version`) is read for what this version knows,
   and never written over.
 

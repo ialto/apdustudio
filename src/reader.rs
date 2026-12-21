@@ -2,17 +2,21 @@
 // Copyright 2026 Ialto
 
 //! Access to smart card readers behind two traits, so the window can work with the real PC/SC
-//! service or with a fake reader (the tests, and `--demo`'s simulated readers).
+//! service, with phones linked over the local network (`phone`), or with a fake reader (the
+//! tests, and `--demo`'s simulated readers).
 //!
 //! Errors stay `pcsc::Error`: the texts and return codes shown to the person come from it
-//! (see `card::error_text`), whichever implementation produced them.
+//! (see `card::error_text`), whichever implementation produced them. A connection may have
+//! words of its own for its last error (`CardLink::explain`): a phone's say what to do with it.
 //!
 //! The openers wrap the service (`stall::opener`): a connection makes its calls on a thread of
 //! its own, so a call that is stopped stops waiting for a reader that doesn't answer.
 
+pub mod phone;
 pub mod stall;
 
 use std::ffi::CString;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use pcsc::{Attribute, Error, Protocol, State, Status};
@@ -159,6 +163,10 @@ pub struct ReaderStatus {
     pub name: String,
     pub state: State,
     pub atr: Vec<u8>,
+    /// How many times a card went in or out, as the reader's service counts them: a card in
+    /// two looks, with another count, was taken out and put back between them. PC/SC keeps
+    /// the count in the state's high 16 bits; a phone counts the cards that left it.
+    pub events: u32,
 }
 
 /// The connected card as seen by Card State.
@@ -208,6 +216,80 @@ pub trait CardSystem: Send {
     fn answered_late_of(&mut self, _stalls: &[stall::Stall]) -> Vec<stall::Late> {
         Vec::new()
     }
+    /// One look at the stalled commands: those the readers haven't answered yet, and those of
+    /// `which` they answered at last, each once. Read at once, a command answered meanwhile is
+    /// in one list or the other: never in both, nor in neither.
+    fn look_at_stalls(
+        &mut self,
+        _which: &dyn Fn(&stall::Stall) -> bool,
+    ) -> (Vec<stall::Stall>, Vec<stall::Late>) {
+        (self.stalls(), Vec::new())
+    }
+    /// Words beyond the service's for a connection to `reader` that failed with `e`: a phone's
+    /// reader says what to do (`card::connect_error_text`). None for a PC/SC reader.
+    fn explain_connect(&self, _reader: &str, _e: Error) -> Option<String> {
+        None
+    }
+
+    /// Card info as a reader beyond PC/SC knows it: a phone's reader gives what the phone told
+    /// of the card it activated, decoded (ISO/IEC 14443-3). None for a PC/SC reader, whose card
+    /// info is its ATR and the UID that GET DATA asks it for (PC/SC part 3).
+    fn card_info(&self, _reader: &str) -> Option<Info> {
+        None
+    }
+}
+
+/// Card info as a reader beyond PC/SC tells it (a phone's): a line that says what the card is,
+/// what the reader told of it, decoded, and the ATR it built, which has a decoding of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    /// "Card info, Phone Pixel 6 (NFC): a type A card that takes APDUs, UID 08 A1 23 45.", or
+    /// why there is nothing to tell: "Card info, ...: no card is on the phone."
+    pub line: String,
+    /// What the fields are: "As the phone gives it". Empty with no fields.
+    pub title: String,
+    /// The fields, each placed in `source`, one after another.
+    pub fields: Vec<crate::decode::Field>,
+    pub source: Vec<u8>,
+    /// The ATR the reader built for the card, if it takes APDUs.
+    pub atr: Option<Vec<u8>>,
+}
+
+impl Info {
+    /// Card info that is only a line: why there is nothing to tell.
+    pub fn said(line: String) -> Info {
+        Info {
+            line,
+            title: String::new(),
+            fields: Vec::new(),
+            source: Vec::new(),
+            atr: None,
+        }
+    }
+
+    /// As text, for the log: the line, the fields under their title, then the ATR decoded.
+    pub fn text(&self) -> String {
+        use crate::decode;
+        let mut t = self.line.clone();
+        if !self.fields.is_empty() {
+            t.push_str(&format!(
+                " {}:\n{}",
+                self.title,
+                decode::to_text(&self.fields, &self.source)
+            ));
+        }
+        if let Some(atr) = &self.atr {
+            if !t.ends_with('\n') {
+                t.push('\n');
+            }
+            t.push_str(&format!(
+                "ATR {}\n{}",
+                crate::scenario::hex_spaced(atr),
+                decode::to_text(&decode::atr(atr), atr)
+            ));
+        }
+        t
+    }
 }
 
 /// An open connection to a card (or to a reader, in direct mode).
@@ -231,6 +313,77 @@ pub trait CardLink: Send {
     fn stall(&self) -> Option<stall::Stall> {
         None
     }
+    /// Words of the connection's own for its last error, when it was `e`: what a phone says of
+    /// a card lost, a command too long. None: the service's text says it all.
+    fn explain(&self, _e: Error) -> Option<String> {
+        None
+    }
+    /// Why this connection takes no CCID escape command, when it takes none (a phone's): an
+    /// agent's escape command is then refused before the person is asked to approve it.
+    fn refuses_escape(&self) -> Option<String> {
+        None
+    }
+    /// What stops this connection's call in flight from another thread, when its link can be
+    /// told to stop: a phone's sends `cancel` (phone link §9.4). `stall` then waits for the
+    /// end the link gives the call, as long as the link says it may take, before giving it up.
+    /// None for a PC/SC reader: PC/SC documents no way to end an SCardTransmit (`stall`).
+    fn stopper(&self) -> Option<Arc<dyn Stopper>> {
+        None
+    }
+    /// Who sends the commands that follow, for a reader that shows them: a phone shows them
+    /// on its screen (phone link §9.5). A PC/SC reader shows nothing, and ignores it. Told
+    /// before each call: the commands of one call (GET RESPONSE after 61xx) share it.
+    fn sent_by(&mut self, _sender: Sender) {}
+}
+
+/// Who sent a command, for a reader that shows it: the person holding the card sees who acts
+/// on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Typed or chosen in the window or its console, or sent by `apdustudio-cli send`.
+    Person,
+    /// A `.apdu` or JavaScript script's run.
+    Script,
+    /// An agent's call: `Sender::cleared` says how the guard let each command go.
+    Agent,
+}
+
+/// How the guard let an agent's command go, as it decided for the call (phone link §9.5,
+/// `reads` and `approved`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clearance {
+    /// It only reads: by ISO/IEC 7816-4 or PC/SC, or by a library's declaration the person
+    /// trusted.
+    Reads,
+    /// The person approved it in the window, for this call or for the session.
+    Approved,
+    /// Neither: `mcp --allow` or `--dangerously-allow-all-commands` let it go.
+    Allowed,
+}
+
+/// Who sends a call's commands, the number of its exchange as the program lists it
+/// (`runner::Numbers`): the window's exchanges, or a count from 1 without a window; and the
+/// time its caller gives a command at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sender {
+    pub origin: Origin,
+    pub exchange: u64,
+    /// The run's time limit (`--timeout`) or an agent's for its call; None: none. A reader
+    /// that gives the card a time of its own gives it no more (phone link §9.3).
+    pub within: Option<std::time::Duration>,
+    /// How the guard let an agent's command go; None for a command no guard judged (a
+    /// person's, a script's).
+    pub cleared: Option<Clearance>,
+}
+
+/// Stops a connection's call in flight, from the thread that waits for it
+/// (`CardLink::stopper`).
+pub trait Stopper: Send + Sync {
+    /// The person or an agent stopped the call: the link stops it, and the call ends as the
+    /// link then says, within the time returned.
+    fn stop(&self) -> Duration;
+    /// The call ended: a stop asked as it ended doesn't reach the next.
+    fn over(&self);
 }
 
 /// True for the errors of a service context that no longer works: the service stopped
@@ -284,11 +437,14 @@ impl PcscSystem {
         }
     }
 
-    /// The opener the app uses outside tests.
+    /// The opener the app uses outside tests, without phones.
     pub fn opener() -> SystemOpener {
-        stall::opener(Box::new(|| {
-            Ok(Box::new(PcscSystem::establish()?) as Box<dyn CardSystem>)
-        }))
+        stall::opener(PcscSystem::raw_opener())
+    }
+
+    /// The opener of the service as it is, for `stall::opener` or `phone::opener` to wrap.
+    pub fn raw_opener() -> SystemOpener {
+        Box::new(|| Ok(Box::new(PcscSystem::establish()?) as Box<dyn CardSystem>))
     }
 }
 
@@ -337,6 +493,7 @@ impl CardSystem for PcscSystem {
                 name: shown(s.name()),
                 state: s.event_state(),
                 atr: s.atr().to_vec(),
+                events: s.event_count(),
             })
             .collect())
     }
@@ -742,6 +899,8 @@ pub mod fake {
         /// The next operations to fail, each once: (operation, error).
         pub failures: Vec<(Op, Error)>,
         pub sent: Vec<Sent>,
+        /// Who the links were told sent their next commands (`CardLink::sent_by`).
+        pub senders: Vec<Sender>,
     }
 
     #[derive(Clone, Default)]
@@ -931,11 +1090,25 @@ pub mod fake {
                 .clone()
         }
 
+        /// Who the links were told sent their next commands, in order.
+        pub fn senders(&self) -> Vec<Sender> {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .senders
+                .clone()
+        }
+
         /// The opener to hand to the app: as the real one's, its connections make their calls
         /// on a thread of their own (`stall`).
         pub fn opener(&self) -> SystemOpener {
+            stall::opener(self.raw_opener())
+        }
+
+        /// The opener as it is, for `stall::opener` or `phone::opener` to wrap.
+        pub fn raw_opener(&self) -> SystemOpener {
             let me = self.clone();
-            stall::opener(Box::new(move || {
+            Box::new(move || {
                 let s = me.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(e) = s.open_error {
                     return Err(e);
@@ -945,7 +1118,7 @@ pub mod fake {
                     opened_at: s.stops,
                 };
                 Ok(Box::new(opened) as Box<dyn CardSystem>)
-            }))
+            })
         }
 
         /// The service stops and starts again, as Windows' does when its readers go and come:
@@ -989,10 +1162,6 @@ pub mod fake {
             }
         }
 
-        fn card_in(&self, reader: &str) -> Result<Option<FakeCard>, Error> {
-            self.card_and_count(reader).map(|(c, _)| c)
-        }
-
         /// The card in `reader`, and how many cards went in or out of it so far.
         fn card_and_count(&self, reader: &str) -> Result<(Option<FakeCard>, u64), Error> {
             self.state
@@ -1033,7 +1202,7 @@ pub mod fake {
             names
                 .iter()
                 .map(|n| {
-                    let card = self.card_in(n)?;
+                    let (card, count) = self.card_and_count(n)?;
                     let held = self
                         .state
                         .lock()
@@ -1050,6 +1219,7 @@ pub mod fake {
                             State::EMPTY
                         },
                         atr: card.map(|c| c.atr).unwrap_or_default(),
+                        events: u32::try_from(count).unwrap_or(u32::MAX),
                     })
                 })
                 .collect()
@@ -1154,6 +1324,15 @@ pub mod fake {
 
         fn direct(&self) -> bool {
             self.direct
+        }
+
+        fn sent_by(&mut self, sender: Sender) {
+            self.system
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .senders
+                .push(sender);
         }
 
         fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {

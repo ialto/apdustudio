@@ -25,8 +25,11 @@ use crate::js::host::{
 use crate::js::readers::{self, Conn, Readers};
 use crate::js::session::{tree_text, Session};
 use crate::mcp::Cancel;
-use crate::reader::{self, CardLink, CardSystem, Disp, Proto, Share, SystemOpener};
-use crate::runner::{self, AtrCheck, Done, ExchangeRecord, Outcome, Run, Step, Summary};
+use crate::reader::phone::Phones;
+use crate::reader::{self, CardLink, CardSystem, Disp, Origin, Proto, Share, SystemOpener};
+use crate::runner::{
+    self, AtrCheck, Done, ExchangeRecord, Judge, Numbers, Outcome, Run, Step, Summary,
+};
 use crate::scenario::hex_spaced as hex;
 use crate::scenario::is_js;
 use crate::scenario::{self, Target};
@@ -34,6 +37,7 @@ use crate::scenario::{self, Target};
 mod args;
 mod init;
 mod json;
+mod phones;
 mod run;
 mod terminal;
 mod watch;
@@ -42,6 +46,7 @@ use args::*;
 pub use init::DTS;
 use init::*;
 use json::*;
+use phones::*;
 use run::*;
 use terminal::*;
 use watch::*;
@@ -78,9 +83,19 @@ Usage:
                                       Write apdustudio.d.ts and jsconfig.json in DIR
                                       (default: here), for an editor to check .js scripts;
                                       --lib: where it finds the libraries' modules
+  apdustudio-cli phone pair           Show a code for a phone to scan, and pair it as a
+                                      contactless reader once you say yes
+  apdustudio-cli phone list [--json]  List the paired phones
+  apdustudio-cli phone forget PHONE   Forget a paired phone: its name or its number
+  apdustudio-cli phone new-identity   A new key and certificate for this PC, if its key may
+                                      have leaked: every paired phone is forgotten
   apdustudio-cli --help | --version
 
-Add --demo to any command to use a simulated reader and card instead of PC/SC.
+Add --demo to any command to use simulated readers, a card's, a SAM's and a phone's,
+instead of PC/SC. Add --phones to readers, send or run to listen for the paired phones
+while it works: each is a reader after PC/SC's (\"Phone Pixel 6 (NFC)\") once it links.
+ApduStudio listens on the local network only then; an agent reaches phones through the
+window's Phones dialog.
 
 Options of run:
   --reader R           The reader: its name, part of its name, or its number in
@@ -166,17 +181,64 @@ pub fn main_with_settings(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let mut cmd = match parse(args) {
+    main_with_phones(args, settings, open, &Phones::default(), input, out, err)
+}
+
+/// As `main_with_settings`, with the phones `open` lists after PC/SC's readers
+/// (`reader::phone::opener`): `--phones` listens for the paired ones while the command works,
+/// and `phone` pairs them.
+pub fn main_with_phones(
+    args: &[String],
+    settings: Option<PathBuf>,
+    open: SystemOpener,
+    phones: &Phones,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let (args, listen) = take_flag(args);
+    let mut cmd = match parse(&args) {
         Ok(c) => c,
         Err(e) => {
             let _ = writeln!(err, "apdustudio-cli: {e}\nSee apdustudio-cli --help.");
             return USAGE_ERROR;
         }
     };
+    let usage = |err: &mut dyn Write, e: &str| {
+        let _ = writeln!(err, "apdustudio-cli: {e}\nSee apdustudio-cli --help.");
+        USAGE_ERROR
+    };
+    match &cmd {
+        Command::Mcp(..) if listen => {
+            return usage(
+                err,
+                "--phones isn't for mcp: an agent reaches phones through ApduStudio's window, \
+                 which listens for them (its Phones dialog) and shows the person what goes to \
+                 the card",
+            )
+        }
+        Command::Phone(_) | Command::Init(..) if listen => {
+            return usage(err, "--phones is for readers, send and run")
+        }
+        _ => {}
+    }
+    // Listening until the command ends, when this is dropped.
+    let _listening = if listen && matches!(cmd, Command::Readers(_) | Command::Run(_)) {
+        match phones::listen(settings.as_deref(), phones, err) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                let _ = writeln!(err, "apdustudio-cli: {e}");
+                return NOT_RUN;
+            }
+        }
+    } else {
+        None
+    };
     if let Command::Run(a) | Command::Mcp(a, _) = &mut cmd {
-        a.settings = settings;
+        a.settings = settings.clone();
     }
     match cmd {
+        Command::Phone(p) => phone_command(p, settings.as_deref(), phones, input, out, err),
         Command::Help => {
             let _ = write!(out, "{USAGE}");
             PASSED
@@ -416,6 +478,14 @@ mod tests {
             "{o}"
         );
         assert!(o.contains("Result: 2 commands, 1 passed, 1 failed"), "{o}");
+        // Typed by the person; the terminal counts its exchanges from 1 (phone link §9.5).
+        let person = |exchange| reader::Sender {
+            origin: Origin::Person,
+            exchange,
+            within: None,
+            cleared: None,
+        };
+        assert_eq!(f.senders(), [person(1), person(2)]);
     }
 
     #[test]
@@ -904,7 +974,10 @@ export default function () {
         let (o, e) = (String::from_utf8_lossy(&o), String::from_utf8_lossy(&e));
         assert_eq!(code, PASSED, "{o}{e}");
         assert!(e.contains("  1  SAM Reader 1\n"), "{e}");
-        assert!(e.contains("Reader of sam (its number or name): "), "{e}");
+        assert!(
+            e.contains("Reader for \"sam\" (its number or name): "),
+            "{e}"
+        );
         assert!(e.contains("No reader matches \"7\""), "{e}");
         // A .apdu script has no aliases.
         let apdu = scenario_file("aliases", "card: 00 84 00 00 08\n");

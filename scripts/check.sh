@@ -7,6 +7,11 @@
 #                               that rustup has: rustup target add x86_64-unknown-linux-gnu
 #                               aarch64-apple-darwin x86_64-pc-windows-msvc)
 #   scripts/check.sh --release  also the release build (target/release/ApduStudio)
+#   scripts/check.sh --android  also the Android app's unit tests and lint (android/), offline:
+#                               with JDK 17 and the Android SDK (ANDROID_HOME, or sdk.dir in
+#                               android/local.properties), and what an online build of the app
+#                               fetched once (see android/README.md); skipped, and said, without
+#                               them
 #
 # The flags combine. Cross-checking needs no PC/SC library for the other system, since clippy
 # doesn't link, but it needs a C compiler for it: QuickJS is C, and its build script compiles it
@@ -17,11 +22,13 @@ set -euo pipefail
 
 cross=0
 release=0
+android=0
 for arg in "$@"; do
   case "$arg" in
     --cross) cross=1 ;;
     --release) release=1 ;;
-    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    --android) android=1 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -70,13 +77,13 @@ if [ "$cross" = 1 ]; then
     [ "$target" = "$host" ] && continue
     if ! grep -qx "$target" <<< "$installed"; then
       echo "skipping $target: not installed (rustup target add $target)"
-      skipped+=("$target")
+      skipped+=("clippy for $target")
       continue
     fi
     if [ -z "$(c_compiler "$target")" ]; then
       echo "skipping $target: no C compiler for it, which QuickJS needs even for clippy" \
         "(name one in CC_${target//-/_}; see the comment at the top of this script)"
-      skipped+=("$target")
+      skipped+=("clippy for $target")
       continue
     fi
     step "clippy for $target"
@@ -92,8 +99,39 @@ if [ "$release" = 1 ]; then
   ls -l target/release/ApduStudio* 2>/dev/null | grep -v '\.d$' || true
 fi
 
+# The Android SDK's folder, as Gradle finds it: ANDROID_HOME, ANDROID_SDK_ROOT, else sdk.dir in
+# android/local.properties, whose backslashes escape the next character.
+android_sdk() {
+  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [ -z "$sdk" ] && [ -f android/local.properties ]; then
+    sdk=$(sed -n 's/^sdk\.dir=//p' android/local.properties | head -n 1 | sed 's/\\\(.\)/\1/g')
+  fi
+  echo "$sdk"
+}
+
+if [ "$android" = 1 ]; then
+  step "android"
+  sdk=$(android_sdk)
+  if [ -z "$sdk" ] || [ ! -d "$sdk" ]; then
+    echo "skipping the Android checks: no Android SDK found${sdk:+ at $sdk} (set ANDROID_HOME," \
+      "or sdk.dir in android/local.properties; see android/README.md)"
+    skipped+=("the Android checks (no SDK)")
+  elif [ -z "${JAVA_HOME:-}" ] && ! command -v java > /dev/null; then
+    echo "skipping the Android checks: no JDK found (set JAVA_HOME to a JDK 17)"
+    skipped+=("the Android checks (no JDK)")
+  else
+    # Offline: Gradle takes the plugins and libraries from its cache, checked against
+    # gradle/verification-metadata.xml, and a build that would fetch one fails, naming it. No
+    # daemon: one would outlive the checks, and `gradlew --stop` would stop other builds' too.
+    # Gradle may say nothing on success (org.gradle.logging.level in the person's settings).
+    (cd android && ./gradlew --offline --no-daemon --console=plain \
+      :app:testDebugUnitTest :app:lintDebug)
+    echo "The Android app's unit tests and lint passed (android/app/build/reports)"
+  fi
+fi
+
 if [ ${#skipped[@]} -gt 0 ]; then
-  printf '\nAll checks passed, but clippy skipped: %s.\n' "${skipped[*]}"
+  printf '\nAll checks passed, but skipped: %s.\n' "$(IFS=,; echo "${skipped[*]}" | sed 's/,/, /g')"
 else
   printf '\nAll checks passed.\n'
 fi

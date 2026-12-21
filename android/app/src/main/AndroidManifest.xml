@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Ialto -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Reader mode, and a vibration when a card comes or goes. -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- The link to ApduStudio: a connection to a PC on the local network, which Android asks
+         the person for from Android 17 (phone-link.md §3.1). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
+    <!-- Wi-Fi's low latency while a PC is linked and the app on the screen: Android's lock for it
+         needs WAKE_LOCK, granted at install, asked of no one. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- The pairing code is read by the camera, asked for only when the person scans. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Phones without NFC don't see the app on Google Play. -->
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="true"
+        tools:ignore="UnnecessaryRequiredFeature" />
+
+    <!-- Without a camera, the phone still reads cards: it can't pair, so it can't link. -->
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
+    <!-- No backup and no transfer to a new phone: allowBackup and fullBackupContent up to
+         Android 11, the data extraction rules from Android 12 on, where allowBackup alone
+         doesn't stop the transfer. -->
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="false"
+        android:theme="@style/Theme.ApduStudio">
+
+        <!-- Portrait only: the phone lies flat on the card, where a turning screen would flip
+             at random. Large screens may ignore it, and no tablet lies on a card. The phone's
+             theme changing (uiMode), a keyboard coming or going, and a change of navigation are
+             handled in place: making the activity again would pause it, end reader mode and tell
+             the PC the card is out. A change of the window's size still makes it again (see
+             README, Known limits). -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The launcher is the app's one exported component: no receiver for installing
+             profiles from adb or a benchmark. -->
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:ignore="MissingClass"
+            tools:node="remove" />
+
+        <!-- No emoji font fetched through Google Play services: the app shows no emoji, and
+             nothing leaves the phone but to the PC it links. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:ignore="MissingClass"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
+    </application>
+</manifest>

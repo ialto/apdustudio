@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Ialto -->
+<!-- The app speaks English only, as ApduStudio does; the faceplate's words are in the code,
+     beside what they show. -->
+<resources>
+    <string name="app_name">ApduStudio</string>
+</resources>

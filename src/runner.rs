@@ -21,11 +21,13 @@
 //! ```
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::card;
 use crate::iso;
-use crate::reader::CardLink;
+use crate::reader::{CardLink, Clearance, Origin, Sender};
 use crate::scenario::{self, Command, HexError, Target};
 
 /// A duration as reports show it: "12 ms", or "1.234 s" from a second on.
@@ -270,6 +272,48 @@ pub struct Done {
     pub index: usize,
     pub outcome: Outcome,
     pub mark: Mark,
+    /// Its exchange's number (`Numbers`), taken as it went, refused or not; None for a
+    /// command skipped.
+    pub exchange: Option<u64>,
+}
+
+/// The numbers of a program's exchanges, which a reader that shows its commands shows with
+/// them (a phone, phone link §9.5): the window numbers the entries of its exchanges with
+/// them, as its `exchanges` tool lists them; without a window, a count from 1. A command
+/// takes its number as it goes, whether its reader refuses it or not, so the number the
+/// reader shows is the one its exchange is listed by. Shared by the threads that take them.
+#[derive(Clone, Debug)]
+pub struct Numbers(Arc<AtomicU64>);
+
+impl Numbers {
+    /// A count from `first`.
+    pub fn from(first: u64) -> Numbers {
+        Numbers(Arc::new(AtomicU64::new(first)))
+    }
+
+    /// Takes the next number.
+    pub fn take(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The next number, left for the next to take.
+    pub fn next(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for Numbers {
+    /// A count from 1.
+    fn default() -> Numbers {
+        Numbers::from(1)
+    }
+}
+
+impl PartialEq for Numbers {
+    /// Counts that would give the same next number.
+    fn eq(&self, other: &Numbers) -> bool {
+        self.next() == other.next()
+    }
 }
 
 /// The end of a run.
@@ -337,7 +381,18 @@ pub struct Run {
     iter_start: Instant,
     all_start: Instant,
     report: String,
+    /// Who sends its commands, and where their exchanges' numbers come from (`sent_as`).
+    origin: Origin,
+    numbers: Numbers,
+    /// The time its caller gives a command at most (`Sender::within`).
+    within: Option<Duration>,
+    /// How the guard lets each card command go, for an agent's run (`Sender::cleared`).
+    judge: Option<Judge>,
 }
+
+/// How the guard of an agent's call lets a card command go, by its bytes: what it decided
+/// for the call (`Sender::cleared`).
+pub type Judge = Arc<dyn Fn(&[u8]) -> Clearance + Send + Sync>;
 
 /// "1 iteration", "3 iterations".
 fn count(n: u32, what: &str) -> String {
@@ -387,8 +442,33 @@ impl Run {
             iter_start: now,
             all_start: now,
             report: head.clone(),
+            origin: Origin::Script,
+            numbers: Numbers::default(),
+            within: None,
+            judge: None,
         };
         (run, head)
+    }
+
+    /// Who sends its commands (a script's run, by default), and the numbers their exchanges
+    /// take (a count of its own from 1, by default): a reader that shows its commands shows
+    /// them.
+    pub fn sent_as(&mut self, origin: Origin, numbers: Numbers) {
+        self.origin = origin;
+        self.numbers = numbers;
+    }
+
+    /// The time its caller gives each command at most: the run's time limit (`--timeout`), an
+    /// agent's for its call. A reader that gives the card a time of its own, a phone, gives it
+    /// no more.
+    pub fn within(&mut self, limit: Option<Duration>) {
+        self.within = limit;
+    }
+
+    /// How the guard of an agent's call lets each of its card commands go: a reader that
+    /// shows its commands says whether each reads, and whether the person approved it.
+    pub fn judged_by(&mut self, judge: Option<Judge>) {
+        self.judge = judge;
     }
 
     /// The clear command that the next command wraps (secure messaging), in hex: the report
@@ -496,6 +576,10 @@ impl Run {
         let mut warning = false;
         let mut stop = None;
         let mut compare_error = false;
+        // Each command listed takes its exchange's number, skipped or refused as it went: the
+        // `exchanges` tool lists each, by the number a phone shows (phone link §9.5).
+        let number = self.numbers.take();
+        let exchange = Some(number);
         let outcome = match (cmd.incomplete(), scenario::parse_hex(&cmd.text)) {
             (true, _) => {
                 block.push_str(&row("skipped", PLACEHOLDER));
@@ -515,6 +599,12 @@ impl Run {
                 let (res, legs) = match (link, cmd.target) {
                     (None, _) => (Err(card::ExchangeError::NoCard), Vec::new()),
                     (Some(link), Target::Card) => {
+                        link.sent_by(Sender {
+                            origin: self.origin,
+                            exchange: number,
+                            within: self.within,
+                            cleared: self.judge.as_ref().map(|j| j(&apdu)),
+                        });
                         let f = card::transmit_following(
                             link,
                             &apdu,
@@ -611,7 +701,7 @@ impl Run {
                     Err(e) => {
                         ok = false;
                         // Each command after it would fail at once, until the connection is
-                        // made again: 435 did, at once, after a card was taken away.
+                        // made again: 435 did, at once, after a card left a phone.
                         if let Some(code) = e.ended() {
                             stop = Some(Stop::Lost(code));
                         }
@@ -649,6 +739,7 @@ impl Run {
             index: idx,
             outcome,
             mark,
+            exchange,
         };
         (done, stop)
     }
@@ -1139,6 +1230,48 @@ mod tests {
         assert!(log.contains(block), "{log}");
     }
 
+    /// Phone link §9.5: a command takes its exchange's number as it goes, skipped, refused or
+    /// sent, as each is listed; one sent tells its reader who sends it, and its number.
+    #[test]
+    fn each_command_takes_its_exchange_s_number_and_one_sent_tells_its_reader() {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&CHALLENGE, &RANDOM);
+        let mut l = link(&f);
+        let sc = script("card: 00A4 <P1>\ncard: 0084000008\ncard: 0084000008\ncard: 0084000008\n");
+        let (mut run, _) = Run::start("t.apdu", 1);
+        let numbers = Numbers::from(7);
+        run.sent_as(Origin::Agent, numbers.clone());
+        let mut number = |i: usize, link: Option<&mut dyn CardLink>| {
+            let (done, _) = run.command(i, &sc.commands[i], link, SETTINGS, &mut |_| {});
+            done.exchange
+        };
+        assert_eq!(
+            number(0, Some(l.as_mut())),
+            Some(7),
+            "skipped: listed, so numbered"
+        );
+        assert_eq!(number(1, Some(l.as_mut())), Some(8));
+        assert_eq!(
+            number(2, None),
+            Some(9),
+            "refused as it went: listed, so numbered"
+        );
+        assert_eq!(number(3, Some(l.as_mut())), Some(10));
+        assert_eq!(numbers.next(), 11);
+        let agent = |exchange| Sender {
+            origin: Origin::Agent,
+            exchange,
+            within: None,
+            cleared: None,
+        };
+        assert_eq!(f.senders(), [agent(8), agent(10)]);
+        // A run's own count, without a window, starts at 1.
+        let (mut run, _) = Run::start("t.apdu", 1);
+        let (done, _) = run.command(1, &sc.commands[1], Some(l.as_mut()), SETTINGS, &mut |_| {});
+        assert_eq!(done.exchange, Some(1));
+        assert_eq!(f.senders().last().map(|s| s.origin), Some(Origin::Script));
+    }
+
     #[test]
     fn placeholders_and_bad_hex_fail_without_being_sent() {
         let f = FakeSystem::with_card(READER, &ATR);
@@ -1211,9 +1344,10 @@ mod tests {
         );
     }
 
-    /// An end-to-end test: the card taken away at the 83rd of 300 iterations, each of the run's
-    /// 435 commands left failed at once with SCARD_W_REMOVED_CARD, as PC/SC answers once a
-    /// connection's card went out, even once it is back. The run stops at the first.
+    /// With a phone, the card taken away at the 83rd of 300 iterations, each of the run's 435
+    /// commands left failed at once with SCARD_W_REMOVED_CARD. As PC/SC answers once a
+    /// connection's card went out, even once it is back: 1.4.0 did the same with a PC/SC
+    /// reader. The run stops at the first.
     #[test]
     fn a_connection_that_ends_stops_the_run() {
         let f = FakeSystem::with_card(READER, &ATR);
@@ -1261,7 +1395,7 @@ mod tests {
         // What ends a connection, and what doesn't: a card that lost data, or took too long,
         // may answer the next command.
         use crate::reader::Error;
-        use card::ExchangeError::Reader;
+        use card::ExchangeError::{Reader, Said};
         for e in [
             Error::RemovedCard,
             Error::ResetCard,
@@ -1272,6 +1406,7 @@ mod tests {
             Error::SystemCancelled,
         ] {
             assert_eq!(Reader(e).ended(), Some(e));
+            assert_eq!(Said(e, "A phone's words.".into()).ended(), Some(e));
         }
         for e in [
             Error::CommDataLost,

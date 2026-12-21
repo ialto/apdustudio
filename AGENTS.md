@@ -1,15 +1,17 @@
 # AGENTS.md
 
 ApduStudio sends APDUs to smart cards through PC/SC: a window (`ApduStudio`), a terminal program
-(`apdustudio-cli`) and an MCP server for agents, on one Rust library. This file holds what an
-agent changing it wouldn't guess. The rest is in [CONTRIBUTING.md](CONTRIBUTING.md) (the code's
+(`apdustudio-cli`) and an MCP server for agents, on one Rust library, and ApduStudio for Android
+(`android/`), which makes a phone a contactless reader for them. This file holds what an agent
+changing it wouldn't guess. The rest is in [CONTRIBUTING.md](CONTRIBUTING.md) (the code's
 layout, the tests, the checks, a release) and [README.md](README.md) (what the programs do).
 
 ## Principles
 
-- **A generic core.** Rust holds what ISO/IEC 7816, PC/SC and BER-TLV define. What a family of
-  cards needs (GlobalPlatform, EMV, Calypso...) goes in JavaScript libraries, which scripts
-  `import()` and which declare their reading commands in `apdustudio.json`, not in Rust.
+- **A generic core.** Rust holds what ISO/IEC 7816, ISO/IEC 14443-3, PC/SC and BER-TLV define.
+  What a family of cards needs (GlobalPlatform, EMV, Calypso...) goes in JavaScript libraries,
+  which scripts `import()` and which declare their reading commands in `apdustudio.json`, not in
+  Rust.
 - **Read by the standards.** A decoding follows a standard and says which one (ISO/IEC 7816-3 or
   7816-4, PC/SC part 3 or 10). It never guesses: what no standard defines is called proprietary,
   or shown as it is.
@@ -58,7 +60,18 @@ layout, the tests, the checks, a release) and [README.md](README.md) (what the p
   with `--locked`), and each version has its section in `CHANGELOG.md`, whose head says which
   number a change raises.
 - **Nothing runs on GitHub by itself.** Run `scripts/check.sh` before pushing (`--cross` for the
-  other systems). Don't raise `rust-toolchain.toml` in passing.
+  other systems, `--android` for the app). Don't raise `rust-toolchain.toml` in passing.
+- **The Android app is a project of its own** (Kotlin, Gradle), with its guide in
+  `android/README.md`. It shares no code with the Rust side: the two meet in the phone link only,
+  `docs/phone-link.md` and the vectors and transcripts of `tests/phone-link/`, which both sides'
+  tests read. A change to the protocol changes the document, those files and both sides
+  together.
+- **Gradle's daemons are shared** by every build on the machine: build with `--no-daemon`, as
+  `scripts/check.sh --android` does, and never run `./gradlew --stop`. A new library or version
+  needs `gradle/verification-metadata.xml` written again, online, and its diff read
+  (`android/README.md`).
+- **A phone is the person's.** Ask before installing anything on it, and leave its prompts (USB
+  debugging, a permission) to the person.
 
 ## Conventions
 

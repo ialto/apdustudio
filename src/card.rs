@@ -7,10 +7,11 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use crate::decode::{field, Field, Span};
 use crate::reader::{Attribute, CardLink, Error, State, Status};
 
 /// Why an exchange with the card failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExchangeError {
     /// No card connection is open.
     NoCard,
@@ -18,6 +19,9 @@ pub enum ExchangeError {
     Direct,
     /// The reader or the card refused: the smart card service's error.
     Reader(Error),
+    /// The same, with the connection's own words for it (`CardLink::explain`: a phone's say
+    /// what happened and what to do).
+    Said(Error, String),
     /// The reader didn't answer, and ApduStudio stopped waiting when asked to (an agent's call
     /// stopped, the person's Stop or Esc: `reader::stall`): this command (`earlier` false), or
     /// an earlier one the reader still hasn't answered, asked `waited` ago.
@@ -28,13 +32,13 @@ impl ExchangeError {
     /// The service's error, when it ended the connection: each command after it fails at once,
     /// until the connection is made again. PC/SC gives these when the card was taken out, reset
     /// (by another program, say) or left without power, when the reader or the service went
-    /// away, or the system ended the service's work (shutting down, logging off). An
-    /// unresponsive card and a failed talk with the service or the reader aren't clearly final:
-    /// left out.
+    /// away, or the system ended the service's work (shutting down, logging off); a phone, when
+    /// its card left or was activated again, or its link ended. An unresponsive card and a
+    /// failed talk with the service or the reader aren't clearly final: left out.
     pub fn ended(&self) -> Option<Error> {
         use Error::*;
         match self {
-            ExchangeError::Reader(e) => matches!(
+            ExchangeError::Reader(e) | ExchangeError::Said(e, _) => matches!(
                 e,
                 RemovedCard
                     | ResetCard
@@ -68,6 +72,7 @@ impl fmt::Display for ExchangeError {
             ExchangeError::NoCard => f.write_str(NO_CONNECTION),
             ExchangeError::Direct => f.write_str(DIRECT),
             ExchangeError::Reader(e) => f.write_str(&error_text(*e)),
+            ExchangeError::Said(e, words) => f.write_str(&said_text(*e, words)),
             ExchangeError::Stalled {
                 waited,
                 earlier: false,
@@ -101,7 +106,43 @@ pub fn exchange_error(link: &dyn CardLink, e: Error, asked: Instant) -> Exchange
             waited: s.since.elapsed(),
             earlier: s.since < asked,
         },
-        _ => ExchangeError::Reader(e),
+        _ => match link.explain(e) {
+            Some(words) => ExchangeError::Said(e, words),
+            None => ExchangeError::Reader(e),
+        },
+    }
+}
+
+/// A connection's error with its own words for it (`CardLink::explain`), and the service's
+/// code: "The phone lost the card. ... then Reconnect (SCARD_W_REMOVED_CARD, 0x80100069)".
+pub fn said_text(e: Error, words: &str) -> String {
+    // The code ends the last sentence, as in `error_text`'s: its full stop goes.
+    let words = words.trim_end().trim_end_matches('.');
+    let code = e as u32;
+    match error_name(e) {
+        ("", _) => format!("{words} (0x{code:08X})"),
+        (name, _) => format!("{words} ({name}, 0x{code:08X})"),
+    }
+}
+
+/// A failed connection to `reader`'s text: the system's own words for it when it has some (a
+/// phone's reader says what to do), else the service's.
+pub fn connect_error_text(
+    system: &dyn crate::reader::CardSystem,
+    reader: &str,
+    e: Error,
+) -> String {
+    match system.explain_connect(reader, e) {
+        Some(words) => said_text(e, &words),
+        None => error_text(e),
+    }
+}
+
+/// `e`'s text, or the connection's own words for it when it has some.
+pub fn link_error_text(link: &dyn CardLink, e: Error) -> String {
+    match link.explain(e) {
+        Some(words) => said_text(e, &words),
+        None => error_text(e),
     }
 }
 
@@ -602,9 +643,8 @@ pub fn uid_text(resp: &[u8]) -> String {
     }
 }
 
-/// Readers' state text for one reader's state (SCardGetStatusChange): one line per flag.
-pub fn reader_state_text(s: State) -> String {
-    let mut out = String::new();
+/// The flags of a reader's state (SCardGetStatusChange) that are set, each with what it says.
+pub fn reader_state_flags(s: State) -> Vec<(&'static str, &'static str)> {
     let pairs: [(State, &str, &str); 11] = [
         (
             State::UNKNOWN,
@@ -646,12 +686,75 @@ pub fn reader_state_text(s: State) -> String {
             "the card has no power",
         ),
     ];
-    for (flag, name, text) in pairs {
-        if s.contains(flag) {
-            out.push_str(&format!("{name}: {text}\n"));
-        }
+    pairs
+        .into_iter()
+        .filter(|(flag, _, _)| s.contains(*flag))
+        .map(|(_, name, text)| (name, text))
+        .collect()
+}
+
+/// What Readers' state shows in the detail for each reader: its state's value and flags, its
+/// card's ATR, and `busy` when it hasn't answered (as plain text the values didn't line up, and
+/// a wrapped line read as a new one).
+pub fn reader_states_fields(
+    states: &[crate::reader::ReaderStatus],
+    busy: impl Fn(&str) -> Option<String>,
+) -> Vec<Field> {
+    states
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            let mut f = field(
+                Span::None,
+                format!("Reader {}", i + 1),
+                format!("{}: 0x{:X}", st.name, st.state.bits()),
+                "",
+            );
+            f.children = reader_state_flags(st.state)
+                .into_iter()
+                .map(|(name, text)| field(Span::None, name, text, ""))
+                .collect();
+            if !st.atr.is_empty() {
+                let atr = crate::scenario::hex_spaced(&st.atr);
+                f.children.push(field(
+                    Span::None,
+                    "ATR",
+                    format!("{atr}: decoded below"),
+                    "",
+                ));
+            }
+            if let Some(b) = busy(&st.name) {
+                f.children.push(field(Span::None, "Busy", b, ""));
+            }
+            f
+        })
+        .collect()
+}
+
+/// What Card state shows in the detail (SCardStatus): the card's state in words, its status's
+/// value and flags, its protocol and its ATR, which is decoded below it.
+pub fn card_state_fields(s: Status, protocol: &str, atr: &[u8]) -> Vec<Field> {
+    let mut fields = vec![
+        field(Span::None, "State", status_text(s), ""),
+        field(
+            Span::None,
+            "Status",
+            format!("0x{:X}: {}", s.bits(), status_names(s)),
+            "",
+        ),
+        field(Span::None, "Protocol", protocol, ""),
+    ];
+    // SCardStatus gives the ATR too: named here, so that Save and Find hold it.
+    if !atr.is_empty() {
+        let atr = crate::scenario::hex_spaced(atr);
+        fields.push(field(
+            Span::None,
+            "ATR",
+            format!("{atr}: decoded below"),
+            "",
+        ));
     }
-    out
+    fields
 }
 
 // ----------------------------------------------------------------- reader info
@@ -806,6 +909,9 @@ pub fn attribute_text(kind: AttrKind, b: &[u8]) -> Option<String> {
 pub struct ReaderInfo {
     pub attributes: Vec<(&'static str, String)>,
     pub features: Option<Vec<(u8, u32)>>,
+    /// The reply's bytes from its first entry that isn't a tag, a length of 4 and a control
+    /// code, where the list stops being read: shown as they are.
+    pub features_rest: Vec<u8>,
     /// Read through a direct connection opened for it (no connection was open).
     pub opened_for_it: bool,
 }
@@ -819,51 +925,111 @@ pub fn reader_info(link: &mut dyn CardLink) -> ReaderInfo {
             Some((*label, attribute_text(*kind, &b)?))
         })
         .collect();
-    let features = link
-        .control(IOCTL_GET_FEATURE_REQUEST, &[], 256)
-        .ok()
-        .map(|r| features(&r));
+    let (features, features_rest) = match link.control(IOCTL_GET_FEATURE_REQUEST, &[], 256) {
+        Ok(r) => {
+            let f = features(&r);
+            // Each entry read is 6 bytes of the reply, from its start.
+            let rest = r[6 * f.len()..].to_vec();
+            (Some(f), rest)
+        }
+        Err(_) => (None, Vec::new()),
+    };
     ReaderInfo {
         attributes,
         features,
+        features_rest,
         opened_for_it: false,
     }
 }
 
 impl ReaderInfo {
-    /// The note shown in the exchanges.
-    pub fn text(&self) -> String {
-        let mut s = String::from(if self.opened_for_it {
-            "Reader info (SCardGetAttrib, through a direct connection opened for it):"
+    /// The note's line in the exchanges: how much the driver gave.
+    pub fn line(&self, reader: &str) -> String {
+        let count = |n: usize, one: &str, many: &str| match n {
+            0 => format!("no {one}"),
+            1 => format!("1 {one}"),
+            n => format!("{n} {many}"),
+        };
+        let attributes = count(
+            self.attributes.len(),
+            "standard attribute",
+            "standard attributes",
+        );
+        let features = match &self.features {
+            None => "no answer to GET_FEATURE_REQUEST".to_string(),
+            Some(f) => count(f.len(), "PC/SC part 10 feature", "PC/SC part 10 features"),
+        };
+        format!("Reader info, {reader}: {attributes}, {features}.")
+    }
+
+    /// The title of its fields in the detail.
+    pub fn title(&self) -> &'static str {
+        if self.opened_for_it {
+            "As the reader's driver gives them (SCardGetAttrib, SCardControl), through a direct \
+             connection opened for it"
         } else {
-            "Reader info (SCardGetAttrib):"
-        });
+            "As the reader's driver gives them (SCardGetAttrib, SCardControl)"
+        }
+    }
+
+    /// Its fields in the detail: the attributes (SCardGetAttrib), then the PC/SC part 10
+    /// features, each placed in its entry of GET_FEATURE_REQUEST's list (a tag, a length of 4,
+    /// the control code), and the reply's rest from an entry that isn't one; the second of the
+    /// pair is that reply.
+    pub fn fields(&self) -> (Vec<Field>, Vec<u8>) {
+        let mut fields = Vec::new();
         if self.attributes.is_empty() {
-            s.push_str("\n  The driver gives none of the standard attributes.");
+            fields.push(field(
+                Span::None,
+                "Attributes",
+                "The driver gives none of the standard attributes",
+                "PC/SC part 3",
+            ));
         }
         for (label, value) in &self.attributes {
-            s.push_str(&format!("\n  {label}: {value}"));
+            fields.push(field(Span::None, *label, value.clone(), "PC/SC part 3"));
         }
-        s.push_str("\nPC/SC part 10 features: ");
-        match &self.features {
-            None => s.push_str("the reader doesn't answer GET_FEATURE_REQUEST"),
-            Some(f) if f.is_empty() => s.push_str("none"),
-            Some(f) => {
-                let names: Vec<String> = f
-                    .iter()
-                    .map(|(tag, code)| {
-                        let name = PART10_FEATURES
-                            .iter()
-                            .find(|(t, _)| t == tag)
-                            .map(|(_, n)| (*n).to_string())
-                            .unwrap_or_else(|| format!("feature 0x{tag:02X}"));
-                        format!("{name} (0x{code:08X})")
-                    })
-                    .collect();
-                s.push_str(&names.join(", "));
-            }
+        let mut source = Vec::new();
+        let meaning = match &self.features {
+            None => "The reader doesn't answer GET_FEATURE_REQUEST".to_string(),
+            Some(f) if f.is_empty() => "None".to_string(),
+            Some(f) => format!("{} listed by GET_FEATURE_REQUEST", f.len()),
+        };
+        let mut part10 = field(
+            Span::None,
+            "PC/SC part 10 features",
+            meaning,
+            "PC/SC part 10",
+        );
+        for (tag, code) in self.features.iter().flatten() {
+            let at = Span::bytes(source.len(), 6);
+            source.push(*tag);
+            source.push(4);
+            source.extend(code.to_be_bytes());
+            let name = PART10_FEATURES
+                .iter()
+                .find(|(t, _)| t == tag)
+                .map(|(_, n)| (*n).to_string())
+                .unwrap_or_else(|| format!("Feature 0x{tag:02X}"));
+            part10.children.push(field(
+                at,
+                name,
+                format!("Control code 0x{code:08X}"),
+                "PC/SC part 10",
+            ));
         }
-        s
+        if !self.features_rest.is_empty() {
+            let at = Span::bytes(source.len(), self.features_rest.len());
+            source.extend(&self.features_rest);
+            part10.children.push(field(
+                at,
+                "The rest",
+                "Shown as it is: from an entry that isn't a tag, a length of 4 and a control code",
+                "PC/SC part 10",
+            ));
+        }
+        fields.push(part10);
+        (fields, source)
     }
 }
 
@@ -1033,18 +1199,71 @@ mod tests {
                 ("Version", "1.2.3 (0x01020003)".into())
             ]
         );
-        let t = info.text();
-        assert!(t.contains("Vendor: ACME"), "{t}");
-        assert!(
-            t.contains("VERIFY_PIN_DIRECT (0x42330006), CCID_ESC_COMMAND (0x42000001)"),
-            "{t}"
+        assert_eq!(
+            info.line("R"),
+            "Reader info, R: 2 standard attributes, 2 PC/SC part 10 features."
+        );
+        // The features, each placed in its entry of the reader's list.
+        let (fields, source) = info.fields();
+        assert_eq!(
+            source,
+            [0x06, 4, 0x42, 0x33, 0x00, 0x06, 0x13, 4, 0x42, 0x00, 0x00, 0x01]
+        );
+        let t = crate::decode::to_text(&fields, &source);
+        let flat: Vec<String> = t
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            flat,
+            [
+                "Vendor ACME [PC/SC part 3]",
+                "Version 1.2.3 (0x01020003) [PC/SC part 3]",
+                "PC/SC part 10 features 2 listed by GET_FEATURE_REQUEST [PC/SC part 10]",
+                "06 04 42 33 00 06 VERIFY_PIN_DIRECT Control code 0x42330006 [PC/SC part 10]",
+                "13 04 42 00 00 01 CCID_ESC_COMMAND Control code 0x42000001 [PC/SC part 10]",
+            ]
         );
         // A driver that gives nothing, and a reader without GET_FEATURE_REQUEST.
         let bare = FakeSystem::with_card("R", &[0x3B]);
         let mut l = link(&bare);
-        let t = reader_info(l.as_mut()).text();
+        let info = reader_info(l.as_mut());
+        assert_eq!(
+            info.line("R"),
+            "Reader info, R: no standard attribute, no answer to GET_FEATURE_REQUEST."
+        );
+        let (fields, source) = info.fields();
+        let t = crate::decode::to_text(&fields, &source);
         assert!(t.contains("gives none of the standard attributes"), "{t}");
         assert!(t.contains("doesn't answer GET_FEATURE_REQUEST"), "{t}");
+        // A list that goes wrong after its first entry: the rest shown as it is.
+        let odd = FakeSystem::with_card("R", &[0x3B]);
+        odd.answer_control(
+            IOCTL_GET_FEATURE_REQUEST,
+            &[],
+            &[0x06, 4, 0x42, 0x33, 0x00, 0x06, 0x13, 2, 0x42, 0x00],
+        );
+        let mut l = link(&odd);
+        let info = reader_info(l.as_mut());
+        assert_eq!(
+            info.line("R"),
+            "Reader info, R: no standard attribute, 1 PC/SC part 10 feature."
+        );
+        let (fields, source) = info.fields();
+        assert_eq!(
+            source,
+            [0x06, 4, 0x42, 0x33, 0x00, 0x06, 0x13, 2, 0x42, 0x00]
+        );
+        let t = crate::decode::to_text(&fields, &source);
+        let flat: Vec<String> = t
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            flat[flat.len() - 1],
+            "13 02 42 00 The rest Shown as it is: from an entry that isn't a tag, a length of 4 \
+             and a control code [PC/SC part 10]"
+        );
     }
 
     #[test]
@@ -1061,8 +1280,11 @@ mod tests {
             "SCARD_PRESENT | SCARD_SPECIFIC"
         );
         assert_eq!(
-            reader_state_text(State::PRESENT | State::UNPOWERED),
-            "SCARD_STATE_PRESENT: a card is in\nSCARD_STATE_UNPOWERED: the card has no power\n"
+            reader_state_flags(State::PRESENT | State::UNPOWERED),
+            [
+                ("SCARD_STATE_PRESENT", "a card is in"),
+                ("SCARD_STATE_UNPOWERED", "the card has no power")
+            ]
         );
     }
 

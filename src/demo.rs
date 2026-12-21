@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Ialto
 
-//! `--demo`: a simulated reader holding a card that answers a few common commands, and a second
-//! one holding a SAM, to try the window without hardware. It is the tests' fake reader; nothing
-//! here talks to a real reader. `examples/demo.apdu` and `examples/js/` are written for it.
+//! `--demo`: a simulated reader holding a card that answers a few common commands, a second one
+//! holding a SAM, and a simulated phone holding a contactless card that answers as the first, to
+//! try the window without hardware. It is the tests' fake reader; nothing here talks to a real
+//! reader or to the network. `examples/demo.apdu` and `examples/js/` are written for it.
 //! What it answers is made up and belongs to no real card: an AID of no registered provider
 //! (category F of ISO/IEC 7816-5), objects of the private class, ISO/IEC 7816-4's commands.
 
+use std::sync::Arc;
+
 use crate::card::{IOCTL_CCID_ESCAPE, IOCTL_GET_FEATURE_REQUEST};
 use crate::reader::fake::FakeSystem;
-use crate::reader::Attribute;
+use crate::reader::phone::simulated::{Simulated, TypeA};
+use crate::reader::phone::{self, Phones};
+use crate::reader::{Attribute, SystemOpener};
 
 pub const READER: &str = "ApduStudio Demo Reader 0";
 pub const ATR: [u8; 13] = [
@@ -21,6 +26,32 @@ pub const SAM_READER: &str = "ApduStudio Demo SAM 0";
 pub const SAM_ATR: [u8; 8] = [0x3B, 0x83, 0x80, 0x01, 0x53, 0x41, 0x4D, 0x5D];
 /// The cryptogram the SAM computes from the card's challenge: made up, as the challenge is.
 const CRYPTOGRAM: [u8; 8] = [0x5C, 0x0E, 0x81, 0xF2, 0x39, 0xA7, 0x66, 0x1B];
+/// The simulated phone's name, as a phone gives it when paired: its reader is
+/// `PHONE_READER`.
+pub const PHONE: &str = "Demo";
+pub const PHONE_READER: &str = "Phone Demo (NFC)";
+/// The phone's card: a random UID (08 first, ISO/IEC 14443-3), historical bytes "APDU".
+pub const PHONE_UID: [u8; 4] = [0x08, 0xA1, 0x23, 0x45];
+pub const PHONE_HISTORICAL: [u8; 4] = *b"APDU";
+
+/// The demo's readers for the window and `apdustudio-cli`: the card's and the SAM's (`system`),
+/// then the simulated phone's (`phone`), which `phones` lists from now on.
+pub fn opener(phones: &Phones) -> SystemOpener {
+    phones.add_simulated(PHONE, Arc::new(phone()));
+    phone::opener(system().raw_opener(), phones.clone())
+}
+
+/// The simulated phone: a contactless card of type A whose application answers as the demo
+/// card's (`card`); the phone answers PC/SC's GET DATA (FF CA) itself, as a phone does.
+pub fn phone() -> Simulated {
+    let card = TypeA {
+        uid: PHONE_UID.to_vec(),
+        historical: PHONE_HISTORICAL.to_vec(),
+    };
+    let reader = Simulated::reader_for(&card);
+    self::card(&reader);
+    Simulated::new(card, reader)
+}
 
 /// The simulated service: a reader with a card, another with a SAM. Commands are matched on
 /// their exact bytes, the usual forms (with or without Le) are there, and VERIFY takes any
@@ -29,14 +60,33 @@ pub fn system() -> FakeSystem {
     let f = FakeSystem::with_card(READER, &ATR);
     f.add_reader(SAM_READER, &SAM_ATR);
     // The SAM computes a cryptogram from the card's challenge (INTERNAL AUTHENTICATE, with or
-    // without Le)...
+    // without Le), which the card accepts (`card`).
     let internal = [
         0x00, 0x88, 0x00, 0x00, 0x08, 0x3A, 0x91, 0x0C, 0x5E, 0x77, 0x02, 0xD4, 0x18,
     ];
     let cryptogram = [&CRYPTOGRAM[..], &[0x90, 0x00]].concat();
     f.answer_in(SAM_READER, &internal, &cryptogram);
     f.answer_in(SAM_READER, &[&internal[..], &[0x00]].concat(), &cryptogram);
-    // ... that the card accepts (EXTERNAL AUTHENTICATE).
+    card(&f);
+    // Reader info: the standard attributes a CCID driver gives, and one part 10 feature.
+    f.attribute(Attribute::VendorName, b"ApduStudio\0")
+        .attribute(Attribute::VendorIfdType, b"Demo Reader\0")
+        .attribute(Attribute::VendorIfdVersion, &0x0100_0000u32.to_le_bytes())
+        .attribute(Attribute::VendorIfdSerialNo, b"0000-DEMO\0")
+        .attribute(Attribute::ChannelId, &0x0020_0000u32.to_le_bytes())
+        .attribute(Attribute::AsyncProtocolTypes, &3u32.to_le_bytes())
+        .answer_control(
+            IOCTL_GET_FEATURE_REQUEST,
+            &[],
+            &[&[0x13u8, 4][..], &IOCTL_CCID_ESCAPE.to_be_bytes()].concat(),
+        );
+    f
+}
+
+/// What the demo card answers, scripted onto `f`'s readers (the first one's card, and the
+/// phone's): the SAM's own answers are `SAM_READER`'s alone.
+fn card(f: &FakeSystem) {
+    // The card accepts the SAM's cryptogram (EXTERNAL AUTHENTICATE).
     f.answer(
         &[&[0x00, 0x82, 0x00, 0x00, 0x08][..], &CRYPTOGRAM].concat(),
         &[0x90, 0x00],
@@ -93,19 +143,6 @@ pub fn system() -> FakeSystem {
                 && usize::from(c[4]) == c.len() - 5;
             pin.then(|| vec![0x63, 0xC2])
         });
-    // Reader info: the standard attributes a CCID driver gives, and one part 10 feature.
-    f.attribute(Attribute::VendorName, b"ApduStudio\0")
-        .attribute(Attribute::VendorIfdType, b"Demo Reader\0")
-        .attribute(Attribute::VendorIfdVersion, &0x0100_0000u32.to_le_bytes())
-        .attribute(Attribute::VendorIfdSerialNo, b"0000-DEMO\0")
-        .attribute(Attribute::ChannelId, &0x0020_0000u32.to_le_bytes())
-        .attribute(Attribute::AsyncProtocolTypes, &3u32.to_le_bytes())
-        .answer_control(
-            IOCTL_GET_FEATURE_REQUEST,
-            &[],
-            &[&[0x13u8, 4][..], &IOCTL_CCID_ESCAPE.to_be_bytes()].concat(),
-        );
-    f
 }
 
 /// A record of the demo card's SFI 2: "Record n" in a template of the private class (E1,

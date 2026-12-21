@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 use egui::ThemePreference;
 
+use crate::reader::phone::pairing::Paired;
+use crate::reader::phone::tls::Fingerprint;
+
 /// The version this ApduStudio reads and writes.
 pub const VERSION: u32 = 1;
 
@@ -45,8 +48,27 @@ pub struct Settings {
     pub log_file: Option<PathBuf>,
     /// The scripts opened or saved last, the latest first.
     pub recent: Vec<PathBuf>,
+    /// The phones paired as readers (`reader::phone`), in the order they were paired.
+    pub phones: Vec<Paired>,
+    /// The port ApduStudio listens for phones on; None: `listener::DEFAULT_PORT`.
+    pub phone_port: Option<u16>,
+    /// The time a card has for each command through a phone, in ms (phone link §9.3); None:
+    /// `phone::COMMAND_TIMEOUT`.
+    pub phone_timeout: Option<u32>,
     /// The version the file was written with (`VERSION` for new settings).
     pub version: u32,
+}
+
+/// The longest time a card may have for a command through a phone, in ms: the link's
+/// (phone link §9.3).
+pub const PHONE_TIMEOUT_MAX: u32 = crate::reader::phone::codec::TIMEOUT_MAX;
+
+impl Settings {
+    /// The time a card has for each command through a phone, if the person chose it.
+    pub fn phone_time(&self) -> Option<std::time::Duration> {
+        self.phone_timeout
+            .map(|ms| std::time::Duration::from_millis(ms.into()))
+    }
 }
 
 /// The most commands of each history kept between runs.
@@ -70,6 +92,9 @@ impl Default for Settings {
             last_reader: None,
             log_file: None,
             recent: Vec::new(),
+            phones: Vec::new(),
+            phone_port: None,
+            phone_timeout: None,
             version: VERSION,
         }
     }
@@ -161,6 +186,23 @@ pub fn parse(text: &str) -> Settings {
             section = name.trim().to_string();
             continue;
         }
+        if section == "phones" {
+            // 'Pixel 6' = ['9F86D0...', '2026-12-19', '2026-12-20']: paired, last linked.
+            // An empty name ('') is a phone whose name the cleaning emptied.
+            let quoted = quoted_strings(line);
+            if let [device, fingerprint, rest @ ..] = quoted.as_slice() {
+                if let Some(fingerprint) = Fingerprint::parse(fingerprint) {
+                    s.phones.push(Paired {
+                        // Cleaned as a phone's name is: the file may have been edited.
+                        device: crate::reader::phone::clean_name(device),
+                        fingerprint,
+                        paired: rest.first().cloned().unwrap_or_default(),
+                        last_linked: rest.get(1).cloned().unwrap_or_default(),
+                    });
+                }
+            }
+            continue;
+        }
         if section == "readers" {
             // 'C:\cards\sam.js' = ['sam=Reader B', 'pin=Reader C']
             let mut quoted = strings(line).into_iter();
@@ -210,6 +252,13 @@ pub fn parse(text: &str) -> Settings {
             "last_reader" => s.last_reader = strings(raw).into_iter().next(),
             "log_file" => s.log_file = strings(raw).into_iter().next().map(PathBuf::from),
             "recent" => s.recent = strings(raw).into_iter().map(PathBuf::from).collect(),
+            "phone_port" => s.phone_port = value.parse().ok().filter(|p: &u16| *p != 0),
+            "phone_timeout" => {
+                s.phone_timeout = value
+                    .parse()
+                    .ok()
+                    .filter(|t| (1..=PHONE_TIMEOUT_MAX).contains(t))
+            }
             _ => {}
         }
     }
@@ -293,7 +342,36 @@ pub fn to_text(s: &Settings) -> String {
             text.push_str(&format!("# {what}\n{key} = [{}]\n", list.join(", ")));
         }
     }
-    // A table, last: the keys that follow its header are its own.
+    if let Some(p) = s.phone_port {
+        text.push_str(&format!(
+            "# the port ApduStudio listens for phones on\nphone_port = {p}\n"
+        ));
+    }
+    if let Some(t) = s.phone_timeout {
+        text.push_str(&format!(
+            "# the time a card has for each command through a phone, in ms\nphone_timeout = {t}\n"
+        ));
+    }
+    // Tables, last: the keys that follow a table's header are its own.
+    if !s.phones.is_empty() {
+        text.push_str(
+            "# the phones paired as readers: name = [its key's fingerprint (SHA-256), the day paired, \
+             the day it last linked]\n\
+             [phones]\n",
+        );
+        for p in &s.phones {
+            let last = match p.last_linked.as_str() {
+                "" => String::new(),
+                day => format!(", {}", quoted(Path::new(day))),
+            };
+            text.push_str(&format!(
+                "{} = [{}, {}{last}]\n",
+                quoted(Path::new(&p.device)),
+                quoted(Path::new(&p.fingerprint.hex())),
+                quoted(Path::new(&p.paired))
+            ));
+        }
+    }
     if !s.script_readers.is_empty() {
         text.push_str("# the readers chosen for each JavaScript script's aliases\n[readers]\n");
         let mut scripts: Vec<&PathBuf> = Vec::new();
@@ -344,10 +422,17 @@ fn uncommented(line: &str) -> &str {
     line
 }
 
-/// The strings of a TOML array written on one line, in single or double quotes: `['a', "b"]`.
-/// In double quotes, `\\` and `\"` stand for `\` and `"`; another backslash stays as it is, so
-/// a hand-written "C:\cards" keeps its path.
+/// The strings of a TOML array written on one line (`quoted_strings`), but the empty ones.
 fn strings(array: &str) -> Vec<String> {
+    let mut out = quoted_strings(array);
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// The strings of a line, in single or double quotes, the empty ones too: `['a', "b", '']`, or
+/// a table's key and its array. In double quotes, `\\` and `\"` stand for `\` and `"`; another
+/// backslash stays as it is, so a hand-written "C:\cards" keeps its path.
+fn quoted_strings(array: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut quote: Option<char> = None;
     let mut current = String::new();
@@ -366,7 +451,6 @@ fn strings(array: &str) -> Vec<String> {
             None => {}
         }
     }
-    out.retain(|s| !s.is_empty());
     out
 }
 
@@ -462,6 +546,22 @@ pub mod tests {
                         PathBuf::from(r"C:\cards\read.apdu"),
                         PathBuf::from("/opt/x.js"),
                     ],
+                    phones: vec![
+                        Paired {
+                            device: "Pixel 6".into(),
+                            fingerprint: Fingerprint([0xA1; 32]),
+                            paired: "2026-12-19".into(),
+                            last_linked: String::new(),
+                        },
+                        Paired {
+                            device: "O'Neil's phone (2)".into(),
+                            fingerprint: Fingerprint([0x07; 32]),
+                            paired: "2026-12-20".into(),
+                            last_linked: String::new(),
+                        },
+                    ],
+                    phone_port: Some(47_401),
+                    phone_timeout: None,
                     version: VERSION,
                 };
                 assert_eq!(parse(&to_text(&s)), s);
@@ -529,6 +629,64 @@ pub mod tests {
     }
 
     #[test]
+    fn paired_phones_are_read_back_and_a_bad_record_is_left_out() {
+        let (a, b) = ("A1".repeat(32), "07".repeat(32));
+        let t = parse(&format!(
+            "phone_port = 47401\nphone_timeout = 2500\n\
+             [phones]\n'Pixel 6' = ['{a}', '2026-12-19', '2026-12-21']\n\
+             'short' = ['A1A1', '2026-12-19']\n'no day' = ['{b}']\n'none' = []\n\
+             '' = ['{b}', '2026-12-20']\n\
+             [readers]\n'x.js' = ['sam=R']\n"
+        ));
+        assert_eq!(t.phone_port, Some(47_401));
+        assert_eq!(t.phone_timeout, Some(2_500));
+        assert_eq!(
+            t.phone_time(),
+            Some(std::time::Duration::from_millis(2_500))
+        );
+        assert_eq!(
+            t.phones,
+            [
+                Paired {
+                    device: "Pixel 6".into(),
+                    fingerprint: Fingerprint([0xA1; 32]),
+                    paired: "2026-12-19".into(),
+                    last_linked: "2026-12-21".into(),
+                },
+                Paired {
+                    device: "no day".into(),
+                    fingerprint: Fingerprint([0x07; 32]),
+                    paired: String::new(),
+                    last_linked: String::new(),
+                },
+                Paired {
+                    device: String::new(),
+                    fingerprint: Fingerprint([0x07; 32]),
+                    paired: "2026-12-20".into(),
+                    last_linked: String::new(),
+                }
+            ]
+        );
+        assert_eq!(t.script_readers.len(), 1, "the readers' table after it");
+        // Written and read again: the emptied name stays empty, and the second one "(2)".
+        let mut w = t.clone();
+        w.phones.push(Paired {
+            device: "(2)".into(),
+            ..t.phones[2].clone()
+        });
+        let again = parse(&to_text(&w));
+        assert_eq!(again.phones, w.phones);
+        assert_eq!(again.phone_timeout, Some(2_500));
+        assert_eq!(parse("phone_port = 0").phone_port, None);
+        assert_eq!(parse("phone_port = 70000").phone_port, None);
+        // The link's own bounds (phone link §9.3).
+        assert_eq!(parse("phone_timeout = 0").phone_timeout, None);
+        assert_eq!(parse("phone_timeout = 600001").phone_timeout, None);
+        assert_eq!(parse("phone_timeout = 600000").phone_timeout, Some(600_000));
+        assert!(!to_text(&Settings::default()).contains("phone_timeout"));
+    }
+
+    #[test]
     fn a_newer_file_is_read_but_flagged() {
         let s = parse("version = 7\ntheme = \"dark\"\nzoom = 2\n");
         assert_eq!(s.theme, ThemePreference::Dark);
@@ -554,6 +712,9 @@ pub mod tests {
             last_reader: None,
             log_file: None,
             recent: Vec::new(),
+            phones: Vec::new(),
+            phone_port: None,
+            phone_timeout: None,
             version: VERSION,
         };
         save(&path, &s).expect("save");

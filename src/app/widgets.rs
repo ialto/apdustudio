@@ -200,6 +200,13 @@ pub(super) fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 4.5, color);
 }
 
+/// A dot that says `text` on hover.
+pub(super) fn dot_saying(ui: &mut Ui, color: Color32, text: impl Into<egui::WidgetText>) {
+    let (r, response) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), 4.5, color);
+    response.on_hover_text(text);
+}
+
 /// A PNG as a texture, made the first time and kept in the context's memory under `name`;
 /// None if it can't be read.
 fn png_texture(ui: &Ui, name: &str, png: &[u8]) -> Option<egui::TextureHandle> {
@@ -289,6 +296,67 @@ pub(super) fn ialto_credit(ui: &mut Ui, weak: Color32) {
         ui.hyperlink_to(site, crate::IALTO_URL)
             .on_hover_text(crate::IALTO_URL);
     });
+}
+
+/// The width `text` takes on one line, in `style`.
+pub(super) fn text_width(ui: &Ui, text: impl Into<egui::WidgetText>, style: TextStyle) -> f32 {
+    text.into()
+        .into_galley(ui, Some(TextWrapMode::Extend), f32::INFINITY, style)
+        .size()
+        .x
+}
+
+/// The width a button, or a selectable label, showing `text` takes in a row, with the spacing
+/// after it. A row lets what it holds run past its pane, and nothing shows it: rows that could
+/// are laid out from such measures.
+pub(super) fn button_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, TextStyle::Button)
+        + 2.0 * ui.spacing().button_padding.x
+        + ui.spacing().item_spacing.x
+}
+
+/// The width a label takes in a row, with the spacing after it.
+pub(super) fn label_width(ui: &Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    text_width(ui, text, TextStyle::Body) + ui.spacing().item_spacing.x
+}
+
+/// The width a checkbox labelled `text` takes in a row, with the spacing after it.
+pub(super) fn checkbox_width(ui: &Ui, text: &str) -> f32 {
+    let s = ui.spacing();
+    s.icon_width + s.icon_spacing + text_width(ui, text, TextStyle::Body) + s.item_spacing.x
+}
+
+/// `path` cut from the left to fit `width` in `style`, "…" in place of what was cut, from a
+/// separator where one is: its end, the file's name, tells paths apart. Whole when it fits.
+pub(super) fn left_elided(ui: &Ui, path: &str, width: f32, style: TextStyle) -> String {
+    let fits = |t: &str| text_width(ui, t, style.clone()) <= width;
+    if fits(path) {
+        return path.to_string();
+    }
+    for (i, _) in path.char_indices() {
+        let tail = &path[i..];
+        if fits(&format!("…{tail}")) {
+            return match tail.find(['\\', '/']) {
+                Some(s) if s > 0 => format!("…{}", &tail[s..]),
+                _ => format!("…{tail}"),
+            };
+        }
+    }
+    "…".to_string()
+}
+
+/// The button that adds a library folder, in the Decoders window and a script's panel.
+pub(super) const ADD_FOLDER: &str = "Add folder...";
+
+/// A library folder's line: its path in monospace, cut from its start to the line's width,
+/// whole on hover.
+pub(super) fn folder_line(ui: &mut Ui, folder: &std::path::Path) {
+    let path = folder.display().to_string();
+    let shown = left_elided(ui, &path, ui.available_width(), TextStyle::Monospace);
+    let r = ui.label(RichText::new(shown.as_str()).monospace());
+    if shown != path {
+        r.on_hover_text(path);
+    }
 }
 
 /// A Copy button that puts `text` on the clipboard and says "Copied" for a moment; `id` keeps

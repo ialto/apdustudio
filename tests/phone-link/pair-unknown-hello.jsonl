@@ -1,0 +1,14 @@
+{"transcript": "pair-unknown-hello", "about": "While a pairing is open, a device the PC doesn't know sends hello instead of pair: the PC closes the connection, and the pairing stays open.", "protocol": 1, "replay": ["pc"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [], "pairing_token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [], "next_card": 1041, "card": null, "limits": null}}}
+{"event": "pc.person.pair", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "shown": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "other-phone-cert.pem", "result": "ok", "conn": 2}
+{"phone": {"type": "hello", "versions": [1], "app": "0.1.0", "device": "Pixel 6"}, "conn": 2}
+{"pc": {"type": "error", "code": "not_paired", "text": "This PC doesn't know this phone."}, "conn": 2}
+{"event": "closed", "by": "pc", "conn": 2}
+{"note": "The pairing is still open: the phone of the setup pairs."}
+{"event": "phone.scan", "code": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "phone.expect", "shows": "C145 444E A191 87A5"}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "pair", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}}
+{"event": "pc.expect", "asks": {"device": "Pixel 6", "comparison": "C145 444E A191 87A5"}}
+{"event": "pc.person.approve"}
+{"pc": {"type": "paired", "version": 1, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}

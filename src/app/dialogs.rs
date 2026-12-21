@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use super::agent::Approval;
+use super::phones::PairAsk;
 use super::widgets::{app_icon, centred_beside, ialto_credit, Palette};
 use super::{build_label, version_line, ApduStudio, APP_NAME, APP_VERSION};
 use crate::js::host::{Field, Kind, Value};
@@ -59,6 +60,10 @@ pub(super) enum Dialog {
     },
     /// An agent's command that doesn't only read, or a `.apdu` script's.
     Agent(Approval),
+    /// Phones as readers: listening, the paired phones, the pairing.
+    Phones,
+    /// A phone asks to pair.
+    Pair(PairAsk),
 }
 
 impl Dialog {
@@ -90,10 +95,10 @@ impl Dialog {
     }
 
     /// What the dialog waits for the person to answer, as an agent whose call it holds is
-    /// told; None for About, which only shows and holds no call.
+    /// told; None for About and Phones, which only show and set, and hold no call.
     pub(super) fn asks(&self) -> Option<String> {
         Some(match self {
-            Dialog::About => return None,
+            Dialog::About | Dialog::Phones => return None,
             Dialog::Confirm { what, .. } => match what {
                 Confirm::ContinueLog => {
                     "they are asked whether to continue the log file or start it again"
@@ -114,6 +119,10 @@ impl Dialog {
                 if *write { "write" } else { "read" }
             ),
             Dialog::Agent(_) => "an agent's command waits for their approval".to_string(),
+            Dialog::Pair(_) => {
+                "a phone asks to pair with this PC, and they are asked whether to accept it"
+                    .to_string()
+            }
         })
     }
 }
@@ -127,7 +136,7 @@ struct Answer {
     third: bool,
 }
 
-fn dialog_frame(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(super) fn dialog_frame(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
     let p = Palette::of(ctx);
     egui::Modal::new(egui::Id::new(id))
         .frame(
@@ -142,12 +151,20 @@ fn dialog_frame(ctx: &egui::Context, id: &str, title: &str, add: impl FnOnce(&mu
         });
 }
 
-fn button(ui: &mut Ui, text: &str) -> bool {
-    ui.add_sized([80.0, 24.0], egui::Button::new(text))
+/// A dialog's button: 80 points wide at least, wider for a longer word.
+pub(super) fn button(ui: &mut Ui, text: &str) -> bool {
+    ui.add(egui::Button::new(text).min_size(Vec2::new(80.0, 24.0)))
         .clicked()
 }
 
-fn confirm_ui(ctx: &egui::Context, text: &str, with_cancel: bool, a: &mut Answer) {
+/// A question and its answers' buttons: `yes` and `no`, and Cancel `with_cancel`.
+fn confirm_ui(
+    ctx: &egui::Context,
+    text: &str,
+    (yes, no): (&str, &str),
+    with_cancel: bool,
+    a: &mut Answer,
+) {
     dialog_frame(ctx, "confirm", APP_NAME, |ui| {
         ui.set_min_width(320.0);
         ui.label(text);
@@ -159,11 +176,10 @@ fn confirm_ui(ctx: &egui::Context, text: &str, with_cancel: bool, a: &mut Answer
                 a.third = true;
                 a.result = Some(false);
             }
-            if button(ui, "No") || (!with_cancel && ui.input(|i| i.key_pressed(egui::Key::Escape)))
-            {
+            if button(ui, no) || (!with_cancel && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                 a.result = Some(false);
             }
-            if button(ui, "Yes") {
+            if button(ui, yes) {
                 a.result = Some(true);
             }
         });
@@ -266,44 +282,54 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
     let p = Palette::of(ctx);
     dialog_frame(ctx, "agent", &format!("{} asks", ap.client), |ui| {
         ui.set_min_width(480.0);
+        // The reader's name whole, on the line that says where the commands go (it broke before
+        // its last character).
+        let whole = |s: String| s.replace(&ap.to.reader, &ap.to.reader.replace(' ', "\u{a0}"));
         match &ap.script {
             Some(path) => {
                 let times = match ap.times {
                     1 => String::new(),
                     n => format!(", {n} times over"),
                 };
-                let n = ap.commands.len();
-                let these = if n == 1 {
-                    "this command, which doesn't only read".to_string()
-                } else {
-                    format!("these {n} commands, which don't only read")
-                };
-                ui.label(format!(
-                    "It wants to run {}{times}, which sends {these}:",
-                    path.display()
-                ))
+                ui.label(format!("It wants to run {}{times}", path.display()));
+                let on = ap.on_card();
+                if !on.is_empty() {
+                    ui.label(whole(format!("{}.", on.trim_start())));
+                }
+                ui.label(approval_count(&ap.commands));
             }
-            None => ui.label("It wants to send this command, which doesn't only read:"),
+            None => {
+                ui.label("It wants to send this command, which doesn't only read,");
+                ui.label(whole(format!("{}:", ap.to_whom())));
+            }
         };
         ui.add_space(6.0);
-        // Every one, however many: the person approves what they see.
+        // Every one, however many: the person approves what they see. The list takes the height
+        // the window has, and the name comes first, the bytes in a column of their own (240 pt
+        // hid the VERIFY at the end of a script).
+        let room = (ctx.content_rect().height() - APPROVAL_AROUND).max(160.0);
+        // A bar that shows whenever they don't all fit, not only under the pointer.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical()
-            .max_height(240.0)
+            .id_salt("approval")
+            .max_height(room)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for c in &ap.commands {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "{}    {}",
-                                hex_spaced(&c.apdu),
-                                guard::name(c.target, &c.apdu)
-                            ))
-                            .monospace(),
-                        )
-                        .wrap(),
-                    );
-                }
+                egui::Grid::new("approval_commands")
+                    .num_columns(2)
+                    .spacing([16.0, 2.0])
+                    .show(ui, |ui| {
+                        for c in &ap.commands {
+                            ui.label(guard::name(c.target, &c.apdu));
+                            let all = hex_spaced(&c.apdu);
+                            let shown = super::view::shown_bytes(&c.apdu, APPROVAL_BYTES);
+                            let label = ui.label(RichText::new(shown).monospace());
+                            if c.apdu.len() > APPROVAL_BYTES {
+                                label.on_hover_text(all);
+                            }
+                            ui.end_row();
+                        }
+                    });
             });
         ui.add_space(6.0);
         ui.label(
@@ -364,6 +390,44 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
     });
 }
 
+/// The height an agent's approval takes beside its list of commands: its title, words,
+/// warning and buttons.
+const APPROVAL_AROUND: f32 = 300.0;
+
+/// The most bytes of a command its approval shows on its line; all of them on hover.
+const APPROVAL_BYTES: usize = 16;
+
+/// What a script's approval says above its commands: how many, and of which kinds, in the
+/// order they come.
+fn approval_count(commands: &[crate::js::host::Outgoing]) -> String {
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    for c in commands {
+        let name = guard::name(c.target, &c.apdu);
+        match kinds.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((name, 1)),
+        }
+    }
+    match commands.len() {
+        1 => "It sends this command, which doesn't only read:".to_string(),
+        n => {
+            // Each kind whole on its line: "(00\nD6)" read badly.
+            let kinds: Vec<String> = kinds
+                .iter()
+                .map(|(n, c)| format!("{c} {n}").replace(' ', "\u{a0}"))
+                .collect();
+            format!(
+                "It sends these {n} commands, which don't only read: {}.",
+                kinds.join(", ")
+            )
+        }
+    }
+}
+
+/// The answers to "the log file already exists".
+pub(super) const CONTINUE_LOG: &str = "Add to it";
+pub(super) const RESTART_LOG: &str = "Start again";
+
 /// The About box's facts, as rows: what a bug report needs.
 pub(super) fn about_rows(app: &ApduStudio) -> Vec<(&'static str, String)> {
     // With its version when the system says it (`stack`); its name alone otherwise. The tests
@@ -386,9 +450,14 @@ pub(super) fn about_rows(app: &ApduStudio) -> Vec<(&'static str, String)> {
         ("Version", APP_VERSION.to_string()),
         ("Build", build_label()),
         ("Licence", crate::LICENSE.to_string()),
+        // The system's name as it writes it, not Rust's.
         (
             "System",
-            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            format!(
+                "{} ({})",
+                system_name(std::env::consts::OS),
+                std::env::consts::ARCH
+            ),
         ),
         ("Smart card service", service),
         (
@@ -402,6 +471,23 @@ pub(super) fn about_rows(app: &ApduStudio) -> Vec<(&'static str, String)> {
         ("Log file", app.log_path.display().to_string()),
     ]
 }
+
+/// A system's name as it writes it: "Windows", "macOS", "Linux".
+fn system_name(os: &str) -> String {
+    match os {
+        "windows" => "Windows".into(),
+        "macos" => "macOS".into(),
+        "linux" => "Linux".into(),
+        "freebsd" => "FreeBSD".into(),
+        other => other.into(),
+    }
+}
+
+/// The rows of About whose value is a path: in monospace, cut from their start when long.
+const ABOUT_PATHS: [&str; 2] = ["Settings", "Log file"];
+
+/// The widest a path shows in About; the whole of it on hover, and in what Copy copies.
+const ABOUT_PATH_WIDTH: f32 = 400.0;
 
 fn about_ui(ctx: &egui::Context, rows: &[(&'static str, String)], a: &mut Answer) {
     dialog_frame(ctx, "about", &format!("About {}", APP_NAME), |ui| {
@@ -420,9 +506,27 @@ fn about_ui(ctx: &egui::Context, rows: &[(&'static str, String)], a: &mut Answer
             .num_columns(2)
             .spacing([12.0, 4.0])
             .show(ui, |ui| {
+                // Monospace for the paths alone, and a long one cut from its start rather than
+                // the dialog widened to the window's edge.
                 for (name, value) in rows {
                     ui.label(*name);
-                    ui.add(egui::Label::new(RichText::new(value).monospace()).selectable(true));
+                    if ABOUT_PATHS.contains(name) && value != "not kept" {
+                        let shown = super::widgets::left_elided(
+                            ui,
+                            value,
+                            ABOUT_PATH_WIDTH,
+                            egui::TextStyle::Monospace,
+                        );
+                        let r = ui.add(
+                            egui::Label::new(RichText::new(shown.as_str()).monospace())
+                                .selectable(true),
+                        );
+                        if shown != *value {
+                            r.on_hover_text(value.as_str());
+                        }
+                    } else {
+                        ui.add(egui::Label::new(value.as_str()).selectable(true));
+                    }
                     ui.end_row();
                 }
             });
@@ -463,7 +567,15 @@ impl ApduStudio {
         let mut a = Answer::default();
         match &mut d {
             Dialog::Confirm { text, what } => {
-                confirm_ui(ctx, text, *what == Confirm::ContinueLog, &mut a)
+                // The log's answers say what they do: with Yes and No, the sentence had to be
+                // read to know what No did.
+                let log = *what == Confirm::ContinueLog;
+                let answers = if log {
+                    (CONTINUE_LOG, RESTART_LOG)
+                } else {
+                    ("Yes", "No")
+                };
+                confirm_ui(ctx, text, answers, log, &mut a)
             }
             Dialog::Form {
                 title,
@@ -478,9 +590,15 @@ impl ApduStudio {
                     "The script wants to {verb} {}, outside the folders it may use without asking.\n\nAllow it for this script?",
                     path.display()
                 );
-                confirm_ui(ctx, &text, false, &mut a);
+                confirm_ui(ctx, &text, ("Yes", "No"), false, &mut a);
             }
             Dialog::Agent(ap) => agent_ui(ctx, ap, &mut a),
+            Dialog::Phones => {
+                if self.phones_dialog(ctx) {
+                    a.result = Some(true);
+                }
+            }
+            Dialog::Pair(ask) => a.result = ApduStudio::pair_question(ctx, ask),
             Dialog::About => {
                 about_ui(ctx, &about_rows(self), &mut a);
                 // The service's version is looked up on a thread: look again until it's known.
@@ -509,7 +627,8 @@ impl ApduStudio {
                 return self.allow_answered(write, path, reply, ok)
             }
             Dialog::Agent(ap) => return self.agent_answered(ap, ok, third),
-            Dialog::About => return,
+            Dialog::Pair(ask) => return self.pair_answered(ask, ok),
+            Dialog::About | Dialog::Phones => return,
         };
         match what {
             Confirm::ContinueLog if !third => self.open_log(ok),

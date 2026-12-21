@@ -1,0 +1,276 @@
+{"vector": "hex", "text": "", "valid": true, "bytes": 0}
+{"vector": "hex", "text": "90 00", "valid": true, "bytes": 2}
+{"vector": "hex", "text": "3B 84 80 01 41 50 44 55 05", "valid": true, "bytes": 9}
+{"vector": "hex", "text": "9000", "valid": false}
+{"vector": "hex", "text": "90  00", "valid": false}
+{"vector": "hex", "text": "90 0a", "valid": false}
+{"vector": "hex", "text": " 90 00", "valid": false}
+{"vector": "hex", "text": "90 00 ", "valid": false}
+{"vector": "hex", "text": "9 00", "valid": false}
+{"vector": "hex", "text": "90-00", "valid": false}
+{"vector": "hex", "text": "90\t00", "valid": false}
+{"vector": "apdu", "apdu": "00 A4 04 00", "case": "1", "nc": 0, "ne": 0, "extended": false}
+{"vector": "apdu", "apdu": "00 B0 00 00 10", "case": "2S", "nc": 0, "ne": 16, "extended": false}
+{"vector": "apdu", "apdu": "00 B0 00 00 00", "case": "2S", "nc": 0, "ne": 256, "extended": false}
+{"vector": "apdu", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01", "case": "3S", "nc": 6, "ne": 0, "extended": false}
+{"vector": "apdu", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "case": "4S", "nc": 6, "ne": 256, "extended": false}
+{"vector": "apdu", "apdu": "00 B0 00 00 00 00 00", "case": "2E", "nc": 0, "ne": 65536, "extended": true}
+{"vector": "apdu", "apdu": "00 B0 00 00 00 01 00", "case": "2E", "nc": 0, "ne": 256, "extended": true}
+{"vector": "apdu", "apdu": "00 D6 00 00 00 00 03 01 02 03", "case": "3E", "nc": 3, "ne": 0, "extended": true}
+{"vector": "apdu", "apdu": "00 D6 00 00 00 00 03 01 02 03 00 00", "case": "4E", "nc": 3, "ne": 65536, "extended": true}
+{"vector": "apdu", "apdu": "00 A4 04 00 06 F0 41", "case": "none", "extended": false}
+{"vector": "apdu", "apdu": "00 B0 00 00 00 00", "case": "none", "extended": false}
+{"vector": "apdu", "apdu": "00 D6 00 00 00 00 00 01", "case": "none", "extended": false}
+{"vector": "nfc_timeout", "timeout": 5000, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "nfc_timeout": 5068}
+{"vector": "nfc_timeout", "timeout": 5000, "apdu": "00 CA DF 20 00", "nfc_timeout": 5066}
+{"vector": "nfc_timeout", "timeout": 5000, "apdu": "00 A4 04 00", "nfc_timeout": 5002}
+{"vector": "nfc_timeout", "timeout": 300, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "nfc_timeout": 368}
+{"vector": "nfc_timeout", "timeout": 30000, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "nfc_timeout": 30068}
+{"vector": "nfc_timeout", "timeout": 5000, "apdu": "00 B0 00 00 00 00 00", "nfc_timeout": 21387}
+{"vector": "nfc_timeout", "timeout": 5000, "apdu": "00 A4 04 00 06 F0 41", "nfc_timeout": 5067}
+{"vector": "nfc_timeout", "timeout": 10000, "apdu": "00 CA DF 20 00", "nfc_timeout": 10066, "bounded": 1566}
+{"vector": "nfc_timeout", "timeout": 5000, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "nfc_timeout": 5068, "bounded": 1568}
+{"vector": "nfc_timeout", "timeout": 1500, "apdu": "00 CA DF 20 00", "nfc_timeout": 1566, "bounded": 1566}
+{"vector": "nfc_timeout", "timeout": 1000, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "nfc_timeout": 1068, "bounded": 1068}
+{"vector": "nfc_timeout", "timeout": 10000, "apdu": "00 B0 00 00 00 00 00", "nfc_timeout": 26387, "bounded": 17887}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "TagLostException", "after_ms": 1200, "card_present_after": false, "outcome": "lost"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "TagLostException", "after_ms": 5057, "card_present_after": false, "outcome": "lost"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "TagLostException", "after_ms": 5058, "card_present_after": false, "outcome": "timeout"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "TagLostException", "after_ms": 5070, "card_present_after": false, "outcome": "timeout"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "IOException", "after_ms": 42, "card_present_after": true, "outcome": "failed"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "IOException", "after_ms": 42, "card_present_after": false, "outcome": "lost"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "IOException", "after_ms": 5070, "card_present_after": true, "outcome": "timeout"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "SecurityException", "after_ms": 1, "card_present_after": true, "outcome": "stale"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "IllegalStateException", "after_ms": 1, "card_present_after": true, "outcome": "failed"}
+{"vector": "classify", "nfc_timeout": 5068, "exception": "IllegalStateException", "after_ms": 1, "card_present_after": false, "outcome": "lost"}
+{"vector": "version", "phone": [1], "pc": [1], "chosen": 1, "update": null}
+{"vector": "version", "phone": [1, 2], "pc": [1], "chosen": 1, "update": null}
+{"vector": "version", "phone": [1], "pc": [1, 2], "chosen": 1, "update": null}
+{"vector": "version", "phone": [2, 3], "pc": [1], "chosen": null, "update": "apdustudio"}
+{"vector": "version", "phone": [1], "pc": [2], "chosen": null, "update": "app"}
+{"vector": "version", "phone": [1, 3], "pc": [2], "chosen": null, "update": "apdustudio"}
+{"vector": "version", "phone": [2], "pc": [1], "chosen": null, "update": "apdustudio", "line": "{\"type\":\"hello\",\"versions\":[2],\"app\":\"0.2.0\",\"device\":{\"name\":\"Pixel 6\"}}", "why": "a hello of version 2 whose device version 1 would refuse: error version, not protocol"}
+{"vector": "atr", "tech": "A", "historical": "41 50 44 55", "atr": "3B 84 80 01 41 50 44 55 05"}
+{"vector": "atr", "tech": "A", "historical": "", "atr": "3B 80 80 01 01"}
+{"vector": "atr", "tech": "A", "historical": "30 31 32 33 34 35 36 37 38 39 3A 3B 3C 3D 3E 3F", "atr": "3B 8F 80 01 30 31 32 33 34 35 36 37 38 39 3A 3B 3C 3D 3E 31"}
+{"vector": "atr", "tech": "B", "application_data": "A1 23 45 67", "protocol_info": "00 81 71", "atr": "3B 88 80 01 A1 23 45 67 00 81 71 00 59"}
+{"vector": "atr", "tech": "B", "application_data": "A1 23 45 67", "protocol_info": "00 81 71 01", "atr": "3B 88 80 01 A1 23 45 67 00 81 71 00 59"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 00 00 00", "answer": "08 A1 23 45 90 00"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 00 00 04", "answer": "08 A1 23 45 90 00"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 00 00 08", "answer": "08 A1 23 45 62 82"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 00 00 02", "answer": "6C 04"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 01 00 00", "answer": "41 50 44 55 90 00"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 02 00 00", "answer": "6B 00"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 00 01 00", "answer": "6B 00"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 00 00", "answer": "67 00"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF B0 00 00 10", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF D6 00 00 04 01 02 03 04", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF 82 00 00 06 A1 23 45 67 89 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF 86 00 00 05 01 00 04 60 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF 00 00 00 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "08 A1 23 45", "historical": "41 50 44 55", "apdu": "FF CA 01 00 04", "answer": "41 50 44 55 90 00"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 00 00 00", "answer": "1A 2B 3C 4D 90 00"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 00 00 04", "answer": "1A 2B 3C 4D 90 00"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 00 00 08", "answer": "1A 2B 3C 4D 62 82"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 00 00 02", "answer": "6C 04"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 01 00 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 02 00 00", "answer": "6B 00"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 00 01 00", "answer": "6B 00"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 00 00", "answer": "67 00"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF B0 00 00 10", "answer": "6A 81"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF D6 00 00 04 01 02 03 04", "answer": "6A 81"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF 82 00 00 06 A1 23 45 67 89 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF 86 00 00 05 01 00 04 60 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF 00 00 00 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "B", "uid": "1A 2B 3C 4D", "apdu": "FF CA 01 00 04", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 00 00 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 00 00 04", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 00 00 08", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 00 00 02", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 01 00 00", "answer": "41 50 44 55 90 00"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 02 00 00", "answer": "6B 00"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 00 01 00", "answer": "6B 00"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 00 00", "answer": "67 00"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF B0 00 00 10", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF D6 00 00 04 01 02 03 04", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF 82 00 00 06 A1 23 45 67 89 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF 86 00 00 05 01 00 04 60 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF 00 00 00 00", "answer": "6A 81"}
+{"vector": "get_data", "tech": "A", "uid": "", "historical": "41 50 44 55", "apdu": "FF CA 01 00 04", "answer": "41 50 44 55 90 00"}
+{"vector": "local_address", "address": "10.1.2.3", "local": true}
+{"vector": "local_address", "address": "172.16.0.1", "local": true}
+{"vector": "local_address", "address": "172.31.255.254", "local": true}
+{"vector": "local_address", "address": "172.32.0.1", "local": false}
+{"vector": "local_address", "address": "192.168.1.20", "local": true}
+{"vector": "local_address", "address": "169.254.7.1", "local": true}
+{"vector": "local_address", "address": "127.0.0.1", "local": false}
+{"vector": "local_address", "address": "100.64.0.7", "local": false}
+{"vector": "local_address", "address": "8.8.8.8", "local": false}
+{"vector": "local_address", "address": "0.0.0.0", "local": false}
+{"vector": "local_address", "address": "224.0.0.251", "local": false}
+{"vector": "local_address", "address": "255.255.255.255", "local": false}
+{"vector": "local_address", "address": "::ffff:192.168.1.20", "local": true}
+{"vector": "local_address", "address": "::ffff:8.8.8.8", "local": false}
+{"vector": "local_address", "address": "fd7a:115c:a1e0::1", "local": false}
+{"vector": "local_address", "address": "fd12:3456:789a::1", "local": false}
+{"vector": "local_address", "address": "fe80::1", "local": false}
+{"vector": "local_address", "address": "::1", "local": false}
+{"vector": "fingerprint", "certificate": "pc-cert.pem", "spki": "30 59 30 13 06 07 2A 86 48 CE 3D 02 01 06 08 2A 86 48 CE 3D 03 01 07 03 42 00 04 7E CD 91 FD A2 47 E0 B5 7C A3 D0 BE 95 B3 AC F0 4B BF B7 7C 70 0B BE B9 B9 94 94 CD 7A 86 8D 97 CD 91 CA 5B 92 B4 70 F8 D5 6C 92 45 54 98 C2 F8 48 AF 8E 31 DC FB 1C 1F 64 03 B0 77 A9 43 4F 57", "sha256": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC"}
+{"vector": "fingerprint", "certificate": "other-pc-cert.pem", "spki": "30 59 30 13 06 07 2A 86 48 CE 3D 02 01 06 08 2A 86 48 CE 3D 03 01 07 03 42 00 04 35 8D AB FE AC 4C 4C 2C 45 A0 D6 5C 1E C8 7D CC D5 B4 01 43 02 53 80 01 0E 15 AF D5 A7 2A BD 28 54 A0 71 68 E7 86 C7 8C E5 BE 21 CE CC BB FF 42 3A D3 17 63 56 55 27 F8 DB E1 EE 8F 76 EF 96 55", "sha256": "0C 7B 2B 48 02 FF 1F F4 96 6D 1B AB 60 77 96 76 95 D8 98 02 7B 78 31 7B 46 5F C6 AA 46 98 7C FD"}
+{"vector": "fingerprint", "certificate": "phone-cert.pem", "spki": "30 59 30 13 06 07 2A 86 48 CE 3D 02 01 06 08 2A 86 48 CE 3D 03 01 07 03 42 00 04 DE 3B 6E A4 86 53 14 AA D6 05 22 4A AB 07 35 21 94 EE 93 A4 67 7B 99 9B 57 A6 99 E4 98 C3 D3 A3 21 0B 77 EF E6 0E 66 74 9A 31 03 3A FA E9 E1 EB 66 DE 31 EC B5 46 22 BA DF 5D EB 59 D1 75 A6 4D", "sha256": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}
+{"vector": "fingerprint", "certificate": "other-phone-cert.pem", "spki": "30 59 30 13 06 07 2A 86 48 CE 3D 02 01 06 08 2A 86 48 CE 3D 03 01 07 03 42 00 04 CF D7 37 65 34 6D E1 19 2A E7 39 69 F7 94 14 7C DB D7 FF 2A 0D 93 5D 89 9F 3E 18 E3 A7 BA 91 45 8B 58 AC E0 99 19 B1 A8 C3 7D F2 75 91 CA 34 AD C8 09 C6 D0 4E C4 BA 87 2C 8C B2 01 F0 78 F1 D1", "sha256": "8E E1 F3 56 62 F6 84 6A 89 91 61 CF D3 20 FC 83 0E D9 75 09 5D 1C 56 5B 6A A7 27 4F 70 DD CA 43"}
+{"vector": "comparison", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "pc_certificate": "pc-cert.pem", "phone_certificate": "phone-cert.pem", "hashed": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B 90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D", "value": "C145 444E A191 87A5"}
+{"vector": "comparison", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "pc_certificate": "pc-cert.pem", "phone_certificate": "other-phone-cert.pem", "hashed": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B 90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC 8E E1 F3 56 62 F6 84 6A 89 91 61 CF D3 20 FC 83 0E D9 75 09 5D 1C 56 5B 6A A7 27 4F 70 DD CA 43", "value": "736D 07D2 531E 2FEC"}
+{"vector": "comparison", "token": "91 0B 44 D7 6E 02 B8 3A C5 71 E9 0D 26 8F 4A B3", "pc_certificate": "pc-cert.pem", "phone_certificate": "phone-cert.pem", "hashed": "91 0B 44 D7 6E 02 B8 3A C5 71 E9 0D 26 8F 4A B3 90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D", "value": "A01B 7F92 0122 77EE"}
+{"vector": "comparison", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "pc_certificate": "other-pc-cert.pem", "phone_certificate": "phone-cert.pem", "hashed": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B 0C 7B 2B 48 02 FF 1F F4 96 6D 1B AB 60 77 96 76 95 D8 98 02 7B 78 31 7B 46 5F C6 AA 46 98 7C FD E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D", "value": "DEFE D023 5655 C98C"}
+{"vector": "clean", "json": "\"Pixel\\u00AD 6\\uDB40\\uDC01\\uDB40\\uDC49\\uDB40\\uDC47\\uDB40\\uDC4E\\uDB40\\uDC7F\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "a soft hyphen, and tag characters that spell IGN"}
+{"vector": "clean", "json": "\"Pixel 6\\u202E\\u2066\\u200E\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "bidirectional controls"}
+{"vector": "clean", "json": "\"Pix\\u200Del 6\\u2028\\t\\u0085\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "a zero-width joiner, a line separator, controls"}
+{"vector": "clean", "json": "\"\\uE000\\uFFFF\\u0378\"", "cleaned": "", "reader": "Phone (NFC)", "why": "private use, a noncharacter, unassigned: nothing left"}
+{"vector": "clean", "json": "\"Pixel 6 \\uD83D\\uDCF1\"", "cleaned": "Pixel 6 📱", "reader": "Phone Pixel 6 📱 (NFC)", "why": "an emoji, kept"}
+{"vector": "clean", "json": "\"Caf\\u00E9\\u00A06\"", "cleaned": "Café 6", "reader": "Phone Café 6 (NFC)", "why": "a letter with an accent; a no-break space becomes a space"}
+{"vector": "clean", "json": "\"Pixel\\t6\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "a tab between words: a space"}
+{"vector": "clean", "json": "\"Pix\\uFE00\\uFE01\\uFE0F\\uDB40\\uDD00\\uDB40\\uDDEFel 6\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "a run of variation selectors inside a word: gone, the word joined"}
+{"vector": "clean", "json": "\"Pixel\\u034F \\u3164\\u115F\\u1160\\uFFA0\\u180B\\u180F 6\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "a grapheme joiner, Hangul fillers and Mongolian selectors: gone"}
+{"vector": "clean", "json": "\"Pixel\\u20286\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "a line separator between words: a space"}
+{"vector": "clean", "json": "\"\\t \\u00A0Pixel  \\u200B\\r\\n6\\u2029 \\r\\n\"", "cleaned": "Pixel 6", "reader": "Phone Pixel 6 (NFC)", "why": "runs at each end, gone; a run in the middle, with a zero-width space in it: one space"}
+{"vector": "pairing_qr", "port": 7816, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20"], "qr": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20"}
+{"vector": "pairing_qr", "port": 7816, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "qr": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"vector": "pairing_qr", "port": 7816, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5", "172.20.1.9", "169.254.7.1"], "qr": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5+172.20.1.9+169.254.7.1"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "the QR code ApduStudio shows", "result": "ok", "port": 7816, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20"]}
+{"vector": "pairing_read", "text": "apdustudio-pair:1:7816:3c7a19e2058b41d60f9327ae5c18f46b:90d4b36daaf379104e31811387a31d458992a63772e962f9509580e7635018cc:192.168.1.20", "why": "any case", "result": "ok", "port": 7816, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20"]}
+{"vector": "pairing_read", "text": "https://example.com/", "why": "a web address", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "", "why": "nothing", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:2:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "a newer format", "result": "newer"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:2:SOMETHING-ELSE", "why": "a newer format, whatever follows", "result": "newer"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:0:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "format 0", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:01:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "a leading zero", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC", "why": "no addresses", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:0:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "port 0", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:65536:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "port too large", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F4:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20", "why": "a token of 15 bytes", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018:192.168.1.20", "why": "a fingerprint of 31 bytes", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20:", "why": "a field too many", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.001.20", "why": "a leading zero in an address", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.256", "why": "an octet over 255", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:desktop-1.local", "why": "a host name", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5+172.20.1.9+169.254.7.1+10.0.0.6", "why": "five addresses", "result": "not_a_code"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+8.8.8.8", "why": "an address on the internet", "result": "not_local"}
+{"vector": "pairing_read", "text": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:127.0.0.1", "why": "the loopback", "result": "not_local"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"pong\"}", "valid": true, "why": "a message"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1046,\"cause\":\"arrived\",\"tech\":\"B\",\"uid\":\"1A 2B 3C 4D\",\"atr\":\"3B 88 80 01 A1 23 45 67 00 81 71 00 59\",\"application_data\":\"A1 23 45 67\",\"protocol_info\":\"00 81 71\",\"max_command\":65279,\"extended\":true,\"hi_layer_response\":\"A1 23\"}", "valid": true, "why": "a type B card's higher-layer response"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1046,\"cause\":\"arrived\",\"tech\":\"B\",\"uid\":\"1A 2B 3C 4D\",\"atr\":\"3B 88 80 01 A1 23 45 67 00 81 71 00 59\",\"application_data\":\"A1 23 45 67\",\"protocol_info\":\"00 81 71\",\"max_command\":65279,\"extended\":true,\"hi_layer_response\":\"\"}", "valid": false, "why": "an empty higher-layer response: the phone leaves the field out"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1046,\"cause\":\"arrived\",\"tech\":\"B\",\"uid\":\"1A 2B 3C 4D\",\"atr\":\"3B 88 80 01 A1 23 45 67 00 81 71 00 59\",\"application_data\":\"A1 23 45 67\",\"protocol_info\":\"00 81 71\",\"max_command\":65279,\"extended\":true,\"hi_layer_response\":null}", "valid": false, "why": "a higher-layer response null"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1046,\"cause\":\"arrived\",\"tech\":\"B\",\"uid\":\"1A 2B 3C 4D\",\"atr\":\"3B 88 80 01 A1 23 45 67 00 81 71 00 59\",\"application_data\":\"A1 23 45 67\",\"protocol_info\":\"00 81 71\",\"max_command\":65279,\"extended\":true,\"hi_layer_response\":\"a1 23\"}", "valid": false, "why": "a higher-layer response in lower case"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1046,\"cause\":\"arrived\",\"tech\":\"A\",\"uid\":\"08 A1 23 45\",\"atr\":\"3B 84 80 01 41 50 44 55 05\",\"historical\":\"41 50 44 55\",\"atqa\":\"04 00\",\"sak\":\"20\",\"max_command\":65279,\"extended\":true,\"hi_layer_response\":\"A1 23\"}", "valid": true, "why": "a higher-layer response on a type A card, which doesn't apply: ignored"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"mifare_ultralight\"]}", "valid": true, "why": "a memory card with the class Android offers for it"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1046,\"cause\":\"arrived\",\"tech\":\"A\",\"uid\":\"08 A1 23 45\",\"atr\":\"3B 84 80 01 41 50 44 55 05\",\"historical\":\"41 50 44 55\",\"atqa\":\"04 00\",\"sak\":\"20\",\"max_command\":65279,\"extended\":true,\"storage_classes\":[\"mifare_classic\"]}", "valid": true, "why": "a card that takes APDUs, with a storage class too"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"mifare_classic\",\"later_class_2\"]}", "valid": true, "why": "a storage class this end doesn't know: ignored, as the list is open"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[]}", "valid": false, "why": "no storage class: the phone leaves the field out"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":\"mifare_classic\"}", "valid": false, "why": "storage classes as a string, not an array"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"mifare_classic\",\"mifare_classic\"]}", "valid": false, "why": "a storage class given twice"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"Mifare Classic\"]}", "valid": false, "why": "a storage class that isn't a word's form"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"ccccccccccccccccccccccccccccccccc\"]}", "valid": false, "why": "a storage class of 33 characters"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"c0\",\"c1\",\"c2\",\"c3\",\"c4\",\"c5\",\"c6\",\"c7\",\"c8\"]}", "valid": false, "why": "nine storage classes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"c0\",\"c1\",\"c2\",\"c3\",\"c4\",\"c5\",\"c6\",\"c7\"]}", "valid": true, "why": "eight storage classes, the most"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"cccccccccccccccccccccccccccccccc\"]}", "valid": true, "why": "a storage class of 32 characters, the longest"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"later_class_2\",\"later_class_2\"]}", "valid": false, "why": "a storage class this end doesn't know, given twice"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[\"mifare_classic\",\"\"]}", "valid": false, "why": "an empty storage class"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":[1]}", "valid": false, "why": "a storage class that is a number"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1046,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"storage_classes\":null}", "valid": false, "why": "storage classes null"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1042,\"tech\":\"F\",\"uid\":\"F0 41 A1 23 45 67 89 AB\",\"pmm\":\"A1 23 45 67 89 AB CD EF\",\"system_code\":\"A1 23\"}", "valid": true, "why": "an NFC-F card, other"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1043,\"tech\":\"V\",\"uid\":\"A1 23 45 67 89 AB 41 F0\",\"dsfid\":\"00\",\"response_flags\":\"00\"}", "valid": true, "why": "an NFC-V card, other"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1042,\"tech\":\"F\",\"uid\":\"F0 41 A1 23 45 67 89 AB\",\"pmm\":\"A1 23 45 67 89 AB CD EF\",\"system_code\":\"A1 23\"}", "valid": false, "why": "an NFC-F card in: version 1 has F and V cards other only"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1042,\"tech\":\"F\",\"uid\":\"F0 41 A1 23 45 67 89\",\"pmm\":\"A1 23 45 67 89 AB CD EF\",\"system_code\":\"A1 23\"}", "valid": false, "why": "an IDm of 7 bytes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1042,\"tech\":\"F\",\"uid\":\"F0 41 A1 23 45 67 89 AB\",\"pmm\":\"A1 23 45 67 89 AB CD EF\",\"system_code\":\"A1 23 45\"}", "valid": false, "why": "a system code of 3 bytes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1042,\"tech\":\"F\",\"uid\":\"F0 41 A1 23 45 67 89 AB\",\"system_code\":\"A1 23\"}", "valid": false, "why": "an NFC-F card without its PMm"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1043,\"tech\":\"V\",\"uid\":\"A1 23 45 67 89 AB 41 F0\",\"dsfid\":\"00 01\",\"response_flags\":\"00\"}", "valid": false, "why": "a DSFID of 2 bytes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1043,\"tech\":\"V\",\"uid\":\"A1 23 45 67 89 AB 41\",\"dsfid\":\"00\",\"response_flags\":\"00\"}", "valid": false, "why": "an NFC-V UID of 7 bytes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1043,\"tech\":\"V\",\"uid\":\"A1 23 45 67 89 AB 41 F0\",\"response_flags\":\"00\"}", "valid": false, "why": "an NFC-V card without its DSFID"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1043,\"tech\":\"V\",\"uid\":\"A1 23 45 67 89 AB 41 F0\",\"dsfid\":\"00\"}", "valid": false, "why": "an NFC-V card without its response flags"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1044,\"tech\":\"C\",\"uid\":\"A1 23 45 67\"}", "valid": false, "why": "a technology outside the list"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"other\",\"card\":1045,\"tech\":\"A\",\"uid\":\"08 B2 34 56\",\"atqa\":\"04 00\",\"sak\":\"00\",\"pmm\":\"A1 23 45 67 89 AB CD EF\"}", "valid": true, "why": "a type A card with an NFC-F field, which doesn't apply: ignored"}
+{"vector": "message", "from": "phone", "line": "{ \"type\" : \"pong\" }", "valid": true, "why": "spaces between tokens"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"pong\",\"later\":{\"a\":[1,2]}}", "valid": true, "why": "an unknown field, ignored"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"out\",\"card\":1041,\"atr\":\"3B\"}", "valid": true, "why": "a field that doesn't apply to the state, ignored"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":0}", "valid": true, "why": "an answer"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":9007199254740991}", "valid": true, "why": "the largest integer"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1041,\"cause\":\"arrived\",\"tech\":\"A\",\"uid\":\"08 A1 23 45\",\"atr\":\"3B 84 80 01 41 50 44 55 05\",\"historical\":\"41 50 44 55\",\"atqa\":\"04 00\",\"sak\":\"20\",\"max_command\":65279,\"extended\":true}", "valid": true, "why": "a card"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel 6\"}", "valid": true, "why": "a hello"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}", "valid": true, "why": "a device name of 40 characters"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel 6\",\"max_command\":65279,\"extended\":true}", "valid": true, "why": "a hello with the phone's limits"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel 6\",\"max_command\":65279}", "valid": false, "why": "one limit without the other"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel 6\",\"max_command\":65545,\"extended\":true}", "valid": false, "why": "max_command over 65,544"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"ping\"}", "valid": true, "why": "a ping"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04 00\",\"timeout\":5000,\"show\":{\"name\":\"SELECT\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": true, "why": "a command"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04 00\",\"timeout\":5000,\"show\":{\"name\":\"SELECT\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":0}}", "valid": true, "why": "exchange 0: the window numbers its entries from 0"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04 00\",\"timeout\":5000,\"show\":{\"name\":\"SELECT\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":-1}}", "valid": false, "why": "a negative exchange"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 CA DF 20 00\",\"timeout\":10000,\"reading\":true,\"show\":{\"name\":\"GET DATA\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": true, "why": "a reading command (§6.2)"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 CA DF 20 00\",\"timeout\":10000,\"reading\":false,\"show\":{\"name\":\"GET DATA\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": true, "why": "reading false, taken as absent"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 CA DF 20 00\",\"timeout\":10000,\"reading\":\"yes\",\"show\":{\"name\":\"GET DATA\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": false, "why": "reading that isn't a Boolean"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"timeout\",\"us\":1568000,\"nfc_timeout\":1566}", "valid": true, "why": "a time out with the NFC timeout the phone bounded (§9.3)"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"timeout\",\"us\":1568000,\"nfc_timeout\":0}", "valid": false, "why": "an nfc_timeout of 0"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"timeout\",\"us\":1568000,\"nfc_timeout\":\"1566\"}", "valid": false, "why": "an nfc_timeout written as a string"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"failed\",\"us\":42000,\"nfc_timeout\":\"x\"}", "valid": true, "why": "an nfc_timeout on a failed, a field that doesn't apply there: ignored, whatever its value (§5.1, §9.3)"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"pong\",\"type\":\"pong\"}", "valid": false, "why": "a duplicate key"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"bogus\"}", "valid": false, "why": "an unknown type"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"ping\"}", "valid": false, "why": "a message from the wrong end"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"pong\"}", "valid": false, "why": "a message from the wrong end"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"reader\"}", "valid": false, "why": "a required field missing"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"reader\",\"state\":\"sleeping\"}", "valid": false, "why": "a word outside the list"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"reader\",\"state\":null}", "valid": false, "why": "null"}
+{"vector": "message", "from": "phone", "line": "[{\"type\":\"pong\"}]", "valid": false, "why": "not an object"}
+{"vector": "message", "from": "phone", "line": "\"pong\"", "valid": false, "why": "not an object"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"9\",\"us\":0}", "valid": false, "why": "an odd number of hex digits"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 0G\",\"us\":0}", "valid": false, "why": "not hex"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00 \",\"us\":0}", "valid": false, "why": "a trailing space in bytes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"9000\",\"us\":0}", "valid": false, "why": "bytes without spaces"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90\",\"us\":0}", "valid": false, "why": "an answer of 1 byte"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"\",\"us\":0}", "valid": false, "why": "an empty answer"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":-1}", "valid": false, "why": "a negative integer"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":1.5}", "valid": false, "why": "a fraction"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":1e3}", "valid": false, "why": "an exponent"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":1.0}", "valid": false, "why": "a fraction part, even of zero"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":\"18\"}", "valid": false, "why": "a number as a string"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"response\",\"id\":1,\"outcome\":\"ok\",\"answer\":\"90 00\",\"us\":9007199254740992}", "valid": false, "why": "an integer over 2^53 - 1"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1041,\"cause\":\"arrived\",\"tech\":\"A\",\"uid\":\"08 A1 23 45\",\"atr\":\"3B 84 80 01 41 50 44 55 05\",\"historical\":\"41 50 44 55\",\"atqa\":\"04 00\",\"sak\":\"20\",\"max_command\":0,\"extended\":true}", "valid": false, "why": "max_command of 0"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"card\",\"state\":\"in\",\"card\":1041,\"cause\":\"arrived\",\"tech\":\"A\",\"uid\":\"08 A1 23 45\",\"atr\":\"3B 84 80 01 41 50 44 55 05\",\"historical\":\"41 50 44 55\",\"atqa\":\"04 00\",\"sak\":\"20\",\"max_command\":9223372036854775807,\"extended\":true}", "valid": false, "why": "max_command of 2^63 - 1"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[],\"app\":\"0.1.0\",\"device\":\"Pixel 6\"}", "valid": false, "why": "no version"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[0],\"app\":\"0.1.0\",\"device\":\"Pixel 6\"}", "valid": false, "why": "version 0"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}", "valid": false, "why": "a device name of 41 characters"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱\"}", "valid": true, "why": "a device name of 40 characters outside the BMP: 40 code points, 80 UTF-16 units"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\\uD83D\\uDCF1\"}", "valid": true, "why": "the same, written as escaped surrogate pairs"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱\"}", "valid": false, "why": "a device name of 41 characters outside the BMP"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel \\uD800 6\"}", "valid": false, "why": "an escaped lone high surrogate"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel 6\\uDCF1\"}", "valid": false, "why": "an escaped lone low surrogate"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel 6\\uDCF1\\uD83D\"}", "valid": false, "why": "an escaped pair in the wrong order"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"pong\",\"later\":{\"a\":1,\"a\":2}}", "valid": false, "why": "a duplicate key in a nested object, an unknown field's"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04 00\",\"timeout\":5000,\"show\":{\"name\":\"SELECT\",\"name\":\"VERIFY\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": false, "why": "a duplicate key in show"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04 00\",\"timeout\":5000,\"show\":{\"name\":{\"text\":\"SELECT\"},\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": false, "why": "an object where text belongs"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04 00\",\"timeout\":0,\"show\":{\"name\":\"SELECT\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": false, "why": "a timeout of 0"}
+{"vector": "message", "from": "pc", "line": "{\"type\":\"command\",\"id\":1,\"card\":1041,\"apdu\":\"00 A4 04\",\"timeout\":5000,\"show\":{\"name\":\"\",\"reads\":true,\"from\":\"person\",\"approved\":false,\"exchange\":1}}", "valid": false, "why": "a command of 3 bytes"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel \\u٠٠٤١\"}", "valid": false, "why": "a \\u escape written with Arabic-Indic digits"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel \\u００４１\"}", "valid": false, "why": "a \\u escape written with fullwidth digits"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"hello\",\"versions\":[1],\"app\":\"0.1.0\",\"device\":\"Pixel \\u00ＡＦ\"}", "valid": false, "why": "a \\u escape written with fullwidth letters"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"pong\",\"later\":[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]}", "valid": true, "why": "16 levels: the object and 15 arrays"}
+{"vector": "message", "from": "phone", "line": "{\"type\":\"pong\",\"later\":[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]}", "valid": false, "may": true, "why": "17 levels: a receiver MAY take it as a protocol error"}
+{"vector": "message", "from": "phone", "line_hex": "7B 22 74 79 70 65 22 3A 22 72 65 61 64 65 72 22 2C 22 73 74 61 74 65 22 3A 22 72 65 61 64 79 22 2C 22 78 22 3A 22 FF 22 7D", "valid": false, "why": "bytes that aren't UTF-8"}
+{"vector": "message", "from": "phone", "line_hex": "7B 22 74 79 70 65 22 3A 22 72 65 61 64 65 72 22 2C 22 73 74 61 74 65 22 3A 22 72 65 61 64 79 22 2C 22 78 22 3A 22 ED A0 80 22 7D", "valid": false, "why": "an encoded surrogate, U+D800"}
+{"vector": "message", "from": "phone", "line_hex": "7B 22 74 79 70 65 22 3A 22 72 65 61 64 65 72 22 2C 22 73 74 61 74 65 22 3A 22 72 65 61 64 79 22 2C 22 78 22 3A 22 C0 AF 22 7D", "valid": false, "why": "an overlong form of /"}
+{"vector": "message", "from": "phone", "line_hex": "7B 22 74 79 70 65 22 3A 22 72 65 61 64 65 72 22 2C 22 73 74 61 74 65 22 3A 22 72 65 61 64 79 22 2C 22 78 22 3A 22 F4 90 80 80 22 7D", "valid": false, "why": "a value past U+10FFFF"}
+{"vector": "message", "from": "phone", "line_hex": "7B 22 74 79 70 65 22 3A 22 72 65 61 64 65 72 22 2C 22 73 74 61 74 65 22 3A 22 72 65 61 64 79 22 2C 22 78 22 3A 22 E2 82 22 7D", "valid": false, "why": "a sequence cut short"}
+{"vector": "message", "from": "phone", "line_hex": "EF BB BF 7B 22 74 79 70 65 22 3A 22 70 6F 6E 67 22 7D", "valid": false, "why": "a byte order mark"}
+{"vector": "outcome", "request": "command", "outcome": "ok", "scard": null}
+{"vector": "outcome", "request": "command", "outcome": "lost", "scard": "SCARD_W_REMOVED_CARD"}
+{"vector": "outcome", "request": "command", "outcome": "timeout", "scard": "SCARD_E_TIMEOUT"}
+{"vector": "outcome", "request": "command", "outcome": "failed", "scard": "SCARD_E_COMM_DATA_LOST"}
+{"vector": "outcome", "request": "command", "outcome": "stale", "scard": "SCARD_W_REMOVED_CARD"}
+{"vector": "outcome", "request": "command", "outcome": "no_card", "scard": "SCARD_W_REMOVED_CARD"}
+{"vector": "outcome", "request": "command", "outcome": "too_long", "scard": "SCARD_E_INVALID_PARAMETER"}
+{"vector": "outcome", "request": "command", "outcome": "cancelled", "scard": "SCARD_E_CANCELLED"}
+{"vector": "outcome", "request": "command", "outcome": "interrupted", "scard": "SCARD_E_CANCELLED"}
+{"vector": "outcome", "request": "command", "outcome": "nfc_stuck", "scard": "SCARD_E_READER_UNAVAILABLE"}
+{"vector": "outcome", "request": "reset", "outcome": "ok", "scard": null}
+{"vector": "outcome", "request": "reset", "outcome": "no_card", "scard": "SCARD_E_NO_SMARTCARD"}
+{"vector": "outcome", "request": "reset", "outcome": "stale", "scard": "SCARD_W_REMOVED_CARD"}
+{"vector": "outcome", "request": "reset", "outcome": "nfc_stuck", "scard": "SCARD_E_READER_UNAVAILABLE"}

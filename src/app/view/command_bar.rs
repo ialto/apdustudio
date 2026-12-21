@@ -19,7 +19,11 @@ impl ApduStudio {
                 !self.running,
                 egui::TextEdit::singleline(&mut self.command_text)
                     .font(TextStyle::Monospace)
-                    .hint_text("APDU in hex, e.g. 00 A4 04 00 06 F04150445501")
+                    // As typed: monospace, a byte a group.
+                    .hint_text(
+                        RichText::new("APDU in hex, e.g. 00 A4 04 00 06 F0 41 50 44 55 01")
+                            .monospace(),
+                    )
                     .desired_width((ui.available_width() - buttons_w).max(200.0)),
             );
             if te.changed() {
@@ -63,7 +67,8 @@ impl ApduStudio {
             }
         });
         ui.add_space(3.0);
-        ui.horizontal(|ui| {
+        let bounds = ui.max_rect();
+        let row = ui.horizontal(|ui| {
             ui.label(RichText::new("CCID escape").color(p.weak));
             ui.add_enabled(
                 idle && connected,
@@ -105,9 +110,13 @@ impl ApduStudio {
             {
                 self.choose_log_file();
             }
-            ui.label(RichText::new(self.log_path.display().to_string()).color(p.weak))
-                .on_hover_text("Where Start log writes");
+            // Cut from the left: the file's name tells logs apart.
+            let path = self.log_path.display().to_string();
+            let shown = left_elided(ui, &path, ui.available_width(), TextStyle::Body);
+            ui.label(RichText::new(shown).color(p.weak))
+                .on_hover_text(format!("Where Start log writes: {path}"));
         });
+        self.check_fit("the escape and log row", bounds, row.response.rect);
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             let busy = self.worker.busy() || self.running;
@@ -115,12 +124,28 @@ impl ApduStudio {
                 dot(ui, p.accent);
             }
             self.agent_bar(ui);
-            ui.add(
-                egui::Label::new(RichText::new(self.status.replace('\n', " ")).color(p.weak))
-                    .truncate(),
-            )
-            .on_hover_text(self.status.as_str());
+            let shown = self.status_shown(ui);
+            ui.add(egui::Label::new(RichText::new(shown).color(p.weak)).truncate())
+                .on_hover_text(self.status.as_str());
         });
+    }
+
+    /// The status line's text in the room it has. A long message the exchanges hold whole shows
+    /// its first sentence and where the rest is: cut at the edge, it lost its end, what to do.
+    pub(in crate::app) fn status_shown(&self, ui: &Ui) -> String {
+        let full = self.status.replace('\n', " ");
+        let room = ui.available_width();
+        if crate::app::widgets::text_width(ui, full.as_str(), TextStyle::Body) <= room {
+            return full;
+        }
+        let in_exchanges =
+            self.transcript.entries().rev().take(20).any(
+                |e| matches!(&e.body, Body::Note { text, .. } if text.replace('\n', " ") == full),
+            );
+        match full.find(". ") {
+            Some(end) if in_exchanges => format!("{} (see the exchanges)", &full[..=end]),
+            _ => full,
+        }
     }
 
     /// The command line's mode: an APDU, or JavaScript (the console).
@@ -175,7 +200,10 @@ impl ApduStudio {
                 .id(id)
                 .font(TextStyle::Monospace)
                 .desired_rows(1)
-                .hint_text("JavaScript, e.g. reader().send(\"00 84 00 00 08\").data")
+                .hint_text(
+                    RichText::new("JavaScript, e.g. reader().send(\"00 84 00 00 08\").data")
+                        .monospace(),
+                )
                 .desired_width((ui.available_width() - buttons_w).max(200.0)),
         );
         let eval = ui

@@ -12,8 +12,10 @@ pub(super) enum Block {
     H(&'static str),
     /// A bulleted list.
     List(&'static [&'static str]),
-    /// Two columns: a name (shown in monospace) and what it means.
+    /// Two columns: what is typed (shown in monospace) and what it means.
     Rows(&'static [(&'static str, &'static str)]),
+    /// Two columns: a part of the window, a key or a system, and what it means.
+    Names(&'static [(&'static str, &'static str)]),
     /// An example, in monospace, with a Copy button.
     Code(&'static str),
     /// The MCP server's task prompts, filled with their defaults, each with a Copy button.
@@ -49,7 +51,7 @@ impl Topic {
                         s.push('\n');
                     }
                 }
-                Block::Rows(rows) => {
+                Block::Rows(rows) | Block::Names(rows) => {
                     for (a, b) in *rows {
                         s.push_str(a);
                         s.push(' ');
@@ -72,11 +74,12 @@ impl Topic {
 }
 
 use crate::app::dialogs::Dialog;
-use crate::app::widgets::{app_icon, copy_button, Palette};
+use crate::app::widgets::{app_icon, copy_button, text_width, Palette};
 use crate::app::{build_label, ApduStudio, APP_NAME, APP_VERSION};
 use crate::mcp::prompts::PROMPTS;
-use egui::{Align, Layout, RichText, Sense, Stroke, Ui, Vec2};
-use Block::{Code, List, Prompts, Rows, H, P};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align, Layout, RichText, Sense, Stroke, TextStyle, Ui, Vec2};
+use Block::{Code, List, Names, Prompts, Rows, H, P};
 
 /// The help window's state: open on a topic, with the search text.
 #[derive(Default)]
@@ -104,7 +107,8 @@ impl ApduStudio {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([780.0, 540.0])
+            // As tall as the list of topics; the screen bounds it.
+            .default_size([780.0, 600.0])
             .min_size([520.0, 300.0])
             .show(ctx, |ui| about = help_ui(ui, help));
         self.help.open &= open;
@@ -155,6 +159,8 @@ fn help_ui(ui: &mut Ui, help: &mut HelpState) -> bool {
                     .desired_width(f32::INFINITY),
             );
             ui.add_space(4.0);
+            // A bar that shows whenever the topics don't all fit, not only under the pointer.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical()
                 .id_salt("help_list")
                 .show(ui, |ui| {
@@ -191,7 +197,7 @@ fn help_ui(ui: &mut Ui, help: &mut HelpState) -> bool {
 pub(super) fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
     match b {
         P(text) => {
-            ui.add(egui::Label::new(*text).wrap());
+            ui.add(egui::Label::new(prose(ui, text)).wrap());
             ui.add_space(4.0);
         }
         H(text) => {
@@ -202,28 +208,13 @@ pub(super) fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
             for item in *items {
                 ui.horizontal_top(|ui| {
                     ui.label(RichText::new("•").color(p.weak));
-                    ui.add(egui::Label::new(*item).wrap());
+                    ui.add(egui::Label::new(prose(ui, item)).wrap());
                 });
             }
             ui.add_space(4.0);
         }
-        Rows(rows) => {
-            for (name, what) in *rows {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(150.0, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(150.0);
-                            ui.add(egui::Label::new(RichText::new(*name).monospace()).wrap());
-                        },
-                    );
-                    ui.add(egui::Label::new(*what).wrap());
-                });
-                ui.add_space(2.0);
-            }
-            ui.add_space(4.0);
-        }
+        Rows(rows) => rows_ui(ui, rows, true),
+        Names(rows) => rows_ui(ui, rows, false),
         Code(text) => {
             copyable(ui, p, text, RichText::new(*text).monospace());
             ui.add_space(4.0);
@@ -241,6 +232,112 @@ pub(super) fn block_ui(ui: &mut Ui, b: &Block, p: &Palette) {
             }
         }
     }
+}
+
+/// Two columns: the names, as wide as the widest, unless it takes more than 40% of the width,
+/// then what each means (at 150 pt, long options ran into their meaning). What is typed is in
+/// monospace, the parts of the window aren't.
+fn rows_ui(ui: &mut Ui, rows: &[(&str, &str)], typed: bool) {
+    let name = |n: &str| {
+        if typed {
+            RichText::new(n).monospace()
+        } else {
+            RichText::new(n)
+        }
+    };
+    let widest = rows
+        .iter()
+        .map(|(n, _)| text_width(ui, name(n), TextStyle::Body))
+        .fold(0.0, f32::max);
+    let w = widest
+        .min(ui.available_width() * 0.4)
+        .max(widest.min(100.0))
+        .ceil();
+    for (n, what) in rows {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                ui.add(egui::Label::new(name(n)).wrap());
+            });
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(prose(ui, what)).wrap());
+        });
+        ui.add_space(2.0);
+    }
+    ui.add_space(4.0);
+}
+
+/// `text` laid out as prose, what is typed in it in monospace (`code_spans`).
+fn prose(ui: &Ui, text: &str) -> LayoutJob {
+    let body = TextStyle::Body.resolve(ui.style());
+    let mono = TextStyle::Monospace.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let mut job = LayoutJob::default();
+    for (piece, code) in code_spans(text) {
+        let font = if code { mono.clone() } else { body.clone() };
+        job.append(piece, 0.0, TextFormat::simple(font, color));
+    }
+    job
+}
+
+/// The files' endings that make a word a file's name.
+const FILE_ENDINGS: [&str; 6] = [".json", ".ts", ".apdu", ".js", ".toml", ".log"];
+
+/// The words after `apdustudio-cli` that name what it does.
+const SUBCOMMANDS: [&str; 7] = ["init", "mcp", "phone", "pair", "readers", "run", "send"];
+
+/// Other programs the help names, typed as they are.
+const PROGRAMS: [&str; 1] = ["pcscd"];
+
+/// `text` in pieces, each with whether it is typed: an option (`--demo`), a file's name
+/// (`apdustudio.json`, `.apdu`), a function (`reader()`), a terminal command
+/// (`apdustudio-cli init`, `pcscd`). The punctuation around a word stays prose.
+fn code_spans(text: &str) -> Vec<(&str, bool)> {
+    let mut out: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    let mut add = |range: std::ops::Range<usize>, code: bool| {
+        if range.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some((last, c)) if *c == code && last.end == range.start => last.end = range.end,
+            _ => out.push((range, code)),
+        }
+    };
+    let mut at = 0;
+    let mut after_cli = false;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end();
+        let lead = word.len() - word.trim_start_matches(['(', '"', '\'']).len();
+        let mut core = &word[lead..];
+        loop {
+            let t = core.trim_end_matches([',', '.', ';', ':', '!', '?', '"', '\'']);
+            let t = match t.strip_suffix(')') {
+                Some(s) if t.matches('(').count() < t.matches(')').count() => s,
+                _ => t,
+            };
+            if t.len() == core.len() {
+                break;
+            }
+            core = t;
+        }
+        let option = core
+            .strip_prefix("--")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()));
+        let file = core.len() > 3 && FILE_ENDINGS.iter().any(|e| core.ends_with(e));
+        let call = core.starts_with(|c: char| c.is_ascii_alphabetic() || c == '.')
+            && core.contains('(')
+            && core.ends_with(')');
+        let cli = core == "apdustudio-cli"
+            || PROGRAMS.contains(&core)
+            || (after_cli && SUBCOMMANDS.contains(&core));
+        let end = lead + core.len();
+        add(at..at + lead, false);
+        add(at + lead..at + end, option || file || call || cli);
+        add(at + end..at + piece.len(), false);
+        after_cli = cli && end == word.len();
+        at += piece.len();
+    }
+    out.into_iter().map(|(r, c)| (&text[r], c)).collect()
 }
 
 /// Text in a frame, selectable, with a Copy button at its right that copies `text`.
@@ -322,6 +419,40 @@ mod tests {
         ] {
             assert!(all.contains(&said), "the help doesn't say \"{said}\"");
         }
+    }
+
+    /// What is typed in the prose is found: options, files' names, functions, terminal
+    /// commands; the punctuation around them, a lone "--", and the words after a command stay
+    /// prose.
+    #[test]
+    fn what_is_typed_in_the_prose_is_found() {
+        let code = |text: &'static str| -> Vec<&'static str> {
+            let spans = code_spans(text);
+            assert_eq!(spans.iter().map(|(s, _)| *s).collect::<String>(), text);
+            spans
+                .into_iter()
+                .filter(|(_, c)| *c)
+                .map(|(s, _)| s)
+                .collect()
+        };
+        assert_eq!(
+            code("Open it with --demo, or apdustudio-cli init writes apdustudio.d.ts."),
+            ["--demo", "apdustudio-cli", "init", "apdustudio.d.ts"]
+        );
+        assert_eq!(
+            code("reader() and reader(\"sam\"), in a script (.apdu) or (see expect())."),
+            ["reader()", "reader(\"sam\")", ".apdu", "expect()"]
+        );
+        assert_eq!(
+            code("apdustudio-cli phone pair shows a code"),
+            ["apdustudio-cli", "phone", "pair"]
+        );
+        assert_eq!(
+            code("pcscd --version with pcsc-lite"),
+            ["pcscd", "--version"]
+        );
+        assert!(code("a -- b, the readers run").is_empty());
+        assert!(code("A plain sentence (with words).").is_empty());
     }
 
     /// The help names the options and keys the program reads; a renamed one must be renamed here.

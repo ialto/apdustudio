@@ -75,9 +75,12 @@ impl Readers {
                 share: self.first.share,
                 proto: self.first.proto,
             };
-            let link = system
-                .connect(name, conn.share, conn.proto)
-                .map_err(|e| format!("{alias} ({name}): {}", card::error_text(e)))?;
+            let link = system.connect(name, conn.share, conn.proto).map_err(|e| {
+                format!(
+                    "{alias} ({name}): {}",
+                    card::connect_error_text(system, name, e)
+                )
+            })?;
             self.extras.push(Extra {
                 alias: alias.clone(),
                 conn,
@@ -162,16 +165,19 @@ impl Readers {
             Which::First => &mut *first,
             Which::Extra(i) => &mut self.extras[i].link,
         };
-        let failed = |e| format!("{name}: {}", card::error_text(e));
+        // In the connection's words, or the system's: a phone's reader says what to do.
+        let failed = |text: String| format!("{name}: {text}");
         match slot {
             Some(link) => link
                 .reconnect(share, proto, how.disposition)
-                .map_err(failed)?,
+                .map_err(|e| failed(card::link_error_text(link.as_ref(), e)))?,
             None => {
-                let mut link = system.connect(&name, share, proto).map_err(failed)?;
+                let mut link = system
+                    .connect(&name, share, proto)
+                    .map_err(|e| failed(card::connect_error_text(system, &name, e)))?;
                 if how.disposition != Disp::Leave {
                     link.reconnect(share, proto, how.disposition)
-                        .map_err(failed)?;
+                        .map_err(|e| failed(card::link_error_text(link.as_ref(), e)))?;
                 }
                 *slot = Some(link);
             }
@@ -198,8 +204,9 @@ impl Readers {
             return Ok(());
         };
         link.disconnect(disp).map_err(|(link, e)| {
+            let text = card::link_error_text(link.as_ref(), e);
             *slot = Some(link);
-            format!("{name}: {}", card::error_text(e))
+            format!("{name}: {text}")
         })
     }
 
@@ -208,12 +215,12 @@ impl Readers {
         let mut failed = Vec::new();
         for e in self.extras.drain(..) {
             if let Some(link) = e.link {
-                if let Err((_, err)) = link.disconnect(disp) {
+                if let Err((link, err)) = link.disconnect(disp) {
                     failed.push(format!(
                         "{} ({}): {}",
                         e.alias,
                         e.conn.name,
-                        card::error_text(err)
+                        card::link_error_text(link.as_ref(), err)
                     ));
                 }
             }

@@ -1,0 +1,12 @@
+{"transcript": "pair-replaced-while-asking", "about": "The person opens a new pairing while the window asks about a phone: the old pairing ends, its question is withdrawn, and the phone is told refused.", "protocol": 1, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [], "pairing_token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [], "next_card": 1041, "card": null, "limits": null}}}
+{"event": "pc.person.pair", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B", "shown": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "phone.scan", "code": "APDUSTUDIO-PAIR:1:7816:3C7A19E2058B41D60F9327AE5C18F46B:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"event": "phone.expect", "shows": "C145 444E A191 87A5"}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "pair", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}}
+{"event": "pc.expect", "asks": {"device": "Pixel 6", "comparison": "C145 444E A191 87A5"}}
+{"event": "pc.person.pair", "token": "5E 21 C8 0D 74 B3 19 A6 E2 4F 08 9B 31 D7 6C A0", "shown": "APDUSTUDIO-PAIR:1:7816:5E21C80D74B319A6E24F089B31D76CA0:90D4B36DAAF379104E31811387A31D458992A63772E962F9509580E7635018CC:192.168.1.20+10.0.0.5"}
+{"pc": {"type": "error", "code": "refused", "text": "A new pairing replaced this one in ApduStudio."}}
+{"event": "closed", "by": "pc"}
+{"event": "pc.expect", "paired": false}
+{"event": "phone.expect", "told": "refused", "paired": false}

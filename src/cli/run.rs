@@ -126,7 +126,7 @@ pub(super) fn connect(
     let name = pick_reader(&readers, wanted)?;
     let link = system
         .connect(&name, a.share, a.proto)
-        .map_err(|e| format!("{name}: {}", card::error_text(e)))?;
+        .map_err(|e| format!("{name}: {}", card::connect_error_text(&*system, &name, e)))?;
     let atr = link.status().ok().map(|s| s.atr);
     Ok(Connected {
         name,
@@ -361,6 +361,11 @@ pub(super) fn run(a: &RunArgs, open: &SystemOpener, out: &mut dyn Write) -> Resu
     ran
 }
 
+/// The time a command has at most: the run's time limit or an agent's, the shorter (`Run::within`).
+fn within(a: &RunArgs) -> Option<Duration> {
+    a.timeout.into_iter().chain(a.limit).min()
+}
+
 /// Runs `f`; with `--timeout`, a command the reader doesn't answer is given up once the run
 /// passes its time limit (`reader::stall`).
 fn within_time<T>(a: &RunArgs, f: impl FnOnce() -> T) -> T {
@@ -378,15 +383,17 @@ pub(super) const CANCELLED: &str =
     "Stopped: the agent's call was cancelled, or passed its time limit.";
 
 /// Runs the `.apdu` script `sc` on the card `c`; gives back the exit code (Err: it couldn't
-/// start), the service and the link. `cancel` stops it between two commands.
+/// start), the service and the link. An agent's run gives its cancel, which stops it between
+/// two commands, and how its guard lets each command go.
 pub(super) fn run_apdu_on(
     a: &RunArgs,
     sc: &scenario::Scenario,
     c: Connected,
     mut journal: Option<Journal>,
     out: &mut dyn Write,
-    cancel: Option<&Cancel>,
+    agent: Option<(&Cancel, Judge)>,
 ) -> (Result<u8, String>, Box<dyn CardSystem>, Box<dyn CardLink>) {
+    let (cancel, judge) = agent.unzip();
     announce(a, &c, out);
     let Connected {
         name,
@@ -414,6 +421,9 @@ pub(super) fn run_apdu_on(
     let mut decoding = Decoding::start(a, &name, atr.as_deref());
     let file = a.file.display().to_string();
     let (mut run, first) = Run::start(&file, a.iterations);
+    run.sent_as(a.origin, a.numbers.clone());
+    run.within(within(a));
+    run.judged_by(judge);
     let mut log = |text: &str| {
         if let Some(j) = journal.as_mut() {
             let _ = j.write(text);
@@ -434,6 +444,7 @@ pub(super) fn run_apdu_on(
             cmd.and_then(|c| c.expected.as_deref()),
             None,
             cmd.map(|c| (c.target, c.text.as_str())),
+            a.hosted,
         )
     };
     let summary = loop {
@@ -578,6 +589,7 @@ pub(super) fn run_js<'a, 'i>(
         journal,
         input,
         guard: None,
+        judge: None,
         cancel: None,
     };
     let (code, _, link) = within_time(a, || run_js_on(a, opts, c, lent, out, err));
@@ -604,11 +616,12 @@ pub(super) fn js_options(a: &RunArgs) -> Options {
 }
 
 /// What a JavaScript run uses beside its arguments: the log, the terminal to ask in, and for
-/// an agent's run (`mcp`) the guard on its commands and its cancel.
+/// an agent's run (`mcp`) the guard on its commands, how it lets each go, and its cancel.
 pub(super) struct Lent<'a, 'i> {
     pub(super) journal: Option<Journal>,
     pub(super) input: Option<&'a mut (dyn BufRead + 'i)>,
     pub(super) guard: Option<&'a Guard<'a>>,
+    pub(super) judge: Option<Judge>,
     pub(super) cancel: Option<&'a Cancel>,
 }
 
@@ -627,12 +640,16 @@ pub(super) fn run_js_on<'a, 'i>(
         mut journal,
         input,
         guard,
+        judge,
         cancel,
     } = lent;
     announce(a, &c, out);
     let file = a.file.display().to_string();
     let decoding = Decoding::start(a, &c.name, c.atr.as_deref());
-    let (session, first) = Session::start(&file, a.iterations, settings(a));
+    let (mut session, first) = Session::start(&file, a.iterations, settings(a));
+    session.sent_as(a.origin, a.numbers.clone());
+    session.within(within(a));
+    session.judged_by(judge);
     {
         let mut log = logger(&mut journal);
         log(&log_head(&c.name));
@@ -751,7 +768,11 @@ pub(super) fn open_log(p: &Path) -> Result<Journal, String> {
 
 /// Ends the connection; a failure is said, not fatal.
 pub(super) fn finish(link: Box<dyn CardLink>, disp: Disp, out: &mut dyn Write) {
-    if let Err((_, e)) = link.disconnect(disp) {
-        let _ = writeln!(out, "Disconnect: {}", card::error_text(e));
+    if let Err((link, e)) = link.disconnect(disp) {
+        let _ = writeln!(
+            out,
+            "Disconnect: {}",
+            card::link_error_text(link.as_ref(), e)
+        );
     }
 }

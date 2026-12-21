@@ -1,0 +1,14 @@
+{"transcript": "card-facts", "about": "The card's optional facts: a type B card with what it adds to its answer to ATTRIB; a type A card that takes APDUs, for which this phone offers Android's MIFARE Classic class too; a memory card for which it offers the MIFARE Ultralight class.", "protocol": 1, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}]}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [1], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": {"tech": "B", "uid": "1A 2B 3C 4D", "application_data": "A1 23 45 67", "protocol_info": "00 81 71", "iso_dep": true, "max_command": 65279, "extended": true, "hi_layer_response": "A1 23"}, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "hello", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}}
+{"pc": {"type": "hello", "version": 1, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}
+{"phone": {"type": "reader", "state": "ready"}}
+{"phone": {"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "B", "uid": "1A 2B 3C 4D", "atr": "3B 88 80 01 A1 23 45 67 00 81 71 00 59", "application_data": "A1 23 45 67", "protocol_info": "00 81 71", "max_command": 65279, "extended": true, "hi_layer_response": "A1 23"}}
+{"event": "phone.card.leaves"}
+{"phone": {"type": "card", "state": "out", "card": 1041}}
+{"event": "phone.card.arrives", "tech": "A", "uid": "08 A1 23 45", "atqa": "04 00", "sak": "20", "historical": "41 50 44 55", "iso_dep": true, "max_command": 65279, "extended": true, "storage_classes": ["mifare_classic"]}
+{"phone": {"type": "card", "state": "in", "card": 1042, "cause": "arrived", "tech": "A", "uid": "08 A1 23 45", "atr": "3B 84 80 01 41 50 44 55 05", "historical": "41 50 44 55", "atqa": "04 00", "sak": "20", "max_command": 65279, "extended": true, "storage_classes": ["mifare_classic"]}}
+{"event": "phone.card.leaves"}
+{"phone": {"type": "card", "state": "out", "card": 1042}}
+{"event": "phone.card.arrives", "tech": "A", "uid": "08 B2 34 56", "atqa": "04 00", "sak": "00", "iso_dep": false, "storage_classes": ["mifare_ultralight"]}
+{"phone": {"type": "card", "state": "other", "card": 1043, "tech": "A", "uid": "08 B2 34 56", "atqa": "04 00", "sak": "00", "storage_classes": ["mifare_ultralight"]}}

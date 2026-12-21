@@ -29,8 +29,10 @@ pub(super) struct Terminal<'a, 'i> {
     pub(super) guard: Option<&'a Guard<'a>>,
 }
 
-/// Says why a command may not go (`mcp`'s reading commands).
-pub(super) type Guard<'a> = dyn Fn(&Outgoing) -> Result<(), String> + 'a;
+/// Says why a command may not go (`mcp`'s reading commands); `to` says where it goes, asked
+/// only for a command that doesn't read.
+pub(super) type Guard<'a> =
+    dyn Fn(&Outgoing, &mut dyn FnMut() -> Option<mcp::Destination>) -> Result<(), String> + 'a;
 
 /// Writes to the log, if there is one.
 pub(super) fn logger(journal: &mut Option<Journal>) -> impl FnMut(&str) + '_ {
@@ -130,7 +132,7 @@ impl Terminal<'_, '_> {
             let _ = writeln!(self.err, "  {i}  {r}");
         }
         loop {
-            let _ = write!(self.err, "Reader of {alias} (its number or name): ");
+            let _ = write!(self.err, "Reader for \"{alias}\" (its number or name): ");
             let _ = self.err.flush();
             let mut line = String::new();
             match input.read_line(&mut line) {
@@ -220,13 +222,19 @@ impl Host for Terminal<'_, '_> {
     }
 
     fn send(&mut self, cmd: &Outgoing) -> Result<Exchange, String> {
+        let alias = cmd.reader.as_deref();
         if let Some(g) = self.guard {
-            if let Err(why) = g(cmd) {
+            let (readers, first) = (&mut self.readers, &mut self.link);
+            let mut to = || {
+                let reader = readers.name(alias).ok()?;
+                let link = readers.link(first, alias).ok()??;
+                Some(mcp::Destination::of(&reader, None, link))
+            };
+            if let Err(why) = g(cmd, &mut to) {
                 self.note(Note::Error, &why);
                 return Err(why);
             }
         }
-        let alias = cmd.reader.as_deref();
         let name = self.readers.name(alias)?;
         let link = self.readers.link(&mut self.link, alias)?;
         let (ex, done) = self.session.send(cmd, link, &mut logger(&mut self.journal));
@@ -239,6 +247,7 @@ impl Host for Terminal<'_, '_> {
                 cmd.expected.as_deref(),
                 cmd.plain.as_deref(),
                 None,
+                self.args.hosted,
             );
             let _ = writeln!(self.out, "{line}");
         }
