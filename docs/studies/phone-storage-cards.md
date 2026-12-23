@@ -1,6 +1,7 @@
 # Storage cards and FeliCa cards through the phone
 
-**Status:** decided on 2026-12-19; not implemented.
+**Status:** decided on 2026-12-19, READ BINARY and UPDATE BINARY for NFC-V cards on 2026-12-23;
+not implemented.
 
 Version 1 of the [phone link](../phone-link.md) serves cards that take APDUs (ISO-DEP, over
 NFC-A and NFC-B). The phone finds the others too, and reports them as `card` `other`: type A
@@ -23,9 +24,9 @@ keys and memory layouts are not described: the family is named to say what a car
 | Cards | Type A memory cards, NFC-B cards without ISO-DEP, NFC-F cards and NFC-V cards come `in`, as storage cards, in version 2 |
 | What ApduStudio sees | A reader with a card in it, whose ATR is the one PC/SC part 3 lays out for a contactless storage card: PC/SC's RID, a byte for the standard, two bytes for the card's name [S12] [S14] |
 | What crosses the link | APDUs still, as in version 1: no new kind of message for commands. The phone answers PC/SC part 3's class FF commands itself, as a reader's firmware does |
-| Reading and writing memory | READ BINARY and UPDATE BINARY (`FF B0`, `FF D6`) mapped onto Android's own `MifareUltralight` and `MifareClassic`, where Android offers them: Android builds the family's commands, the app writes none |
+| Reading and writing memory | READ BINARY and UPDATE BINARY (`FF B0`, `FF D6`) mapped onto Android's own `MifareUltralight` and `MifareClassic`, where Android offers them: Android builds the family's commands, the app writes none. For NFC-V cards, mapped by the app onto the block commands of ISO/IEC 15693-3, a standard's and no family's (see [NFC-V's memory](#nfc-vs-memory)) |
 | Keys | LOAD KEYS and GENERAL AUTHENTICATE (`FF 82`, `FF 86`) mapped onto `MifareClassic`'s authentication, on the phones whose Android offers it; keys kept in the phone's memory for the link only |
-| Everything else | PC/SC's transparent exchange (`FF C2 00 01`, part 3's supplement for contactless cards [S15]) carries a frame to `NfcA`, `NfcB`, `NfcF` or `NfcV` and its answer back, rather than a command of ApduStudio's own. The phone interprets nothing; a family's commands (FeliCa's, ISO/IEC 15693's, a memory card's) are built by JavaScript libraries. NFC-V cards go through it only: no READ BINARY of their blocks |
+| Everything else | PC/SC's transparent exchange (`FF C2 00 01`, part 3's supplement for contactless cards [S15]) carries a frame to `NfcA`, `NfcB`, `NfcF` or `NfcV` and its answer back, rather than a command of ApduStudio's own. The phone interprets nothing; a family's commands (FeliCa's, a memory card's, an NFC-V card's beyond reading and writing its blocks) are built by JavaScript libraries |
 | Card facts | What PC/SC hides and Android gives (the ATQA, SAK, ATQB's fields, PMm, system code, DSFID, response flags, a type B card's higher-layer response): shown and decoded in ApduStudio from phase 2, with version 1's `card` message; read by GET DATA (`FF CA`) with P1 `F0` to `F8`, ApduStudio's own values, in version 2 |
 | A frame's time | Android's own limit for the class, or the transparent exchange's timer object, never more than the command's `timeout`: a card that doesn't answer a frame costs a fraction of a second, not the 10 s an APDU may take |
 | The card's name | In the ATR, from Android's own classification (`MifareClassic`, `MifareUltralight`, NFC-F); `00 00` otherwise |
@@ -303,8 +304,8 @@ The phone looks at the classes Android lists for the tag, in this order:
    card's emulation beside its ISO-DEP side is served by APDUs). Part 3 forbids a reader to map
    APDUs for a card that understands them [S12].
 2. `MifareClassic` or `MifareUltralight`: a type A storage card whose memory Android reaches.
-3. `NfcA`, `NfcB`, `NfcF` or `NfcV` alone: a storage card reached by the transparent exchange
-   only.
+3. `NfcV`: a storage card whose memory the app reaches with ISO/IEC 15693-3's block commands.
+4. `NfcA`, `NfcB` or `NfcF` alone: a storage card reached by the transparent exchange only.
 
 Each comes as `card` `in`, with the fields version 1 gives `other` (§6.1 of the protocol), its
 ATR, and its limits. `tech` takes `F` and `V` for `in` too. Since `in` then no longer means
@@ -358,17 +359,17 @@ to `F8`, one per fact (see [Beyond PC/SC: the card's facts](#beyond-pcsc-the-car
 
 ### Class FF on a storage card
 
-| Command | `MifareUltralight` | `MifareClassic` | `NfcA`, `NfcB`, `NfcF`, `NfcV` alone |
-|---|---|---|---|
-| GET DATA | As above | As above | As above |
-| READ BINARY | P1-P2 a page. Le from 1 to 255: Le bytes from that page on, by as many `readPages` as needed, each giving 4 pages. Le `00`: 16 bytes, one `readPages`: part 3's "until the end" needs the memory's size, which this class doesn't give | P1-P2 a block: `readBlock`. Le `00` or 16: the block; Le from 1 to 15: its first Le bytes; more: `6C 10`. `69 82` if the phone hasn't authenticated the block's sector during this activation | `6A 81` |
-| UPDATE BINARY | P1-P2 a page, 4 bytes: `writePage`; other lengths `67 00` | P1-P2 a block, 16 bytes: `writeBlock`; `69 82` without the sector authenticated | `6A 81` |
-| LOAD KEYS | Card key, plain, volatile only; keys of 6 bytes, the length `MifareClassic` takes, numbers `00` to `0F`. A reader key `69 83`, encrypted `69 85`, non-volatile `69 87`, another length `69 89`, another number `69 88` | The same | The same |
-| GENERAL AUTHENTICATE | `6A 81` | `authenticateSectorWithKeyA` or `B`, by the key type, for the sector of the block given, with the key loaded under that number. Refused: `69 82`, security status not satisfied (part 3's table 3-14), as READ BINARY answers for a sector not authenticated; a block the card doesn't have: `65 81`; no key loaded under that number: `69 84`; a key type it doesn't know: `69 86` | `6A 81` |
-| TRANSPARENT EXCHANGE | Through `MifareUltralight.transceive`, raw NFC-A frames [S9] | `6A 81` (see below) | Through the card's class |
-| MANAGE SESSION | See [the pass-through](#the-pass-through) | The same | The same |
-| VERIFY, AUTHENTICATE (`FF 88`), INCREMENT / DECREMENT, SWITCH PROTOCOL, a vendor's command | `6A 81` | `6A 81` | `6A 81` |
-| A command of another class than FF | `68 00`, class not supported (part 3's table 3-7): the card takes no APDU | The same | The same |
+| Command | `MifareUltralight` | `MifareClassic` | `NfcV` | `NfcA`, `NfcB`, `NfcF` alone |
+|---|---|---|---|---|
+| GET DATA | As above | As above | As above | As above |
+| READ BINARY | P1-P2 a page. Le from 1 to 255: Le bytes from that page on, by as many `readPages` as needed, each giving 4 pages. Le `00`: 16 bytes, one `readPages`: part 3's "until the end" needs the memory's size, which this class doesn't give | P1-P2 a block: `readBlock`. Le `00` or 16: the block; Le from 1 to 15: its first Le bytes; more: `6C 10`. `69 82` if the phone hasn't authenticated the block's sector during this activation | P1-P2 a block. Le from 1 to 255: Le bytes from that block on, by as many blocks as needed. Le `00`: to the end of the memory, 256 bytes at most, as part 3 says | `6A 81` |
+| UPDATE BINARY | P1-P2 a page, 4 bytes: `writePage`; other lengths `67 00` | P1-P2 a block, 16 bytes: `writeBlock`; `69 82` without the sector authenticated | P1-P2 a block, as many bytes as the card's blocks have; other lengths `67 00` | `6A 81` |
+| LOAD KEYS | Card key, plain, volatile only; keys of 6 bytes, the length `MifareClassic` takes, numbers `00` to `0F`. A reader key `69 83`, encrypted `69 85`, non-volatile `69 87`, another length `69 89`, another number `69 88` | The same | The same | The same |
+| GENERAL AUTHENTICATE | `6A 81` | `authenticateSectorWithKeyA` or `B`, by the key type, for the sector of the block given, with the key loaded under that number. Refused: `69 82`, security status not satisfied (part 3's table 3-14), as READ BINARY answers for a sector not authenticated; a block the card doesn't have: `65 81`; no key loaded under that number: `69 84`; a key type it doesn't know: `69 86` | `6A 81` | `6A 81` |
+| TRANSPARENT EXCHANGE | Through `MifareUltralight.transceive`, raw NFC-A frames [S9] | `6A 81` (see below) | Through `NfcV.transceive` | Through the card's class |
+| MANAGE SESSION | See [the pass-through](#the-pass-through) | The same | The same | The same |
+| VERIFY, AUTHENTICATE (`FF 88`), INCREMENT / DECREMENT, SWITCH PROTOCOL, a vendor's command | `6A 81` | `6A 81` | `6A 81` | `6A 81` |
+| A command of another class than FF | `68 00`, class not supported (part 3's table 3-7): the card takes no APDU | The same | The same | The same |
 
 - **Errors.** What the phone knows it answers with part 3's status words, as above. When Android
   throws `IOException` with the card still there, the card may have refused the command with an
@@ -384,9 +385,70 @@ to `F8`, one per fact (see [Beyond PC/SC: the card's facts](#beyond-pcsc-the-car
   `increment(block, value)`.
 - **Durations.** A class FF command that reaches the card reports Android's call in `us`; one the
   phone answers alone reports 0, as in version 1.
-- **Time.** A command mapped onto `MifareUltralight` or `MifareClassic` keeps Android's own limit
-  for the class, as a frame does (see [the pass-through](#the-pass-through)), never more than
-  the command's `timeout`.
+- **Time.** A command mapped onto `MifareUltralight`, `MifareClassic` or `NfcV` keeps Android's
+  own limit for the class, as a frame does (see [the pass-through](#the-pass-through)), never
+  more than the command's `timeout`.
+
+### NFC-V's memory
+
+Part 3 counts ISO/IEC 15693 cards among its storage cards, asks every reader that serves them
+for READ BINARY and UPDATE BINARY, and has it map them onto the card's own commands
+(§3.2.2.1.1) [S12]. ISO/IEC 15693-3 defines those commands for every maker's cards, so the app
+follows two standards here and knows no family. What a card answers comes from two makers'
+public documents [S16] [S17]: the text of ISO/IEC 15693-3 itself wasn't read, and is to be
+before this is written, to check among others that the extended commands (`30`, `31`) and the
+error `15` below are the standard's.
+
+- **One block, one frame.** Read Single Block (`20`) and Write Single Block (`21`) carry the
+  block's number in one byte; from block 256 on, their extended forms (`30`, `31`) carry it in
+  two, least significant byte first [S16]. Reading several blocks takes as many frames: reading
+  them in one is another optional command, for a later version if the time measured asks for it.
+- **The request's flags are `22`**: the high data rate, and the card's UID in the frame, so that
+  no other card in the field answers. No option flag, so a block's answer is its flags, then its
+  data alone [S16].
+- **The size of a block** is what the card answers, its flags removed. Before the first write of
+  an activation, the phone reads the block to learn it: data of another length gets `67 00`, and
+  nothing is written. When that read fails (a block protected in read, for one), its status word
+  is the command's answer, and nothing is written either.
+- **The end of the memory** is the first block the card says it doesn't have (error `10` [S16]).
+  Le `00`: the bytes read, `90 00`. Le longer than what is left: the bytes read, `62 82`, end
+  reached before Le bytes. The first block itself: `6A 82`.
+- **Past block 255**, a card may not take the extended commands (error `01`), which alone doesn't
+  say where its memory ends: it may hold more, that these commands don't reach. The phone then
+  asks the card its number of blocks (Get System Information, `2B`, optional too), a byte that
+  counts up to 256 [S16]. Given, it is the end of the memory, as above; not given, `6A 81`, with
+  no data. A card's silence is never taken for the end.
+- **256 bytes at most** per command: an extended Le that asks for more gets `67 00`. The limit is
+  ApduStudio's, part 3 allowing up to 65,536 (§3.2.2.1.8): at one frame per block, more would
+  keep the card and the person waiting, with nothing to show meanwhile. A script reads on from
+  the next block.
+- **The card's other errors** become part 3's status words (tables 3-7, 3-19 and 3-21), or
+  ISO/IEC 7816-4's `6F 00`, no precise diagnosis, with no data, so that a memory read in part
+  never passes for a whole one:
+
+  | The card's error [S16] | The phone's answer |
+  |---|---|
+  | `01`, the command isn't supported: reading and writing blocks are optional for a card [S17] | `6A 81` |
+  | `12`, the block is locked | `69 86` |
+  | `13`, the block wasn't programmed | `65 81` |
+  | `15`, the block is protected in read, if ISO/IEC 15693-3 defines it | `69 82` |
+  | Any other, or no answer with the card still there | `6F 00` |
+
+- **A write without an answer may have been done**: the script reads the block back. One maker's
+  cards answer a write only with the option flag set, and after an end of frame that the reader
+  sends apart [S17]; Android's page names no way to send one [S8]. Such a card is a case for
+  the measurements below, then for the documentation if nothing can be done.
+- **What stays with the pass-through**: locking a block, the AFI and the DSFID, a maker's own
+  commands, passwords included.
+
+Reading 8 bytes from block 0 of a card with blocks of 4 bytes, with made-up data:
+
+```text
+command   FF B0 00 00 08
+frames    22 20 (UID) 00  ->  00 41 50 44 55
+          22 20 (UID) 01  ->  00 01 02 03 04
+answer    41 50 44 55 01 02 03 04 90 00
+```
 
 ### The pass-through
 
@@ -503,9 +565,11 @@ changes `src/mcp/guard.rs`'s rules: what reads today reads, and nothing more.
 | MANAGE SESSION, SWITCH PROTOCOL (`FF C2 00 00`, `02`) | Change the reader's state | Wait for approval |
 | A vendor's command (`FF 70`) | Anything | Waits for approval |
 
-- **The cost.** An agent reading a FeliCa or NFC-V card through a phone waits for the person at
-  every command, as the frame can't be judged without knowing the family. The person running a
-  script, or `apdustudio-cli`, isn't asked: approval is for agents.
+- **The cost.** An agent reading a FeliCa card through a phone waits for the person at every
+  command, as the frame can't be judged without knowing the family. The person running a script,
+  or `apdustudio-cli`, isn't asked: approval is for agents. An NFC-V card's blocks are read by
+  READ BINARY, which goes at once, as through a PC/SC reader that maps it: the phone sends the
+  card nothing but reads for it.
 - **Not to do**: let a library declare a frame inside a transparent exchange as reading (the
   guard refuses any class FF declaration, rightly), or read the frame's command code in the core.
   `mcp --allow "FF C2"` would let an agent send any frame, writes included; the README should say
@@ -617,7 +681,7 @@ for A and B polled alone and for all four:
 | Subject | Chosen | Set aside | Why |
 |---|---|---|---|
 | The pass-through's form | The supplement's transparent exchange | A command of ApduStudio's own | The supplement is public, in BER-TLV, and some PC/SC readers follow it, so a library works through both; a command of our own would be shorter, and known to no reader |
-| NFC-V's memory | The pass-through only | READ BINARY and UPDATE BINARY mapped onto ISO/IEC 15693-3's block commands, as some PC/SC readers do | The phone would interpret a family of cards; an agent's reads would have gone without approval, the guard counting `FF B0` as reading, but a library does the same through the pass-through, with approval |
+| NFC-V's memory | READ BINARY and UPDATE BINARY mapped onto ISO/IEC 15693-3's block commands | The pass-through only, this study's first choice | The phone stands for a PC/SC reader, and part 3 asks such a reader for both commands; the blocks are a standard's, not a family's; a script reads the same card alike through a phone and through a reader that maps them |
 | Type A memory cards | Android's `MifareUltralight` and `MifareClassic` | The pass-through only | A MIFARE Classic card's sectors are out of reach without Android's authentication; Android builds the family's commands, not the app |
 | Card facts | All of them: shown, decoded, and by GET DATA `F0` to `F8` | Only those no frame can ask for again (ATQA, SAK, ATQB); or none outside the window | The phone shows what a PC/SC reader hides, and ApduStudio is for looking at cards; a library that can ask the card still may. Values of our own, said proprietary, may mean something else through a PC/SC reader |
 | A frame's time | Android's limit for the class, or the timer object | The command's `timeout`, as for an APDU | A card ignores many frames (an IDm or a UID that isn't its own); at 10 s each, a library that searches would wait minutes |
@@ -628,13 +692,16 @@ for A and B polled alone and for all four:
 
 ## Still to measure
 
-A MIFARE Classic card on a phone that declares `com.nxp.mifare`; an NFC-V card; Android's own
-time limit for `NfcB` and `NfcV`; what Android's presence checks send a memory card, and whether
-they disturb an authenticated MIFARE Classic sector; the same on a phone of another maker.
+A MIFARE Classic card on a phone that declares `com.nxp.mifare`; an NFC-V card (whether the answer
+of `NfcV.transceive` begins with the card's flags, which Android's page doesn't say; what cards of
+several makers answer for a block they don't have, and to a write; the time of reading 256 bytes
+block by block); Android's own time limit for `NfcB` and `NfcV`; what Android's presence checks send
+a memory card, and whether they disturb an authenticated MIFARE Classic sector; the same on a phone
+of another maker.
 
 ## Sources
 
-Read on 2026-12-19.
+Read on 2026-12-19; [S16] and [S17], and [S8] and [S12] again, on 2026-12-23.
 
 - [S1] Android, [NfcAdapter](https://developer.android.com/reference/android/nfc/NfcAdapter): `enableReaderMode` and the `FLAG_READER_*` flags (API level 19), `setDiscoveryTechnology` and its `FLAG_READER_*` and `FLAG_LISTEN_*` constants (API level 35), `ignore` and `OnTagRemovedListener` (API level 24), the polling interval given there.
 - [S2] Android, [Advanced NFC overview](https://developer.android.com/develop/connectivity/nfc/advanced-nfc): the supported and optional tag technologies.
@@ -651,5 +718,7 @@ Read on 2026-12-19.
 - [S13] PC/SC Workgroup, [Part 3, Amendment 1](https://pcscworkgroup.com/Download/Specifications/pcsc3_v2.01.09_amd1.pdf) (2011-06-03): key types, INCREMENT / DECREMENT VALUE, the vendor's command.
 - [S14] PC/SC Workgroup, [Part 3, Supplemental Document](https://pcscworkgroup.com/Download/Specifications/pcsc3_v2.01.09_sup.pdf), revision 2.01.09 (June 2013): PC/SC's RID, the standard byte (table 2), the card names (table 3).
 - [S15] PC/SC Workgroup, [Part 3, Supplemental Document for Contactless ICCs](https://pcscworkgroup.com/Download/Specifications/pcsc3_v2.02.00_sup2.pdf), revision 2.02.00 (April 2010): MANAGE SESSION, TRANSPARENT EXCHANGE, SWITCH PROTOCOL, the generic error status.
+- [S16] STMicroelectronics, [ST25DV04K, ST25DV16K, ST25DV64K](https://www.st.com/resource/en/datasheet/st25dv04k.pdf), DS10925 revision 12: the request flags (tables 94 and 95), the error codes (§7.4.8), the block commands (§7.6.6 to §7.6.9), Get System Info (§7.6.22).
+- [S17] Texas Instruments, [Tag-it HF-I Transponder IC TMS37112](https://www.ti.com/lit/ug/scbu011/scbu011.pdf), SCBU011 (July 2005), §1.6: the commands ISO/IEC 15693 makes mandatory and optional, the option flag of a write.
 - The [phone link](../phone-link.md), version 1, and [the smartphone study](smartphone.md).
-- ISO/IEC 14443-3 (types A and B, activation), ISO/IEC 15693-3 (NFC-V), JIS X 6319-4 (NFC-F, the FeliCa family): named for what the cards are; what this study says of their frames comes from Android's pages above.
+- ISO/IEC 14443-3 (types A and B, activation), ISO/IEC 15693-3 (NFC-V), JIS X 6319-4 (NFC-F, the FeliCa family): named for what the cards are; what this study says of their frames comes from Android's pages above and, for NFC-V, from [S16] and [S17].
