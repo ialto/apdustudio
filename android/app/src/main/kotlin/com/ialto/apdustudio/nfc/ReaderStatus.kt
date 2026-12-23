@@ -10,10 +10,44 @@ import com.ialto.apdustudio.link.Tech
 val Tech.label: String get() = "NFC-$word"
 
 /**
+ * The class of Android's that serves a card (phone-link.md §8.2), the first of these its tag
+ * offers: the only one the phone connects to for the card's stay. [label]: as the faceplate
+ * names it.
+ */
+enum class Served(val label: String) {
+    /** An ISO-DEP card, of type A or B: its APDUs go to it as they come. */
+    ISO_DEP("ISO-DEP"),
+
+    /** The storage cards: the phone answers their commands itself (§8.5), through these classes. */
+    MIFARE_CLASSIC("MIFARE CLASSIC"),
+    MIFARE_ULTRALIGHT("MIFARE ULTRALIGHT"),
+    NFC_V("NFC-V"),
+    NFC_A("NFC-A"),
+    NFC_B("NFC-B"),
+    NFC_F("NFC-F"),
+    ;
+
+    val storage: Boolean get() = this != ISO_DEP
+}
+
+/** How `MifareClassic.getType()` types a card. */
+enum class ClassicType { CLASSIC, PLUS, PRO, UNKNOWN }
+
+/** What `MifareClassic` says of a card from its tag alone: its type, its size in bytes, its blocks. */
+data class ClassicFacts(val type: ClassicType, val size: Int, val blocks: Int) {
+    companion object {
+        /** The sector of [block], as `MifareClassic.blockToSector` counts: 32 sectors of 4 blocks, then sectors of 16. */
+        fun sectorOf(block: Int): Int = if (block < 128) block / 4 else 32 + (block - 128) / 16
+    }
+}
+
+/** How `MifareUltralight.getType()` types a card. */
+enum class UltralightType { ULTRALIGHT, ULTRALIGHT_C, UNKNOWN }
+
+/**
  * What a card says of itself as it is activated, as Android's technologies give it without a
- * call to the NFC service: each technology's own fields, as values (phone-link.md §6.1, `card`).
- * A card that takes no APDUs has its facts too: version 2 reaches such cards through channels
- * of their own technology, beside ISO-DEP's (the study of storage cards, "In the app").
+ * call to the NFC service: each technology's own fields, as values (phone-link.md §6.1, `card`),
+ * and the class that serves it (§8.2) with what that class says of the card.
  */
 class CardFacts(
     val tech: Tech,
@@ -40,6 +74,12 @@ class CardFacts(
     val hiLayerResponse: ByteArray? = null,
     /** The classes Android offers for the card's memory (`Tag.getTechList()`): `storage_classes` (§6.1). */
     val storage: Set<StorageClass> = emptySet(),
+    /** The class that serves the card (§8.2). */
+    val served: Served = Served.ISO_DEP,
+    /** Served by `MifareClassic`: its type, size and blocks. */
+    val classic: ClassicFacts? = null,
+    /** Served by `MifareUltralight`: its type. */
+    val ultralight: UltralightType? = null,
 ) {
     /** The identifier's name in its standard, as the faceplate shows it. */
     val uidName: String
@@ -61,6 +101,8 @@ class CardFacts(
             else -> null
         }
         if (uid.size > MAX_UID) return "its identifier has ${uid.size} bytes, more than $MAX_UID"
+        // An IDm, and an ISO/IEC 15693 UID, have 8 bytes (§6.1).
+        if ((tech == Tech.F || tech == Tech.V) && uid.size != 8) return "its identifier has ${uid.size} bytes, not 8"
         return when (tech) {
             Tech.A -> sized("ATQA", atqa, "2") { it == 2 } ?: sized("SAK", sak, "1") { it == 1 }
             Tech.B -> sized("application data", applicationData, "4") { it == 4 }
@@ -76,8 +118,6 @@ class CardFacts(
     }
 }
 
-/** Android's classes for a card's memory, which tell whether this phone reaches it (version 2). */
-
 /** Whether the phone's NFC can read. */
 enum class NfcPower { ON, OFF, ABSENT }
 
@@ -91,9 +131,6 @@ sealed interface CardState {
 
     /** The card was lost; the phone looks for it again. */
     data class Looking(val lostAtMs: Long) : CardState
-
-    /** A card that doesn't take APDUs, shown by its technology and identifiers. */
-    data class NotIsoDep(val facts: CardFacts) : CardState
 
     /** A card whose facts don't fit the link's `card` message ([why]): no PC is told of it (§6.1). */
     data class Unfit(val facts: CardFacts, val why: String) : CardState
@@ -128,10 +165,21 @@ data class NfcLimits(
     val defaultTimeoutMs: Int,
 )
 
+/** What the class that serves a storage card allows, as Android gives it once the card is connected. */
+data class FrameLimits(
+    /** The longest frame the phone sends the card: `max_frame` (§6.1). */
+    val maxFrame: Int,
+    /** The class's own time limit for a call, in ms, before the app sets one; null for a class without (`NfcB`, `NfcV`). */
+    val ownTimeoutMs: Int?,
+)
+
 /** A card in place, as the faceplate and ApduStudio see it. */
 class CardInfo(
     val facts: CardFacts,
     /** Built by the app as PC/SC part 3 says. */
     val atr: ByteArray,
-    val limits: NfcLimits,
+    /** An ISO-DEP card's: what the phone allows through ISO-DEP; null for a storage card. */
+    val limits: NfcLimits?,
+    /** A storage card's: what its class allows; null for an ISO-DEP card. */
+    val frames: FrameLimits? = null,
 )

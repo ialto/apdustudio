@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::iso;
-use crate::scenario::Target;
+use crate::scenario::{hex_spaced, Target};
 
 /// The file a library declares its reading commands in.
 pub const FILE_NAME: &str = "apdustudio.json";
@@ -129,9 +129,121 @@ pub fn short_name(apdu: &[u8]) -> Option<String> {
     }
 }
 
-/// A command's name for a person: "VERIFY (00 20)", "PC/SC UPDATE BINARY (FF D6)", "PC/SC
-/// TRANSPARENT EXCHANGE (FF C2 00 01)", "a command 80 60", "a CCID escape command".
+/// A command's name for a message, as its refusal and the agent's words give it: its kind
+/// (`kind`), and for a transparent exchange the frame it sends the card as it is, whatever the
+/// frame does, shortened: "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with the frame 02 20 00".
+/// The window's approval shows every frame whole (`frames`).
 pub fn name(target: Target, apdu: &[u8]) -> String {
+    let kind = kind(target, apdu);
+    let short = |f: &[u8]| match f.len() {
+        n if n > FRAME_SHOWN => format!("{} … ({n} bytes)", hex_spaced(&f[..FRAME_SHOWN])),
+        _ => hex_spaced(f),
+    };
+    match frames(target, apdu).as_ref().map(|f| &f.frames[..]) {
+        Some([f]) => format!("{kind} with the frame {}", short(f)),
+        Some([f, more @ ..]) => {
+            format!(
+                "{kind} with {} frames, the first {}",
+                more.len() + 1,
+                short(f)
+            )
+        }
+        _ => kind,
+    }
+}
+
+/// The most bytes of a frame a name shows.
+const FRAME_SHOWN: usize = 12;
+
+/// What a transparent exchange (`FF C2 xx 01`, PC/SC part 3's supplement for contactless ICCs)
+/// would send the card, read from its data as BER-TLV: shown, never judged, since what a frame
+/// does is its card family's.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Frames<'a> {
+    /// The value of each transceive data object (`95`), in order: a reader's firmware may send
+    /// more than the first, though a phone refuses them all then (phone link §8.7).
+    pub frames: Vec<&'a [u8]>,
+    /// The command's data.
+    pub data: &'a [u8],
+    /// Whether the data read whole as BER-TLV objects, with `00` or `FF` between them as
+    /// ISO/IEC 7816-4 allows: when they don't, a reader may still send something of them.
+    pub whole: bool,
+}
+
+/// The frames of a transparent exchange, whatever its P1 (`Frames`): None for another command,
+/// or one whose form doesn't read.
+pub fn frames(target: Target, apdu: &[u8]) -> Option<Frames<'_>> {
+    if target != Target::Card || !matches!(apdu, [0xFF, 0xC2, _, 0x01, ..]) {
+        return None;
+    }
+    let data = iso::parse_command(apdu)?.data;
+    let mut rest = data;
+    let mut frames = Vec::new();
+    loop {
+        while let [0x00 | 0xFF, tail @ ..] = rest {
+            rest = tail;
+        }
+        if rest.is_empty() {
+            return Some(Frames {
+                frames,
+                data,
+                whole: true,
+            });
+        }
+        let Some((tag, value, tail)) = ber_object(rest) else {
+            return Some(Frames {
+                frames,
+                data,
+                whole: false,
+            });
+        };
+        if tag == 0x95 {
+            frames.push(value);
+        }
+        rest = tail;
+    }
+}
+
+/// One BER-TLV object: its tag, its value, what follows. Its length in any of BER's definite
+/// forms, a longer one than needed included, as a phone reads it (phone link §8.7): no form of
+/// it keeps a frame out of the person's sight.
+fn ber_object(b: &[u8]) -> Option<(u32, &[u8], &[u8])> {
+    let mut n = 1;
+    if b.first()? & 0x1F == 0x1F {
+        loop {
+            let t = *b.get(n)?;
+            n += 1;
+            if t & 0x80 == 0 {
+                break;
+            }
+            if n >= 4 {
+                return None;
+            }
+        }
+    }
+    let tag = b[..n].iter().fold(0u32, |a, x| (a << 8) | u32::from(*x));
+    let l = *b.get(n)?;
+    n += 1;
+    let len = match l {
+        0x00..=0x7F => usize::from(l),
+        // Indefinite, or reserved.
+        0x80 | 0xFF => return None,
+        _ => {
+            let k = usize::from(l & 0x7F);
+            let bytes = b.get(n..n.checked_add(k)?)?;
+            n += k;
+            bytes.iter().try_fold(0usize, |a, x| {
+                a.checked_mul(256)?.checked_add(usize::from(*x))
+            })?
+        }
+    };
+    let value = b.get(n..n.checked_add(len)?)?;
+    Some((tag, value, &b[n + len..]))
+}
+
+/// A command's kind for a person: "VERIFY (00 20)", "PC/SC UPDATE BINARY (FF D6)", "PC/SC
+/// TRANSPARENT EXCHANGE (FF C2 00 01)", "a command 80 60", "a CCID escape command".
+pub fn kind(target: Target, apdu: &[u8]) -> String {
     if target == Target::Reader {
         return "a CCID escape command".into();
     }
@@ -395,7 +507,7 @@ mod tests {
             ("FF C2 00 00 02 8100", "PC/SC MANAGE SESSION (FF C2 00 00)"),
             (
                 "FF C2 00 01 03 950130",
-                "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01)",
+                "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with the frame 30",
             ),
             ("FF C2 00 02 00", "PC/SC SWITCH PROTOCOL (FF C2 00 02)"),
             (
@@ -414,6 +526,91 @@ mod tests {
                 Guard::default().reading(Target::Card, &cmd(apdu)).is_none(),
                 "{apdu}"
             );
+        }
+    }
+
+    /// A transparent exchange's name gives the frame that goes to the card as it is, the first
+    /// 12 bytes of a long one; its kind, what the session may allow, doesn't.
+    #[test]
+    fn a_transparent_exchange_is_named_with_its_frame() {
+        // §8.7's example: a timer, then the frame.
+        let apdu = cmd("FF C2 00 01 0C 5F46 04 204E0000 95 03 022000 00");
+        assert_eq!(
+            name(Target::Card, &apdu),
+            "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with the frame 02 20 00"
+        );
+        assert_eq!(
+            kind(Target::Card, &apdu),
+            "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01)"
+        );
+        let mut long = cmd("FF C2 00 01 16 95 14");
+        long.extend(1..=20u8);
+        assert_eq!(
+            name(Target::Card, &long),
+            "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with the frame 01 02 03 04 05 06 07 08 09 \
+             0A 0B 0C … (20 bytes)"
+        );
+        // No frame to name: data that aren't BER-TLV, no transceive object, another command.
+        for h in [
+            "FF C2 00 01 02 9505",
+            "FF C2 00 01 07 5F46 04 204E0000",
+            "FF C2 00 00 02 8100",
+        ] {
+            assert_eq!(
+                name(Target::Card, &cmd(h)),
+                kind(Target::Card, &cmd(h)),
+                "{h}"
+            );
+        }
+    }
+
+    /// Every frame a transparent exchange would send, whatever its P1, a second one after a
+    /// timer too; a length in a longer form than needed, as a phone takes it; padding between
+    /// objects, as ISO/IEC 7816-4 allows; and whether the data read whole.
+    #[test]
+    fn every_frame_of_a_transparent_exchange_is_found() {
+        let read: &[u8] = &[0x02, 0x20, 0x00];
+        let write: &[u8] = &[0x02, 0x21, 0x01, 0xA1, 0x23, 0x45, 0x67];
+        let frames = |h: &str| {
+            let apdu = cmd(h);
+            frames(Target::Card, &apdu).map(|f| {
+                let all: Vec<Vec<u8>> = f.frames.iter().map(|f| f.to_vec()).collect();
+                (all, f.whole)
+            })
+        };
+        for (h, want, whole) in [
+            ("FF C2 00 01 05 95 03 022000", vec![read], true),
+            (
+                "FF C2 00 01 15 95 03 022000 5F46 04 204E0000 95 07 022101A1234567 00",
+                vec![read, write],
+                true,
+            ),
+            ("FF C2 01 01 05 95 03 022000", vec![read], true),
+            ("FF C2 00 01 06 95 81 03 022000", vec![read], true),
+            ("FF C2 00 01 09 95 84 00000003 022000", vec![read], true),
+            (
+                "FF C2 00 01 0D 95 88 0000000000000003 022000",
+                vec![read],
+                true,
+            ),
+            ("FF C2 00 01 07 00 95 03 022000 FF", vec![read], true),
+            // Bytes that don't read as an object after the frame, or before any.
+            ("FF C2 00 01 07 95 03 022000 9F 7F", vec![read], false),
+            ("FF C2 00 01 02 9505", vec![], false),
+        ] {
+            let want: Vec<Vec<u8>> = want.into_iter().map(<[u8]>::to_vec).collect();
+            assert_eq!(frames(h), Some((want, whole)), "{h}");
+        }
+        assert_eq!(
+            name(
+                Target::Card,
+                &cmd("FF C2 00 01 15 95 03 022000 5F46 04 204E0000 95 07 022101A1234567 00")
+            ),
+            "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with 2 frames, the first 02 20 00"
+        );
+        // Not a transparent exchange, or a form that doesn't read.
+        for h in ["FF C2 00 00 02 8100", "FF B0 00 00 04", "FF C2 00 01 05 95"] {
+            assert_eq!(frames(h), None, "{h}");
         }
     }
 

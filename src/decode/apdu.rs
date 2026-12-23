@@ -50,14 +50,36 @@ fn class(cla: u8) -> Field {
 
 fn pcsc_pseudo(ins: u8, p1: u8, p2: u8) -> Option<(String, &'static str)> {
     Some(match ins {
-        0xCA => (
-            match p1 {
-                0x00 => "GET DATA: the card's UID".into(),
-                0x01 => "GET DATA: the historical bytes of the ATS (type A)".into(),
-                _ => format!("GET DATA, P1 0x{p1:02X}"),
-            },
-            PCSC3_CMD,
-        ),
+        0xCA => match p1 {
+            0x00 => ("GET DATA: the card's UID".into(), PCSC3_CMD),
+            0x01 => (
+                "GET DATA: the historical bytes of the ATS (type A)".into(),
+                PCSC3_CMD,
+            ),
+            // What a phone tells of the card it activated: ApduStudio's own values, which
+            // another reader may give a meaning of its own.
+            0xF0..=0xF8 => {
+                let what = match p1 {
+                    0xF0 => "the ATQA (type A)",
+                    0xF1 => "the SAK (type A)",
+                    0xF2 => "the application data (type B)",
+                    0xF3 => "the protocol information (type B)",
+                    0xF4 => "the PMm (NFC-F)",
+                    0xF5 => "the system code (NFC-F)",
+                    0xF6 => "the DSFID (NFC-V)",
+                    0xF7 => "the response flags (NFC-V)",
+                    _ => "the higher-layer response (type B)",
+                };
+                (
+                    format!(
+                        "GET DATA: {what}, through a phone (P1 {p1:02X}: ApduStudio's own, not \
+                         part 3's)"
+                    ),
+                    PHONE_GET_DATA,
+                )
+            }
+            _ => (format!("GET DATA, P1 0x{p1:02X}"), PCSC3_CMD),
+        },
         0x82 => ("LOAD KEYS: a key into the reader".into(), PCSC3_CMD),
         0x88 => (
             "AUTHENTICATE (obsolete: part 3 says to use GENERAL AUTHENTICATE)".into(),
@@ -288,12 +310,21 @@ pub fn command(apdu: &[u8]) -> Vec<Field> {
             format!("{} of data", count_bytes(lc)),
             ISO4_CMD,
         ));
-        b.children.push(field(
+        let mut data = field(
             at(4 + lc_len, c.data.len()),
             "Data",
             count_bytes(lc),
             ISO4_CMD,
-        ));
+        );
+        // FF C2's data are the supplement's BER-TLV data objects.
+        if (c.cla, c.ins) == (0xFF, 0xC2) {
+            if let Some(objects) = supplement::objects(c.data, c.p2, false) {
+                data.meaning = format!("{}, read as BER-TLV", count_bytes(lc));
+                data.at = Span::None;
+                data.children = objects.into_iter().map(|f| f.shifted(4 + lc_len)).collect();
+            }
+        }
+        b.children.push(data);
         le_at = 4 + lc_len + c.data.len();
     }
     if let Some(le) = c.le {
@@ -351,10 +382,11 @@ pub fn response_to(command: Option<&[u8]>, resp: &[u8]) -> Vec<Field> {
     let mut out = Vec::new();
     if !data.is_empty() {
         let mut d = field(Span::None, DATA, count_bytes(data.len()), ISO4_SW);
-        let objects = if asked_object(command, data) {
-            crate::tlv::decode_any(data)
-        } else {
-            crate::tlv::decode(data)
+        let objects = match command {
+            // FF C2's answer: the supplement's data objects.
+            Some(&[0xFF, 0xC2, _, p2, ..]) => supplement::objects(data, p2, true),
+            _ if asked_object(command, data) => crate::tlv::decode_any(data),
+            _ => crate::tlv::decode(data),
         };
         if let Some(objects) = objects {
             d.meaning = format!("{}, read as BER-TLV", count_bytes(data.len()));

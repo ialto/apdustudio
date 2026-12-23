@@ -16,6 +16,6 @@ class AboutTest {
         val about = About.ofThisApp()
         assertEquals(BuildConfig.VERSION_NAME, about.appVersion)
         assertEquals(Versions.SPOKEN.joinToString(", "), about.linkVersion)
-        assertEquals("1", about.linkVersion)
+        assertEquals("2", about.linkVersion)
     }
 }

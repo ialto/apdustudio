@@ -212,17 +212,17 @@ fn apdu_scripts_and_expected_answers_read_without_panicking() {
 fn phone_link_lines_read_without_panicking_and_write_back_as_they_read() {
     use crate::reader::phone::codec::{self, Lines, Next};
     const SAMPLES: &[&str] = &[
-        r#"{"type":"pair","versions":[1],"app":"0.1.0","device":"Pixel 6","token":"F0 41 50 44 55 01 A1 23 45 67 89 F0 41 50 44 55"}"#,
-        r#"{"type":"hello","versions":[1,2],"app":"0.1.0","device":"Pixel \ud83d\udcf1","max_command":261,"extended":false}"#,
+        r#"{"type":"pair","versions":[2],"app":"0.1.0","device":"Pixel 6","token":"F0 41 50 44 55 01 A1 23 45 67 89 F0 41 50 44 55"}"#,
+        r#"{"type":"hello","versions":[2,3],"app":"0.1.0","device":"Pixel \ud83d\udcf1","max_command":261,"extended":false}"#,
         r#"{"type":"card","state":"in","card":1041,"cause":"arrived","tech":"A","uid":"08 A1 23 45","atr":"3B 84 80 01 41 50 44 55 05","historical":"41 50 44 55","atqa":"04 00","sak":"20","max_command":65279,"extended":true}"#,
-        r#"{"type":"card","state":"other","card":1042,"tech":"F","uid":"F0 41 A1 23 45 67 89 AB","pmm":"A1 23 45 67 89 AB CD EF","system_code":"A1 23"}"#,
-        r#"{"type":"card","state":"other","card":1043,"tech":"B","uid":"A1 23 45 67","application_data":"A1 23 45 67","protocol_info":"00 81 71"}"#,
+        r#"{"type":"card","state":"in","card":1042,"cause":"arrived","tech":"F","uid":"F0 41 A1 23 45 67 89 AB","pmm":"A1 23 45 67 89 AB CD EF","system_code":"A1 23","atr":"3B 8F 80 01 80 4F 0C A0 00 00 03 06 11 00 3B 00 00 00 00 42","max_command":285,"extended":true,"max_frame":255}"#,
+        r#"{"type":"card","state":"in","card":1043,"cause":"arrived","tech":"B","uid":"A1 23 45 67","application_data":"A1 23 45 67","protocol_info":"00 81 71","atr":"3B 8F 80 01 80 4F 0C A0 00 00 03 06 07 00 00 00 00 00 00 6F","max_command":283,"extended":true,"max_frame":253,"storage_classes":["mifare_ultralight"]}"#,
         r#"{"type":"response","id":1,"outcome":"ok","answer":"6F 08 84 06 F0 41 50 44 55 01 90 00","us":18042}"#,
         r#"{"type":"reader","state":"ready","later":{"a":[1,2,{"b":null}]}}"#,
         r#"{"type":"bye","reason":"silent"}"#,
         r#"{"type":"command","id":1,"card":1041,"apdu":"00 A4 04 00 06 F0 41 50 44 55 01 00","timeout":5000,"show":{"name":"SELECT","reads":true,"from":"person","approved":false,"exchange":1}}"#,
-        r#"{"type":"hello","version":1,"app":"1.5.0","pc":"DESKTOP-1","port":7816,"addresses":["192.168.1.20","10.0.0.5"]}"#,
-        r#"{"type":"error","code":"version","text":"no version in common","versions":[1]}"#,
+        r#"{"type":"hello","version":2,"app":"1.5.0","pc":"DESKTOP-1","port":7816,"addresses":["192.168.1.20","10.0.0.5"]}"#,
+        r#"{"type":"error","code":"version","text":"no version in common","versions":[2]}"#,
         r#"{"type":"meaning","id":1,"text":"Success"}"#,
         r#"{"type":"reset","id":2,"card":1041}"#,
     ];

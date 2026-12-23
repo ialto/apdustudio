@@ -2,8 +2,8 @@
 // Copyright 2026 Ialto
 
 //! `--demo`: a simulated reader holding a card that answers a few common commands, a second one
-//! holding a SAM, and a simulated phone holding a contactless card that answers as the first, to
-//! try the window without hardware. It is the tests' fake reader; nothing here talks to a real
+//! holding a SAM, a simulated phone holding a contactless card that answers as the first, and a
+//! second phone holding a storage card, to try the window without hardware. It is the tests' fake reader; nothing here talks to a real
 //! reader or to the network. `examples/demo.apdu` and `examples/js/` are written for it.
 //! What it answers is made up and belongs to no real card: an AID of no registered provider
 //! (category F of ISO/IEC 7816-5), objects of the private class, ISO/IEC 7816-4's commands.
@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::card::{IOCTL_CCID_ESCAPE, IOCTL_GET_FEATURE_REQUEST};
 use crate::reader::fake::FakeSystem;
+use crate::reader::phone::codec::Tech;
 use crate::reader::phone::simulated::{Simulated, TypeA};
 use crate::reader::phone::{self, Phones};
 use crate::reader::{Attribute, SystemOpener};
@@ -33,12 +34,219 @@ pub const PHONE_READER: &str = "Phone Demo (NFC)";
 /// The phone's card: a random UID (08 first, ISO/IEC 14443-3), historical bytes "APDU".
 pub const PHONE_UID: [u8; 4] = [0x08, 0xA1, 0x23, 0x45];
 pub const PHONE_HISTORICAL: [u8; 4] = *b"APDU";
+/// The second simulated phone, holding a storage card: its reader is `TAG_READER`.
+pub const TAG_PHONE: &str = "Demo 2";
+pub const TAG_READER: &str = "Phone Demo 2 (NFC)";
+/// Its card: an NFC-V card (ISO/IEC 15693), its UID made up as the phone link's examples are.
+pub const TAG_UID: [u8; 8] = [0xA1, 0x23, 0x45, 0x67, 0x89, 0xAB, 0x41, 0xF0];
 
 /// The demo's readers for the window and `apdustudio-cli`: the card's and the SAM's (`system`),
-/// then the simulated phone's (`phone`), which `phones` lists from now on.
+/// then the simulated phones' (`phone`, `tag_phone`), which `phones` lists from now on.
 pub fn opener(phones: &Phones) -> SystemOpener {
     phones.add_simulated(PHONE, Arc::new(phone()));
+    phones.add_simulated(TAG_PHONE, Arc::new(tag_phone()));
     phone::opener(system().raw_opener(), phones.clone())
+}
+
+/// The second simulated phone: an NFC-V storage card, which takes PC/SC's class FF commands
+/// as the phone carries them out (`tag`); the phone answers GET DATA itself, and `68 00` to a
+/// command of another class, as a phone does.
+pub fn tag_phone() -> Simulated {
+    let card = TypeA {
+        uid: TAG_UID.to_vec(),
+        historical: Vec::new(),
+    };
+    let reader = Simulated::reader_for(&card);
+    tag(&reader);
+    let v = Tech::V {
+        dsfid: 0x00,
+        response_flags: 0x00,
+    };
+    // The longest frame the phones measured send, and no name in the ATR (NN 00 00).
+    Simulated::new(card, reader).storage(v, TAG_FRAME, [0x00, 0x00])
+}
+
+/// The storage card's blocks, of 4 bytes, and the longest frame its phone sends it.
+const TAG_BLOCKS: usize = 8;
+const TAG_FRAME: usize = 253;
+
+/// What the storage card's phone answers, as the fake card does, for an NFC-V card made up for
+/// ApduStudio: 8 blocks of 4 bytes, "APDU" then 01 02 03 04 and zeros, which UPDATE BINARY
+/// writes and the card keeps. The phone's checks come in the order of phone link §8.5 to §8.7;
+/// GET DATA and a class other than FF are the simulated phone's own (`reader_answer`).
+fn tag(f: &FakeSystem) {
+    let mut blocks = [[0u8; 4]; TAG_BLOCKS];
+    blocks[0] = *b"APDU";
+    blocks[1] = [0x01, 0x02, 0x03, 0x04];
+    let blocks = std::sync::Mutex::new(blocks);
+    f.respond(move |c| {
+        let mut blocks = blocks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(match c {
+            [0xFF, 0xB0, ..] => read_binary(&blocks[..], c),
+            [0xFF, 0xD6, ..] => update_binary(&mut blocks[..], c),
+            [0xFF, 0x82, ..] => load_keys(c),
+            [0xFF, 0xC2, ..] => transparent(&blocks[..], c),
+            // An instruction the phone doesn't carry out for an NFC-V card.
+            _ => vec![0x6A, 0x81],
+        })
+    });
+}
+
+/// READ BINARY (§8.5, §8.6): Le bytes from block P1-P2 on, to the end of the memory with Le
+/// `00`; a short Le, or an extended one of 256 at most.
+fn read_binary(blocks: &[[u8; 4]], c: &[u8]) -> Vec<u8> {
+    let le = match c {
+        [_, _, _, _, 0x00] => None,
+        [_, _, _, _, le] => Some(usize::from(*le)),
+        [_, _, _, _, 0x00, hi, lo] => match usize::from(u16::from_be_bytes([*hi, *lo])) {
+            n @ 1..=256 => Some(n),
+            _ => return vec![0x67, 0x00],
+        },
+        _ => return vec![0x67, 0x00],
+    };
+    let first = usize::from(u16::from_be_bytes([c[2], c[3]]));
+    let want = le.unwrap_or(256);
+    let mut data: Vec<u8> = blocks.iter().skip(first).flatten().copied().collect();
+    data.truncate(want);
+    let sw = match (data.len(), le) {
+        (0, _) => return vec![0x6A, 0x82],
+        (_, None) => [0x90, 0x00],
+        (n, Some(le)) if n == le => [0x90, 0x00],
+        _ => [0x62, 0x82],
+    };
+    [&data[..], &sw[..]].concat()
+}
+
+/// UPDATE BINARY (§8.5, §8.6): block P1-P2, its 4 bytes; a short Lc and its data, no Le.
+fn update_binary(blocks: &mut [[u8; 4]], c: &[u8]) -> Vec<u8> {
+    let [_, _, p1, p2, lc, data @ ..] = c else {
+        return vec![0x67, 0x00];
+    };
+    if *lc == 0 || data.len() != usize::from(*lc) {
+        return vec![0x67, 0x00];
+    }
+    // The block the card doesn't have answers as a READ BINARY of it would.
+    let Some(block) = blocks.get_mut(usize::from(u16::from_be_bytes([*p1, *p2]))) else {
+        return vec![0x6A, 0x82];
+    };
+    if data.len() != block.len() {
+        return vec![0x67, 0x00];
+    }
+    block.copy_from_slice(data);
+    vec![0x90, 0x00]
+}
+
+/// LOAD KEYS (§8.5): checked, kept by no one: an NFC-V card authenticates nothing.
+fn load_keys(c: &[u8]) -> Vec<u8> {
+    let [_, _, p1, p2, lc, key @ ..] = c else {
+        return vec![0x67, 0x00];
+    };
+    if *lc == 0 || key.len() != usize::from(*lc) {
+        return vec![0x67, 0x00];
+    }
+    let sw = match () {
+        _ if p1 & 0x80 != 0 => [0x69, 0x83],
+        _ if p1 & 0x40 != 0 => [0x69, 0x85],
+        _ if p1 & 0x20 != 0 => [0x69, 0x87],
+        _ if p1 & 0x10 != 0 => [0x6B, 0x00],
+        _ if *p2 > 0x0F => [0x69, 0x88],
+        _ if key.len() != 6 => [0x69, 0x89],
+        _ => [0x90, 0x00],
+    };
+    sw.to_vec()
+}
+
+/// `FF C2` (§8.7): MANAGE SESSION, which changes nothing here, and the transparent exchange,
+/// whose frame goes to the card (`tag_frame`). Each answer begins with the generic error status,
+/// which names the first object refused by its number.
+fn transparent(blocks: &[[u8; 4]], c: &[u8]) -> Vec<u8> {
+    let status = |nn: u8, sw: [u8; 2]| vec![0xC0, 0x03, nn, sw[0], sw[1], 0x90, 0x00];
+    // P1-P2 before the form: they say which command it is.
+    let [_, _, p1, p2, ..] = c else {
+        return vec![0x67, 0x00];
+    };
+    if *p1 != 0x00 || *p2 > 0x03 {
+        return vec![0x6B, 0x00];
+    }
+    if matches!(p2, 0x02 | 0x03) {
+        return vec![0x6A, 0x81];
+    }
+    let data = match crate::iso::parse_command(c) {
+        Some(c) if !c.data.is_empty() => c.data,
+        _ => return vec![0x67, 0x00],
+    };
+    // Objects with nothing between them: a 00 or FF where a tag should be isn't one.
+    let objects = match crate::tlv::top_level(data) {
+        Some(o) if o.iter().all(|o| !matches!(data[o.first], 0x00 | 0xFF)) => o,
+        _ => return status(0x00, [0x6A, 0x80]),
+    };
+    let mut seen = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        let refused = match (p2, o.tag, o.value) {
+            _ if seen.contains(&o.tag) => Some([0x6A, 0x81]),
+            (0x00, 0x80, v) => (v.len() != 3).then_some([0x67, 0x00]),
+            (0x00, 0x81 | 0x82, v) => (!v.is_empty()).then_some([0x67, 0x00]),
+            (0x01, 0x95, v) => (!(1..=TAG_FRAME).contains(&v.len())).then_some([0x67, 0x00]),
+            (0x01, 0x5F46, v) => (v.len() != 4).then_some([0x67, 0x00]),
+            (0x01, 0x90, [0x00, 0x00]) | (0x01, 0x91 | 0x92, [0x00]) => None,
+            (0x01, 0x90, [_, _]) | (0x01, 0x91 | 0x92, [_]) => Some([0x6A, 0x81]),
+            (0x01, 0x90..=0x92, _) => Some([0x67, 0x00]),
+            _ => Some([0x6A, 0x81]),
+        };
+        if let Some(sw) = refused {
+            return status(u8::try_from(i + 1).unwrap_or(0xFF), sw);
+        }
+        seen.push(o.tag);
+    }
+    let ok = [0xC0, 0x03, 0x00, 0x90, 0x00];
+    if *p2 == 0x00 {
+        // MANAGE SESSION: at least one object; the version asked, 1.0 of the supplement.
+        if objects.is_empty() {
+            return status(0x00, [0x6A, 0x80]);
+        }
+        let version: &[u8] = if seen.contains(&0x80) {
+            &[0x80, 0x03, 0x01, 0x00, 0x00]
+        } else {
+            &[]
+        };
+        return [&ok[..], version, &[0x90, 0x00]].concat();
+    }
+    let Some(at) = objects.iter().position(|o| o.tag == 0x95) else {
+        return status(0x00, [0x6A, 0x80]);
+    };
+    match tag_frame(blocks, objects[at].value) {
+        Some(answer) => {
+            let length: Vec<u8> = match answer.len() {
+                n @ 0..=127 => vec![n as u8],
+                n @ 128..=255 => vec![0x81, n as u8],
+                n => [&[0x82][..], &(n as u16).to_be_bytes()].concat(),
+            };
+            [&ok[..], &[0x97], &length, &answer, &[0x90, 0x00]].concat()
+        }
+        // No answer from the card: the call failed, the frame's object named.
+        None => status(u8::try_from(at + 1).unwrap_or(0xFF), [0x64, 0x01]),
+    }
+}
+
+/// What the card answers a frame, from its flags byte on (ISO/IEC 15693-3): Read Single Block,
+/// addressed to its UID or not, its block or the error "not there" (`01 10`); the phone link's
+/// example, `02 20 00`, gets `00 41 50 44 55`. None for any other: the card keeps silent.
+fn tag_frame(blocks: &[[u8; 4]], frame: &[u8]) -> Option<Vec<u8>> {
+    let block = match frame {
+        [0x02, 0x20, n] => *n,
+        [0x22, 0x20, rest @ ..]
+            if rest.len() == TAG_UID.len() + 1 && rest[..TAG_UID.len()] == TAG_UID =>
+        {
+            rest[TAG_UID.len()]
+        }
+        _ => return None,
+    };
+    Some(match blocks.get(usize::from(block)) {
+        Some(b) => [&[0x00][..], &b[..]].concat(),
+        None => vec![0x01, 0x10],
+    })
 }
 
 /// The simulated phone: a contactless card of type A whose application answers as the demo

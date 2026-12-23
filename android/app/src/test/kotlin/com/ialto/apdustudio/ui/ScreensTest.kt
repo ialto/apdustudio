@@ -149,8 +149,8 @@ class ScreensTest {
         "lost-large-font" to Shot.Face(Scene.LOST, null, 1.5f),
         "place" to Shot.Face(Scene.PLACE),
         "card" to Shot.Face(Scene.LIVE, View.CARD),
-        "other" to Shot.Face(Scene.OTHER),
-        "other-card" to Shot.Face(Scene.OTHER, View.CARD),
+        "nfc-v" to Shot.Face(Scene.NFC_V),
+        "nfc-v-card" to Shot.Face(Scene.NFC_V, View.CARD),
         "memory-card" to Shot.Face(Scene.MEMORY, View.CARD),
         "unfit-card" to Shot.Face(Scene.UNFIT, View.CARD),
         "probe" to Shot.Face(Scene.PROBE),
@@ -319,7 +319,7 @@ class ScreensTest {
         compose.setContent { LiveFaceplate(feed, FaceplateActions()) }
         key("CARD").performClick()
         key("CARD").assertIsSelected()
-        for (card in listOf(CardState.None, CardState.Looking(at), CardState.NotIsoDep(Demo.memory), CardState.InPlace(Demo.card, at))) {
+        for (card in listOf(CardState.None, CardState.Looking(at), CardState.InPlace(Demo.storage(Demo.memory), at), CardState.InPlace(Demo.card, at))) {
             feed.state.value = pairing.copy(reader = pairing.reader.copy(card = card))
             compose.waitForIdle()
             key("CARD").assertIsSelected()

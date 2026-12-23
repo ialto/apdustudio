@@ -4,11 +4,19 @@
 package com.ialto.apdustudio.link
 
 import com.ialto.apdustudio.nfc.ApduForm
-import com.ialto.apdustudio.nfc.CardFacts
+import com.ialto.apdustudio.nfc.CardEngine
 import com.ialto.apdustudio.nfc.Classify
+import com.ialto.apdustudio.nfc.FakeNfc
+import com.ialto.apdustudio.nfc.FieldCard
 import com.ialto.apdustudio.nfc.Hex
 import com.ialto.apdustudio.nfc.NfcFailure
 import com.ialto.apdustudio.nfc.Pcsc
+import com.ialto.apdustudio.nfc.Served
+import com.ialto.apdustudio.nfc.Will
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -20,9 +28,10 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 
 /**
- * The vectors of `tests/phone-link/vectors.jsonl` that the codec and pairing compute, the same
- * file ApduStudio's tests read (phone-link.md §14).
+ * The vectors of `tests/phone-link/vectors.jsonl` that the codec, pairing and the card engine
+ * compute, the same file ApduStudio's tests read (phone-link.md §14).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class VectorsTest {
     private val folder = File(System.getProperty("apdustudio.phoneLink") ?: error("run by Gradle, which names the folder"))
 
@@ -155,24 +164,65 @@ class VectorsTest {
 
     private fun Map<String, JsonValue>.bytes(name: String) = (this[name] as? JsonString)?.value?.let { Hex.parse(it) }
 
+    /** A vector's card, as the fake NFC service would find it; an `atr` vector's ISO-DEP card gives no UID, which its ATR doesn't hold. */
+    private fun Map<String, JsonValue>.facts() = FieldCard.of(JsonObject(mapOf("uid" to JsonString("")) + this)).tag(FakeNfc()).facts
+
     @Test
     fun atrs() {
         for (v in of("atr")) {
-            val atr = if (v.text("tech") == "A") {
-                Pcsc.atrTypeA(v.bytes("historical")!!)
-            } else {
-                Pcsc.atrTypeB(v.bytes("application_data")!!, v.bytes("protocol_info")!!)
-            }
-            assertEquals(v.toString(), v.text("atr"), Hex.format(atr))
+            assertEquals(v.toString(), v.text("atr"), Hex.format(Pcsc.atr(v.facts())))
         }
     }
 
     @Test
     fun classFf() {
         for (v in of("get_data")) {
-            val card = CardFacts(Tech.entries.first { it.word == v.text("tech") }, v.bytes("uid")!!, historical = v.bytes("historical"))
-            val answer = Pcsc.answerClassFf(Hex.parse(v.text("apdu")), card)
+            val card = v.facts()
+            val apdu = Hex.parse(v.text("apdu"))
+            // An ISO-DEP card's class FF commands are the phone's alone; a storage card's GET DATA is the same.
+            val answer = if (card.served == Served.ISO_DEP) Pcsc.answerIsoDep(apdu, card) else Pcsc.getData(apdu, card)
             assertEquals("${v.text("tech")} ${v.text("apdu")}", v.text("answer"), Hex.format(answer))
+        }
+    }
+
+    /**
+     * A storage card's commands (§8.5 to §8.7), through the card engine on the fake NFC service:
+     * one activation, and each step's calls, in order and no others, then the phone's answer.
+     */
+    @Test
+    fun storage() {
+        // Every vector runs, and every one that fails is told: one doesn't hide the others.
+        val failed = mutableListOf<String>()
+        for (v in of("storage")) try { storage(v) } catch (e: AssertionError) { failed += e.message ?: v.text("why") }
+        if (failed.isNotEmpty()) fail("${failed.size} storage vectors failed:\n" + failed.joinToString("\n"))
+    }
+
+    /** One storage vector, on its own card engine and fake card. */
+    private fun storage(v: Map<String, JsonValue>) {
+        runTest {
+            val why = v.text("why")
+            val nfc = FakeNfc().apply { clock = { testScheduler.currentTime } }
+            val card = FieldCard.of(JsonObject(v))
+            nfc.arrives(card)
+            val engine = CardEngine(backgroundScope, nfc, { testScheduler.currentTime * 1_000_000 }, firstNumber = 1, keptLimits = null)
+            engine.resumed()
+            runCurrent()
+            var number: Long? = null
+            engine.attach { m -> if (m is CardMessage && m.state == CardWord.IN) number = m.card }
+            advanceTimeBy(CardEngine.SETTLE_MS)
+            runCurrent()
+            val told = number ?: throw AssertionError("$why: the card wasn't told")
+            for ((i, step) in (v.getValue("steps") as JsonArray).items.withIndex()) {
+                val s = (step as JsonObject).fields
+                val at = "$why, step ${i + 1}, ${s.text("apdu")}"
+                for (call in (s.getValue("calls") as JsonArray).items) card.will(Will.of(call as JsonObject))
+                val timeout = (s["timeout"] as? JsonNumber)?.text?.toInt() ?: 5000
+                val show = Show("", false, From.SCRIPT, false, i + 1L)
+                val response = engine.command(Command(i + 1L, told, Bytes(Hex.parse(s.text("apdu"))), timeout, show))
+                assertEquals(at, Outcome.OK, response.outcome)
+                assertEquals(at, s.text("answer"), Hex.format(response.answer!!.toByteArray()))
+                assertTrue("$at: calls not made, ${card.wills.map { it.call }}", card.wills.isEmpty())
+            }
         }
     }
 

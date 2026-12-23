@@ -9,6 +9,8 @@ import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.TagLostException
 import android.nfc.tech.IsoDep
+import android.nfc.tech.MifareClassic
+import android.nfc.tech.MifareUltralight
 import android.nfc.tech.NfcA
 import android.nfc.tech.NfcB
 import android.nfc.tech.NfcF
@@ -79,44 +81,72 @@ class AndroidNfc(context: Context, private val presenceDelayMs: Int? = null) : N
     }
 
     /**
-     * The card [tag] describes, from the tag alone (no call to the NFC service); null for a tag
-     * of none of the four technologies. A card whose fields don't fit what §6.1 says of them is
-     * reported all the same: the engine shows it, and announces it to no PC.
+     * The card [tag] describes, from the tag alone (no call to the NFC service), and the class
+     * that serves it, the first of `IsoDep`, `MifareClassic`, `MifareUltralight`, `NfcV`, `NfcA`,
+     * `NfcB`, `NfcF` that its tag offers (§8.2); null for a tag of none of the four technologies.
+     * A card whose fields don't fit what §6.1 says of them is reported all the same: the engine
+     * shows it, and announces it to no PC.
      */
     private fun found(tag: Tag): FoundCard? {
         val uid = tag.id ?: ByteArray(0)
-        val isoDep = IsoDep.get(tag)
         val b = NfcB.get(tag)
         val a = NfcA.get(tag)
         val f = NfcF.get(tag)
         val v = NfcV.get(tag)
+        val isoDep = IsoDep.get(tag)?.takeIf { a != null || b != null }
+        // Android's classification of a type A card's memory, from its SAK and ATQA: no call either.
+        val classic = if (isoDep == null) MifareClassic.get(tag) else null
+        val ultralight = if (isoDep == null && classic == null) MifareUltralight.get(tag) else null
+        val (served, technology) = when {
+            isoDep != null -> Served.ISO_DEP to isoDep
+            classic != null -> Served.MIFARE_CLASSIC to classic
+            ultralight != null -> Served.MIFARE_ULTRALIGHT to ultralight
+            v != null -> Served.NFC_V to v
+            a != null -> Served.NFC_A to a
+            b != null -> Served.NFC_B to b
+            f != null -> Served.NFC_F to f
+            else -> return null
+        }
         val storage = StorageClass.entries.filter { it.androidName in tag.techList }.toSet()
+        val classicFacts = classic?.let { ClassicFacts(classicType(it.type), it.size, it.blockCount) }
+        val ultralightType = ultralight?.let { ultralightType(it.type) }
         val facts = when {
             b != null -> CardFacts(
                 Tech.B, uid, applicationData = b.applicationData, protocolInfo = b.protocolInfo,
-                hiLayerResponse = isoDep?.hiLayerResponse, storage = storage,
+                hiLayerResponse = isoDep?.hiLayerResponse, storage = storage, served = served,
             )
-            a != null -> CardFacts(Tech.A, uid, atqa = a.atqa, sak = byteArrayOf(a.sak.toByte()), historical = isoDep?.historicalBytes, storage = storage)
-            f != null -> CardFacts(Tech.F, uid, pmm = f.manufacturer, systemCode = f.systemCode, storage = storage)
-            v != null -> CardFacts(Tech.V, uid, dsfid = byteArrayOf(v.dsfId), responseFlags = byteArrayOf(v.responseFlags), storage = storage)
-            else -> return null
+            a != null -> CardFacts(
+                Tech.A, uid, atqa = a.atqa, sak = byteArrayOf(a.sak.toByte()), historical = isoDep?.historicalBytes, storage = storage,
+                served = served, classic = classicFacts, ultralight = ultralightType,
+            )
+            f != null -> CardFacts(Tech.F, uid, pmm = f.manufacturer, systemCode = f.systemCode, storage = storage, served = served)
+            else -> CardFacts(Tech.V, uid, dsfid = byteArrayOf(v!!.dsfId), responseFlags = byteArrayOf(v.responseFlags), storage = storage, served = served)
         }
-        // A card that takes no APDUs is connected through its own technology, to ask whether it is there.
-        val own: TagTechnology = b ?: a ?: f ?: v!!
-        val port = AndroidTag(isoDep ?: own, isoDep)
-        return FoundCard(facts, port, port.isoDep)
+        val port = AndroidTag(technology, isoDep, technology.takeIf { served.storage })
+        return FoundCard(facts, port, port.isoDep, port.storage)
+    }
+
+    private fun classicType(type: Int) = when (type) {
+        MifareClassic.TYPE_CLASSIC -> ClassicType.CLASSIC
+        MifareClassic.TYPE_PLUS -> ClassicType.PLUS
+        MifareClassic.TYPE_PRO -> ClassicType.PRO
+        else -> ClassicType.UNKNOWN
+    }
+
+    private fun ultralightType(type: Int) = when (type) {
+        MifareUltralight.TYPE_ULTRALIGHT -> UltralightType.ULTRALIGHT
+        MifareUltralight.TYPE_ULTRALIGHT_C -> UltralightType.ULTRALIGHT_C
+        else -> UltralightType.UNKNOWN
     }
 
     /**
-     * One discovery of a card, whatever its technology. Every call goes through [call]: on
-     * [NfcCalls]' thread, after a close in progress, Android's exceptions classified (§9.3).
-     * Android connects one of a tag's technologies at a time; [presence] is the one that says
-     * whether the card is there when none is connected. Version 1 has one channel, ISO-DEP's
-     * APDUs ([IsoDepChannel]); version 2's, for the frames of `NfcA`, `NfcB`, `NfcF`, `NfcV`
-     * and the memory of `MifareUltralight` and `MifareClassic`, come beside it, through [call]
-     * too, each with its own time limit where the class has one.
+     * One discovery of a card, served by one of Android's classes, [presence], the only one the
+     * phone connects to for the card's stay (§8.2), whose `isConnected()` says whether the card
+     * is there. Every call goes through [call]: on [NfcCalls]' thread, after a close in progress,
+     * Android's exceptions classified (§9.3). An ISO-DEP card's APDUs go through [isoDep], a
+     * storage card's calls through [storage], with the time limit its class has, if it has one.
      */
-    private inner class AndroidTag(private val presence: TagTechnology, isoDep: IsoDep?) : TagPort {
+    private inner class AndroidTag(private val presence: TagTechnology, isoDep: IsoDep?, storage: TagTechnology?) : TagPort {
         /** The technology connected, if any. */
         @Volatile
         private var connected: TagTechnology? = null
@@ -126,6 +156,8 @@ class AndroidNfc(context: Context, private val presenceDelayMs: Int? = null) : N
         private var closing: Thread? = null
 
         val isoDep: IsoDepPort? = isoDep?.let { IsoDepChannel(it) }
+
+        val storage: StoragePort? = storage?.let { StorageChannel(it) }
 
         /** [work] on the NFC service's side; [technology] connected first, unless it is already. */
         suspend fun <T> call(technology: TagTechnology?, work: () -> T): T = calls.run {
@@ -201,6 +233,104 @@ class AndroidNfc(context: Context, private val presenceDelayMs: Int? = null) : N
             override suspend fun transceive(apdu: ByteArray, nfcTimeoutMs: Int): ByteArray = call(null) {
                 port.timeout = nfcTimeoutMs
                 port.transceive(apdu)
+            }
+
+            override fun close() = this@AndroidTag.close()
+        }
+
+        /**
+         * A storage card's class: `MifareClassic`, `MifareUltralight`, `NfcV`, `NfcA`, `NfcB` or
+         * `NfcF`, each call Android's own, nothing sent to the card that the engine didn't ask.
+         * The class's time limit is set only when it changes (§9.3); `NfcB` and `NfcV` have none.
+         */
+        private inner class StorageChannel(private val port: TagTechnology) : StoragePort {
+            @Volatile
+            override var maxTransceiveLength = 0
+                private set
+
+            @Volatile
+            override var ownTimeoutMs: Int? = null
+                private set
+
+            private var timeoutRead = false
+
+            /** The class's limit in force: a connection starts with Android's own, a close having reset it. */
+            private var inForce: Int? = null
+
+            override suspend fun connect() = call(port) {
+                maxTransceiveLength = when (port) {
+                    is MifareClassic -> port.maxTransceiveLength
+                    is MifareUltralight -> port.maxTransceiveLength
+                    is NfcA -> port.maxTransceiveLength
+                    is NfcB -> port.maxTransceiveLength
+                    is NfcF -> port.maxTransceiveLength
+                    is NfcV -> port.maxTransceiveLength
+                    else -> 0
+                }
+                val now = when (port) {
+                    is MifareClassic -> port.timeout
+                    is MifareUltralight -> port.timeout
+                    is NfcA -> port.timeout
+                    is NfcF -> port.timeout
+                    else -> null
+                }
+                if (!timeoutRead) {
+                    ownTimeoutMs = now
+                    timeoutRead = true
+                }
+                inForce = now
+            }
+
+            /** `setTimeout`, before a call, when [limitMs] isn't the limit in force. */
+            private fun limit(limitMs: Int?) {
+                if (limitMs == null || limitMs == inForce) return
+                when (port) {
+                    is MifareClassic -> port.timeout = limitMs
+                    is MifareUltralight -> port.timeout = limitMs
+                    is NfcA -> port.timeout = limitMs
+                    is NfcF -> port.timeout = limitMs
+                    else -> return
+                }
+                inForce = limitMs
+            }
+
+            // Not connected again by itself: a closed connection is the engine's to reopen (§9.4).
+            override suspend fun transceive(frame: ByteArray, limitMs: Int?): ByteArray = call(null) {
+                limit(limitMs)
+                when (port) {
+                    is MifareUltralight -> port.transceive(frame)
+                    is NfcA -> port.transceive(frame)
+                    is NfcB -> port.transceive(frame)
+                    is NfcF -> port.transceive(frame)
+                    is NfcV -> port.transceive(frame)
+                    else -> throw IllegalArgumentException("The engine sends no frame through ${port.javaClass.simpleName}.")
+                }
+            }
+
+            override suspend fun readPages(page: Int, limitMs: Int?): ByteArray = call(null) {
+                limit(limitMs)
+                (port as MifareUltralight).readPages(page)
+            }
+
+            override suspend fun writePage(page: Int, data: ByteArray, limitMs: Int?) = call(null) {
+                limit(limitMs)
+                (port as MifareUltralight).writePage(page, data)
+            }
+
+            override suspend fun authenticate(sector: Int, keyB: Boolean, key: ByteArray, limitMs: Int?): Boolean = call(null) {
+                limit(limitMs)
+                val classic = port as MifareClassic
+                if (keyB) classic.authenticateSectorWithKeyB(sector, key) else classic.authenticateSectorWithKeyA(sector, key)
+            }
+
+            override suspend fun readBlock(block: Int, limitMs: Int?): ByteArray = call(null) {
+                limit(limitMs)
+                (port as MifareClassic).readBlock(block)
+            }
+
+            override suspend fun writeBlock(block: Int, data: ByteArray, limitMs: Int?) = call(null) {
+                limit(limitMs)
+                (port as MifareClassic).writeBlock(block, data)
             }
 
             override fun close() = this@AndroidTag.close()

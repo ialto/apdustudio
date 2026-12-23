@@ -4,7 +4,9 @@
 //! A phone in process, as `--demo` shows one and the tests drive one: the app's part as the
 //! study describes it (the ATR built per PC/SC part 3, GET DATA of class FF answered by the
 //! phone, every other command passed to the card), over a card of the fake reader
-//! (`reader::fake`), which scripts what the card answers, takes it away or puts it back.
+//! (`reader::fake`), which scripts what the card answers, takes it away or puts it back. Its
+//! card may be a storage card (phone link §8.3, §8.5): the fake card then answers the class FF
+//! commands the phone would carry out, as its script says.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -12,8 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::codec::{Tag, Tech};
 use super::link::{
-    Activation, Answer, Command, Facts, Failure, Gone, Kind, Limits, PhoneLink, Reader, Stop, View,
-    Words,
+    Activation, Answer, Command, Facts, Failure, Gone, Limits, PhoneLink, Reader, Stop, View, Words,
 };
 use crate::reader::fake::{FakeCard, FakeSystem};
 use crate::reader::{CardLink, Disp, Error, Proto, Protocol, Share};
@@ -49,35 +50,70 @@ impl TypeA {
     }
 }
 
-/// What the app answers itself to PC/SC part 3's GET DATA (FF CA, 3.2.2.1.3): P1 00 the UID,
-/// P1 01 the historical bytes; 6A 81 for what it doesn't support, 6C xx for the length to ask
-/// for. None for any other command, which goes to the card.
-pub fn reader_answer(card: &TypeA, apdu: &[u8]) -> Option<Vec<u8>> {
-    let [0xFF, 0xCA, p1, p2, rest @ ..] = apdu else {
-        return None;
+/// What the app answers itself (phone link §8.4, §8.5): GET DATA (PC/SC part 3, 3.2.2.1.3) for
+/// any card, from what it told of it (`facts`); `6A 81` to any other class FF instruction for an
+/// ISO-DEP card; `68 00` to a command of another class for a storage card, which takes no APDU.
+/// None for any other command, which goes to the card: for a storage card, the class FF
+/// commands the phone would carry out, which the fake card answers as its script says.
+pub fn reader_answer(facts: &Facts, iso_dep: bool, apdu: &[u8]) -> Option<Vec<u8>> {
+    let [0xFF, ins, ..] = apdu else {
+        return (!iso_dep).then(|| vec![0x68, 0x00]);
     };
-    let data = match (*p1, *p2) {
-        (0x00, 0x00) => &card.uid,
-        (0x01, 0x00) => &card.historical,
-        _ => return Some(vec![0x6A, 0x81]),
-    };
-    // Le: 00 asks for all of it; another length must be the one there is.
-    match rest {
-        [] | [0x00] => {}
-        [le] if usize::from(*le) == data.len() => {}
-        [_] => return Some(vec![0x6C, u8::try_from(data.len()).unwrap_or(0)]),
-        _ => return Some(vec![0x6A, 0x81]),
+    if *ins != 0xCA {
+        return iso_dep.then(|| vec![0x6A, 0x81]);
     }
-    let mut out = data.clone();
-    out.extend([0x90, 0x00]);
-    Some(out)
+    // 5 bytes, no data and a short Le.
+    let [_, _, p1, p2, le] = apdu else {
+        return Some(vec![0x67, 0x00]);
+    };
+    if *p2 != 0x00 || !matches!(p1, 0x00 | 0x01 | 0xF0..=0xF8) {
+        return Some(vec![0x6B, 0x00]);
+    }
+    let tag = &facts.tag;
+    let data: Option<Vec<u8>> = match (*p1, &tag.tech) {
+        (0x00, _) => Some(tag.uid.clone()),
+        (0x01, Tech::A { .. }) if iso_dep => facts.historical.clone(),
+        (0xF0, Tech::A { atqa, .. }) => Some(atqa.to_vec()),
+        (0xF1, Tech::A { sak, .. }) => Some(vec![*sak]),
+        (
+            0xF2,
+            Tech::B {
+                application_data, ..
+            },
+        ) => Some(application_data.to_vec()),
+        (0xF3, Tech::B { protocol_info, .. }) => Some(protocol_info.clone()),
+        (0xF4, Tech::F { pmm, .. }) => Some(pmm.to_vec()),
+        (0xF5, Tech::F { system_code, .. }) => Some(system_code.to_vec()),
+        (0xF6, Tech::V { dsfid, .. }) => Some(vec![*dsfid]),
+        (0xF7, Tech::V { response_flags, .. }) => Some(vec![*response_flags]),
+        (0xF8, Tech::B { .. }) if iso_dep => facts.hi_layer_response.clone(),
+        _ => None,
+    };
+    let Some(mut data) = data.filter(|d| !d.is_empty()) else {
+        return Some(vec![0x6A, 0x81]);
+    };
+    // Le 00 or the data's length: all of it; longer: all of it, and the end came first; shorter:
+    // the length to ask for (ISO/IEC 7816-4's 6C xx).
+    let le = usize::from(*le);
+    let n = data.len();
+    match le {
+        0 => data.extend([0x90, 0x00]),
+        _ if le == n => data.extend([0x90, 0x00]),
+        _ if le > n => data.extend([0x62, 0x82]),
+        _ => return Some(vec![0x6C, u8::try_from(n).unwrap_or(0)]),
+    }
+    Some(data)
 }
 
-/// A simulated phone holding a type A card of a fake reader.
+/// A simulated phone holding a card of a fake reader: an ISO-DEP card of type A, unless told
+/// otherwise (`type_b`, `storage`).
 pub struct Simulated {
     limits: Limits,
-    /// What the phone tells of its card when it isn't type A (`type_b`, `nfc_f`).
+    /// What the phone tells of its card when it isn't type A (`type_b`, `storage`).
     told: Option<Tech>,
+    /// A storage card's longest frame and its name in the ATR (NN NN, §8.3); None for an
+    /// ISO-DEP card.
+    storage: Option<(usize, [u8; 2])>,
     card: TypeA,
     /// The fake reader `CARD_READER`, which holds the card.
     reader: FakeSystem,
@@ -120,6 +156,7 @@ impl Simulated {
                 extended: true,
             },
             told: None,
+            storage: None,
             card,
             reader,
             conn: Mutex::new(None),
@@ -156,11 +193,74 @@ impl Simulated {
         self
     }
 
-    /// The phone tells its card an NFC-F card (JIS X 6319-4) with this PMm and system code, its
-    /// IDm `card`'s UID: a card that takes no APDUs, which no command reaches through a phone.
-    pub fn nfc_f(mut self, pmm: [u8; 8], system_code: [u8; 2]) -> Simulated {
-        self.told = Some(Tech::F { pmm, system_code });
+    /// The phone tells its card a storage card of technology `tech`, its identifier `card`'s
+    /// UID, the class that serves it sending frames of `max_frame` bytes at most and naming it
+    /// `name` (NN NN) in the ATR it builds (§8.3). It takes commands of `max_frame` + 30 bytes
+    /// for it, in extended form too (§6.1), and answers GET DATA itself; the fake card answers
+    /// the other class FF commands, as its script says.
+    pub fn storage(mut self, tech: Tech, max_frame: usize, name: [u8; 2]) -> Simulated {
+        self.told = Some(tech);
+        self.storage = Some((max_frame, name));
+        self.limits = Limits {
+            max_command: max_frame + 30,
+            extended: true,
+        };
         self
+    }
+
+    /// The ATR the phone builds for its card (§8.3): a storage card's, 20 bytes, its standard
+    /// (SS) by its technology; else an ISO-DEP card's.
+    pub fn atr(&self) -> Vec<u8> {
+        let Some((_, name)) = self.storage else {
+            return self.card.atr();
+        };
+        let ss = match &self.told {
+            Some(Tech::B { .. }) => 0x07,
+            Some(Tech::F { .. }) => 0x11,
+            Some(Tech::V { .. }) => 0x0B,
+            _ => 0x03,
+        };
+        let mut atr = vec![0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C];
+        atr.extend([0xA0, 0x00, 0x00, 0x03, 0x06, ss, name[0], name[1]]);
+        atr.extend([0x00; 4]);
+        let tck = atr[1..].iter().fold(0u8, |x, b| x ^ b);
+        atr.push(tck);
+        atr
+    }
+
+    /// What the phone tells of its card (§6.1, `card`).
+    fn facts(&self) -> Facts {
+        Facts {
+            tag: Tag {
+                uid: self.card.uid.to_vec(),
+                tech: self.tech(),
+                storage_classes: Vec::new(),
+            },
+            historical: self.historical().map(<[u8]>::to_vec),
+            hi_layer_response: None,
+        }
+    }
+
+    /// What the phone tells of its card's technology: type A, made up for ApduStudio as
+    /// ISO/IEC 14443-3 codes it (a UID of 4 bytes, a card that follows ISO/IEC 14443-4, or a
+    /// storage card that doesn't), unless told otherwise.
+    fn tech(&self) -> Tech {
+        match (&self.told, self.storage) {
+            (Some(tech), _) => tech.clone(),
+            (None, None) => Tech::A {
+                atqa: [0x04, 0x00],
+                sak: 0x20,
+            },
+            (None, Some(_)) => Tech::A {
+                atqa: [0x44, 0x00],
+                sak: 0x00,
+            },
+        }
+    }
+
+    /// An ISO-DEP card of type A's historical bytes; None for another card.
+    fn historical(&self) -> Option<&[u8]> {
+        (self.told.is_none() && self.storage.is_none()).then_some(self.card.historical.as_slice())
     }
 
     /// Takes the card away (false) or lays it back (true).
@@ -270,39 +370,11 @@ impl PhoneLink for Simulated {
     fn view(&self) -> View {
         let card = self.activation().map(|number| Activation {
             number,
-            kind: match &self.told {
-                Some(Tech::F { .. }) => Kind::Other { tech: "NFC-F" },
-                _ => Kind::Apdu {
-                    atr: self.card.atr(),
-                    limits: self.limits,
-                },
-            },
+            atr: self.atr(),
+            limits: self.limits,
+            max_frame: self.storage.map(|(frame, _)| frame),
             uid: self.card.uid.to_vec(),
-            // Made up for ApduStudio, as ISO/IEC 14443-3 codes them: a UID of 4 bytes, a card
-            // that follows ISO/IEC 14443-4.
-            facts: Some(Box::new(match &self.told {
-                None => Facts {
-                    tag: Tag {
-                        uid: self.card.uid.to_vec(),
-                        tech: Tech::A {
-                            atqa: [0x04, 0x00],
-                            sak: 0x20,
-                        },
-                        storage_classes: Vec::new(),
-                    },
-                    historical: Some(self.card.historical.clone()),
-                    hi_layer_response: None,
-                },
-                Some(tech) => Facts {
-                    tag: Tag {
-                        uid: self.card.uid.to_vec(),
-                        tech: tech.clone(),
-                        storage_classes: Vec::new(),
-                    },
-                    historical: None,
-                    hi_layer_response: None,
-                },
-            })),
+            facts: Some(Box::new(self.facts())),
         });
         let left = self
             .lock()
@@ -357,7 +429,7 @@ impl PhoneLink for Simulated {
         if stop.asked() {
             return Err(Failure::Cancelled);
         }
-        if let Some(bytes) = reader_answer(&self.card, &command.apdu) {
+        if let Some(bytes) = reader_answer(&self.facts(), self.storage.is_none(), &command.apdu) {
             return Ok(Answer {
                 bytes,
                 took: Duration::ZERO,

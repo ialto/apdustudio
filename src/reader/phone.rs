@@ -39,7 +39,7 @@ use super::{
     stale_context, stall, Attribute, CardLink, CardStatus, CardSystem, Clearance, Disp, Error,
     Proto, Protocol, ReaderStatus, Sender, Share, State, Status, Stopper, SystemOpener,
 };
-use link::{Activation, Command, Failure, Gone, Kind, Limits, PhoneLink, Stop, View, Words};
+use link::{Activation, Command, Failure, Gone, Limits, PhoneLink, Stop, View, Words};
 use tls::Fingerprint;
 
 /// What serves a phone's connection once its handshake is done: the link's codec, which
@@ -493,10 +493,6 @@ impl Phones {
     pub fn explain(&self, reader: &str, e: Error) -> Option<String> {
         match (self.why_not(reader), e) {
             (Err((said, words)), e) if said == e && !words.is_empty() => Some(words),
-            (Ok((_, view)), Error::UnsupportedCard) => match view.card?.kind {
-                Kind::Other { tech } => Some(other_card(tech)),
-                Kind::Apdu { .. } => None,
-            },
             (Ok(_), Error::NoSmartcard) => {
                 Some("No card is on the phone: lay one on it, then Reconnect.".into())
             }
@@ -505,16 +501,15 @@ impl Phones {
     }
 
     /// A phone reader's state, as GetStatusChange gives a reader's (§8.1): unavailable until
-    /// the phone links and while its reader isn't ready; then empty, with a card, or with a
-    /// card that doesn't take APDUs (present and mute, no ATR).
+    /// the phone links and while its reader isn't ready; then empty, or with a card and its
+    /// ATR, an ISO-DEP card or a storage card alike.
     fn status(&self, reader: &str) -> Result<ReaderStatus, Error> {
         let (state, atr, events) = match self.why_not(reader) {
             Err((Error::ReaderUnavailable, _)) => (State::UNAVAILABLE, Vec::new(), 0),
             Err((e, _)) => return Err(e),
-            Ok((_, view)) => match view.card.map(|a| a.kind) {
+            Ok((_, view)) => match view.card {
                 None => (State::EMPTY, Vec::new(), view.left),
-                Some(Kind::Apdu { atr, .. }) => (State::PRESENT, atr, view.left),
-                Some(Kind::Other { .. }) => (State::PRESENT | State::MUTE, Vec::new(), view.left),
+                Some(a) => (State::PRESENT, a.atr, view.left),
             },
         };
         Ok(ReaderStatus {
@@ -758,13 +753,16 @@ impl PhoneCard {
         match view.card {
             Some(Activation {
                 number,
-                kind: Kind::Apdu { atr, limits },
+                atr,
+                limits,
+                max_frame,
                 uid,
                 ..
             }) if number == bound => Ok(Bound {
                 link,
                 number,
                 limits,
+                storage: max_frame.is_some(),
                 atr,
                 uid,
             }),
@@ -891,8 +889,8 @@ impl PhoneCard {
         }
     }
 
-    /// The activation now becomes this connection's (§8.2): a card that takes APDUs, over
-    /// T=1.
+    /// The activation now becomes this connection's (§8.2): an ISO-DEP card or a storage card,
+    /// over T=1.
     fn take_card(&mut self, proto: Proto) -> Result<(), Error> {
         let (_, view) = self.link()?;
         match view.card {
@@ -900,10 +898,6 @@ impl PhoneCard {
                 Error::NoSmartcard,
                 "No card is on the phone: lay one on it, then Reconnect.",
             ),
-            Some(Activation {
-                kind: Kind::Other { tech },
-                ..
-            }) => self.fail(Error::UnsupportedCard, other_card(tech)),
             Some(_) if proto == Proto::T0 => self.fail(
                 Error::ProtoMismatch,
                 "A phone reader speaks T=1 only, as contactless cards do.",
@@ -921,6 +915,8 @@ struct Bound {
     link: Arc<dyn PhoneLink>,
     number: u64,
     limits: Limits,
+    /// A storage card's: the phone takes its commands for it (§9.2).
+    storage: bool,
     atr: Vec<u8>,
     uid: Vec<u8>,
 }
@@ -934,14 +930,6 @@ const NO_ESCAPE: &str = "A phone reader takes no escape commands.";
 /// What Unpower and Eject give (§10.2).
 const NO_UNPOWER: &str =
     "A phone can't cut a card's power: take the card away from the phone, then lay it back.";
-
-/// What connecting to a card that doesn't take APDUs says (§8.1).
-fn other_card(tech: &str) -> String {
-    format!(
-        "This {tech} card doesn't take APDUs: this version of the phone link takes ISO-DEP cards \
-         only, and ApduStudio can't use it through a phone."
-    )
-}
 
 /// How long the PC waits for the phone's answer to a command: the NFC timeout, then its own
 /// deadline's 5 s (§9.3), and a moment for the link to say it ended.
@@ -972,7 +960,7 @@ impl CardLink for PhoneCard {
     fn status(&self) -> Result<CardStatus, Error> {
         if self.direct {
             let (_, view) = self.link()?;
-            return Ok(match view.card.as_ref().and_then(|a| a.kind.atr()) {
+            return Ok(match view.card.as_ref().map(|a| &a.atr) {
                 Some(atr) => CardStatus {
                     status: Status::PRESENT,
                     protocol: None,
@@ -1007,6 +995,7 @@ impl CardLink for PhoneCard {
             link,
             number,
             limits,
+            storage,
             uid,
             ..
         } = self.same_card()?;
@@ -1021,14 +1010,20 @@ impl CardLink for PhoneCard {
                 ),
             );
         }
-        // Too long for this activation: never sent (§9.2).
+        // Too long for this activation: never sent (§9.2). The phone sends an ISO-DEP card's
+        // commands as they come, and takes a storage card's for it.
         if apdu.len() > limits.max_command {
+            let at_most = if storage {
+                "takes {} at most for this card"
+            } else {
+                "sends {} at most"
+            };
             return self.fail(
                 Error::InvalidParameter,
                 format!(
-                    "This command has {} bytes; the phone sends {} at most.",
+                    "This command has {} bytes; the phone {}.",
                     thousands(apdu.len()),
-                    thousands(limits.max_command)
+                    at_most.replace("{}", &thousands(limits.max_command))
                 ),
             );
         }
@@ -1111,7 +1106,7 @@ impl CardLink for PhoneCard {
         match (disp, view.card) {
             // Reset sends `reset` for the current activation, and binds the connection to the
             // one it brings (§8.2).
-            (Disp::Reset, Some(a)) if matches!(a.kind, Kind::Apdu { .. }) && proto != Proto::T0 => {
+            (Disp::Reset, Some(a)) if proto != Proto::T0 => {
                 match link.reset(a.number, RESET_WAIT + LATE) {
                     Ok(next) => self.bound = Some(next),
                     Err(f) => return self.failed(f, 0, RESET_WAIT),

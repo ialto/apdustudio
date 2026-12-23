@@ -8,7 +8,7 @@
 //! ISO/IEC 15693-3). Nothing is sent to the card: the phone told it all as it found it.
 
 use super::codec::{StorageClass, Tech};
-use super::link::{Activation, Facts, Kind};
+use super::link::{Activation, Facts};
 use crate::decode::{self, field, iso14443, Field, Span};
 use crate::reader::Info;
 
@@ -171,18 +171,19 @@ pub fn facts(facts: Option<&Facts>, uid: &[u8]) -> (Vec<Field>, Vec<u8>) {
 }
 
 /// Card info for the card `a` that the phone whose reader is `reader` activated: a line that
-/// says what it is, then its facts decoded (`facts`), the ATR the phone built and the longest
-/// command it takes.
+/// says what it is, then its facts decoded (`facts`), the ATR the phone built, the longest
+/// command it takes and, for a storage card, the longest frame it sends the card.
 pub fn info(reader: &str, a: &Activation) -> Info {
     let tech = a.facts.as_ref().map(|f| &f.tag.tech);
-    let (what, tail) = match (&a.kind, tech) {
-        (Kind::Apdu { .. }, Some(Tech::A { .. })) => ("a type A card that takes APDUs".into(), ""),
-        (Kind::Apdu { .. }, Some(Tech::B { .. })) => ("a type B card that takes APDUs".into(), ""),
-        (Kind::Apdu { .. }, _) => ("a card that takes APDUs".into(), ""),
-        (Kind::Other { tech }, _) => (
-            format!("an {tech} card that takes no APDUs"),
-            ": no command reaches it through a phone",
-        ),
+    let what = match (a.max_frame, tech) {
+        (None, Some(Tech::A { .. })) => "a type A card that takes APDUs",
+        (None, Some(Tech::B { .. })) => "a type B card that takes APDUs",
+        (None, _) => "a card that takes APDUs",
+        (Some(_), Some(Tech::A { .. })) => "a type A storage card",
+        (Some(_), Some(Tech::B { .. })) => "a type B storage card",
+        (Some(_), Some(Tech::F { .. })) => "an NFC-F storage card",
+        (Some(_), Some(Tech::V { .. })) => "an NFC-V storage card",
+        (Some(_), None) => "a storage card",
     };
     // Its identifier in the line, so that Find and the saved exchanges hold it.
     let (id_name, id) = match &a.facts {
@@ -200,24 +201,43 @@ pub fn info(reader: &str, a: &Activation) -> Info {
     };
     let (fields, source) = facts(a.facts.as_deref(), &a.uid);
     let mut s = Shown { fields, source };
-    if let Kind::Apdu { atr, limits } = &a.kind {
-        s.add(
-            atr,
-            field(
-                Span::bytes(0, atr.len()),
-                "ATR",
-                "As the phone built it, as PC/SC part 3 does: decoded on its own below",
-                "PC/SC part 3",
-            ),
-        );
-        s.say(
+    s.add(
+        &a.atr,
+        field(
+            Span::bytes(0, a.atr.len()),
+            "ATR",
+            "As the phone built it, as PC/SC part 3 does: decoded on its own below",
+            "PC/SC part 3",
+        ),
+    );
+    let limits = a.limits;
+    let extended = if limits.extended { "too" } else { "not sent" };
+    match a.max_frame {
+        None => s.say(
             "Longest command",
             format!(
-                "{} through this phone; extended length {}",
-                decode::count_bytes(limits.max_command),
-                if limits.extended { "too" } else { "not sent" }
+                "{} through this phone; extended length {extended}",
+                decode::count_bytes(limits.max_command)
             ),
-        );
+        ),
+        Some(frame) => {
+            s.say(
+                "Longest command",
+                format!(
+                    "{} that the phone takes for this card and carries out itself; extended \
+                     length {extended}",
+                    decode::count_bytes(limits.max_command)
+                ),
+            );
+            s.say(
+                "Longest frame",
+                format!(
+                    "{} that the phone sends the card at once, in a transparent exchange's \
+                     data object 95",
+                    decode::count_bytes(frame)
+                ),
+            );
+        }
     }
     // Android gives the SAK of the last cascade level only.
     let sak = match tech {
@@ -227,11 +247,11 @@ pub fn info(reader: &str, a: &Activation) -> Info {
     Info {
         // Not the activation's number: a count the phone link keeps, from a random start, which
         // tells the person nothing.
-        line: format!("Card info, {reader}: {what}{id}{tail}."),
+        line: format!("Card info, {reader}: {what}{id}."),
         title: format!("As the phone gives it{sak}"),
         fields: s.fields,
         source: s.source,
-        atr: a.kind.atr().map(<[u8]>::to_vec),
+        atr: Some(a.atr.clone()),
     }
 }
 
@@ -247,10 +267,28 @@ mod tests {
     use super::super::link::{Facts, Limits};
     use super::*;
 
-    fn activation(kind: Kind, tag: Option<Tag>, historical: Option<Vec<u8>>) -> Activation {
+    /// An activation with this ATR: an ISO-DEP card's, taking commands of 261 bytes, or a
+    /// storage card's, with its longest frame.
+    fn activation(
+        atr: &[u8],
+        max_frame: Option<usize>,
+        tag: Option<Tag>,
+        historical: Option<Vec<u8>>,
+    ) -> Activation {
         Activation {
             number: 1041,
-            kind,
+            atr: atr.to_vec(),
+            limits: match max_frame {
+                None => Limits {
+                    max_command: 261,
+                    extended: false,
+                },
+                Some(frame) => Limits {
+                    max_command: frame + 30,
+                    extended: true,
+                },
+            },
+            max_frame,
             uid: tag.as_ref().map(|t| t.uid.clone()).unwrap_or_default(),
             facts: tag.map(|tag| {
                 Box::new(Facts {
@@ -262,14 +300,15 @@ mod tests {
         }
     }
 
-    fn apdu(atr: &[u8]) -> Kind {
-        Kind::Apdu {
-            atr: atr.to_vec(),
-            limits: Limits {
-                max_command: 261,
-                extended: false,
-            },
-        }
+    /// A storage card's ATR (phone link §8.3): standard `ss`, name `nn`.
+    fn storage_atr(ss: u8, nn: [u8; 2]) -> Vec<u8> {
+        let mut atr = vec![
+            0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03,
+        ];
+        atr.extend([0x06, ss, nn[0], nn[1], 0x00, 0x00, 0x00, 0x00]);
+        let tck = atr[1..].iter().fold(0, |x, b| x ^ b);
+        atr.push(tck);
+        atr
     }
 
     /// The text's lines with their columns' padding made one space.
@@ -293,7 +332,8 @@ mod tests {
         };
         let atr = [0x3B, 0x84, 0x80, 0x01, 0x41, 0x50, 0x44, 0x55, 0x05];
         let a = activation(
-            apdu(&atr),
+            &atr,
+            None,
             Some(tag.clone()),
             Some(vec![0x41, 0x50, 0x44, 0x55]),
         );
@@ -337,9 +377,10 @@ mod tests {
         let (fields, source) = facts(a.facts.as_deref(), &a.uid);
         assert_eq!(fields[..], i.fields[..4]);
         assert_eq!(source, i.source[..source.len()]);
-        // A card that takes no APDUs has no ATR.
-        let b = activation(Kind::Other { tech: "NFC-A" }, Some(tag), None);
-        assert_eq!(info("Phone Pixel 6 (NFC)", &b).atr, None);
+        // A storage card has the ATR the phone built for it too.
+        let atr = storage_atr(0x03, [0x00, 0x03]);
+        let b = activation(&atr, Some(253), Some(tag), None);
+        assert_eq!(info("Phone Pixel 6 (NFC)", &b).atr, Some(atr));
     }
 
     /// The phone link's type A example (§8.3): historical bytes 41 50 44 55.
@@ -354,7 +395,7 @@ mod tests {
             storage_classes: Vec::new(),
         };
         let atr = [0x3B, 0x84, 0x80, 0x01, 0x41, 0x50, 0x44, 0x55, 0x05];
-        let a = activation(apdu(&atr), Some(tag), Some(vec![0x41, 0x50, 0x44, 0x55]));
+        let a = activation(&atr, None, Some(tag), Some(vec![0x41, 0x50, 0x44, 0x55]));
         let text = text("Phone Pixel 6 (NFC)", &a);
         let lines = flat(&text);
         assert_eq!(
@@ -404,7 +445,7 @@ mod tests {
         let atr = [
             0x3B, 0x88, 0x80, 0x01, 0xA1, 0x23, 0x45, 0x67, 0x00, 0x81, 0x71, 0x00, 0x59,
         ];
-        let mut a = activation(apdu(&atr), Some(tag), None);
+        let mut a = activation(&atr, None, Some(tag), None);
         a.facts.as_mut().unwrap().hi_layer_response = Some(vec![0x90]);
         let lines = flat(&text("Phone Pixel 6 (NFC)", &a));
         assert!(
@@ -431,7 +472,50 @@ mod tests {
         assert!(lines[9].starts_with("ATR As the phone built it"));
     }
 
-    /// A card that takes no APDUs: its family's fields, as bytes; Android's classes.
+    /// A storage card: its facts, the ATR the phone built, the longest command it takes for the
+    /// card and the longest frame it sends it; an NFC-F or NFC-V card's family's fields, as
+    /// bytes; Android's classes.
+    #[test]
+    fn a_storage_card_s_facts_are_shown() {
+        let tag = Tag {
+            uid: vec![0x04, 0xA1, 0x23, 0x45, 0x67, 0x89, 0x80],
+            tech: Tech::A {
+                atqa: [0x44, 0x00],
+                sak: 0x00,
+            },
+            storage_classes: vec![StorageClass::MifareUltralight],
+        };
+        let atr = storage_atr(0x03, [0x00, 0x03]);
+        let a = activation(&atr, Some(253), Some(tag), None);
+        let lines = flat(&text("Phone Pixel 6 (NFC)", &a));
+        assert_eq!(
+            lines[0],
+            "Card info, Phone Pixel 6 (NFC): a type A storage card, UID 04 A1 23 45 67 89 80. As \
+             the phone gives it (the SAK of the last cascade level):"
+        );
+        assert!(
+            lines.contains(
+                &"Android's classes MifareUltralight: what the phone can reach of its memory, \
+                  not what the card is"
+                    .to_string()
+            ),
+            "{lines:?}"
+        );
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("ATR As the phone built it"));
+        assert_eq!(
+            lines[at.expect("the ATR") + 1..at.unwrap() + 3],
+            [
+                "Longest command 283 bytes that the phone takes for this card and carries out \
+                 itself; extended length too",
+                "Longest frame 253 bytes that the phone sends the card at once, in a transparent \
+                 exchange's data object 95",
+            ]
+        );
+    }
+
+    /// An NFC-F or NFC-V card: its family's fields, as bytes.
     #[test]
     fn an_nfc_f_or_nfc_v_card_s_facts_show_as_bytes() {
         let tag = Tag {
@@ -442,12 +526,12 @@ mod tests {
             },
             storage_classes: Vec::new(),
         };
-        let a = activation(Kind::Other { tech: "NFC-F" }, Some(tag), None);
+        let a = activation(&storage_atr(0x11, [0x00, 0x3B]), Some(255), Some(tag), None);
         assert_eq!(
-            flat(&text("Phone Pixel 6 (NFC)", &a)),
+            flat(&text("Phone Pixel 6 (NFC)", &a))[..4],
             [
-                "Card info, Phone Pixel 6 (NFC): an NFC-F card that takes no APDUs, IDm 01 23 45 \
-                 67 89 AB CD EF: no command reaches it through a phone. As the phone gives it:",
+                "Card info, Phone Pixel 6 (NFC): an NFC-F storage card, IDm 01 23 45 67 89 AB CD \
+                 EF. As the phone gives it:",
                 "01 23 45 67 89 AB CD EF IDm Its identifier [JIS X 6319-4]",
                 "F0 41 50 44 55 01 02 03 PMm Shown as it is: the family's [JIS X 6319-4]",
                 "A1 23 System code Shown as it is: the family's [JIS X 6319-4]",
@@ -461,9 +545,17 @@ mod tests {
             },
             storage_classes: vec![StorageClass::MifareUltralight],
         };
-        let a = activation(Kind::Other { tech: "NFC-V" }, Some(tag), None);
+        let a = activation(&storage_atr(0x0B, [0x00, 0x00]), Some(253), Some(tag), None);
+        let lines = flat(&text("Phone Pixel 6 (NFC)", &a));
+        assert!(
+            lines[0].contains("an NFC-V storage card, UID 45 23"),
+            "{lines:?}"
+        );
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("Android's classes"));
         assert_eq!(
-            flat(&text("Phone Pixel 6 (NFC)", &a))[1..],
+            [&lines[1..4], &lines[at.expect("the classes")..=at.unwrap()]].concat(),
             [
                 "45 23 A1 08 01 02 03 E0 UID As the card sends it: the least significant byte \
                  first [ISO/IEC 15693-3]",

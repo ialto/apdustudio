@@ -1,13 +1,13 @@
 # Phone link tests
 
-The exchanges of [the phone link](../../docs/phone-link.md), version 1, written once for both
+The exchanges of [the phone link](../../docs/phone-link.md), version 2, written once for both
 ends: ApduStudio's tests (Rust) and ApduStudio for Android's (Kotlin) replay the same files. A
 change to the protocol changes these files with it, and both ends run all of them.
 
 | Files | What they hold |
 |---|---|
-| `*.jsonl`, but `vectors.jsonl` | 69 transcripts: whole exchanges, one per file |
-| `vectors.jsonl` | 276 vectors: inputs and the results both ends must compute |
+| `*.jsonl`, but `vectors.jsonl` | 73 transcripts: whole exchanges, one per file |
+| `vectors.jsonl` | 358 vectors: inputs and the results both ends must compute |
 | `pc-cert.pem`, `other-pc-cert.pem`, `phone-cert.pem`, `other-phone-cert.pem` | Test certificates, P-256, self-signed; their keys were thrown away |
 
 All values are made up for ApduStudio. The certificates serve the fingerprints, the comparison
@@ -34,7 +34,7 @@ and a binary format can't be read in a review.
 The first line is the header:
 
 ```json
-{"transcript": "pair", "about": "...", "protocol": 1, "replay": ["pc", "phone"],
+{"transcript": "pair", "about": "...", "protocol": 2, "replay": ["pc", "phone"],
  "setup": {"pc": {...}, "phone": {...}}}
 ```
 
@@ -131,7 +131,7 @@ For the phone:
 | `phone.scan` | `code` | The person scans a QR code whose text is `code` |
 | `phone.card.arrives` | A card's fields, as in `setup` | A card comes into the field, and stays: the phone tells it once it has settled (§8.2) |
 | `phone.card.leaves` | | The card leaves the field |
-| `phone.card.will` | `do`, and `apdu`, `answer`, `us`, `nfc_timeout` as `do` needs | What the fake card does at the next `transceive`. The harness checks that the phone set `nfc_timeout` first, when given, and that it sends `apdu`, when given. A `transceive` that no `phone.card.will` announced fails the test: so the class FF commands of `get-data` prove that none reaches the card |
+| `phone.card.will` | `do`, and `apdu`, `answer`, `us`, `nfc_timeout` as `do` needs; for a storage card, `call` and its arguments (below) | What the fake card does at the next call. The harness checks that the phone set `nfc_timeout` first, when given, and that it sends `apdu`, when given. Several before one command are its calls, in order. A call that no `phone.card.will` announced fails the test, and so does one announced that doesn't come: so the class FF commands of `get-data` prove that none reaches the card |
 | `phone.person.stop` | | The person presses Stop |
 | `phone.person.forget` | | The person forgets the PC |
 | `phone.person.local_network` | `allow` | The person's answer when the phone asks for Android's local network permission (§3.1) |
@@ -152,6 +152,19 @@ What the fake card does (`do`), the call taking `us` µs of the phone's clock wh
 | `slow` | Returns `answer` once the clock has moved `us` µs from the call's start (a `wait` moves it), even after the link ended |
 | `freeze` | Blocks, and never returns, even on `close()` |
 | `vanish_on_reset` | The next time reader mode goes off and on, the card isn't found again |
+
+For a storage card (§8.5), `call` names the call to the class that serves it. The harness checks its
+arguments, and `time_limit` when given: the class's limit in force at the call, in ms, as
+`getTimeout` would give it. `do` is one of the above, and `refuse` for `authenticate`: Android says no.
+
+| `call` | Android's | Arguments | `answer` |
+|---|---|---|---|
+| `transceive` | `NfcA`, `NfcB`, `NfcF`, `NfcV` or `MifareUltralight.transceive` | `frame` | The card's, as Android gives it |
+| `read_pages` | `MifareUltralight.readPages` | `page` | 16 bytes |
+| `write_page` | `MifareUltralight.writePage` | `page`, `data` | None |
+| `authenticate` | `MifareClassic.authenticateSectorWithKeyA` or `B` | `sector`, `key_type` `A` or `B`, `key` | None |
+| `read_block` | `MifareClassic.readBlock` | `block` | 16 bytes |
+| `write_block` | `MifareClassic.writeBlock` | `block`, `data` | None |
 
 ### Setup
 
@@ -174,7 +187,7 @@ What the fake card does (`do`), the call taking `us` µs of the phone's clock wh
 | `cert` | Its certificate |
 | `paired_pcs` | The PCs it keeps: `pc`, `fingerprint`, `addresses`, `port` |
 | `next_card` | The number of its next activation, in place of the random start (§8.2) |
-| `card` | The card on the phone when the transcript starts, or null: `tech`, `uid`, `atqa` and `sak` (type A), `application_data` and `protocol_info` (type B), `pmm` and `system_code` (type F), `dsfid` and `response_flags` (type V), `historical`, `iso_dep`, for a card that takes APDUs, `max_command` and `extended`, and when they are given, `hi_layer_response` (type B) and `storage_classes` |
+| `card` | The card on the phone when the transcript starts, or null: `tech`, `uid`, `atqa` and `sak` (type A), `application_data` and `protocol_info` (type B), `pmm` and `system_code` (type F), `dsfid` and `response_flags` (type V), `historical`, `iso_dep`, true for an ISO-DEP card, with `max_command` and `extended`, and when they are given, `hi_layer_response` (type B) and `storage_classes`. With `iso_dep` false, a storage card: `max_frame`; `mifare_classic` (`type` `classic`, `plus` or `pro`, `size` in bytes, `blocks`) or `mifare_ultralight` (`type` `ultralight`, `ultralight_c` or `unknown`), for the class that Android offers and what it says; `time_limit`, the class's own limit in ms, when a test needs it |
 | `local_network` | If `not_asked`, the app hasn't asked for Android's local network permission yet; absent, it has it |
 | `limits` | The phone's limits it already knows, `max_command` and `extended`, which its `pair` and `hello` carry; null before its first card (§6.1) |
 
@@ -203,18 +216,19 @@ A paired phone with no `pair` in its transcript links at once: its first line is
 | `link-alert-in-handshake` | phone | An `access_denied` during the handshake: not the PC's; the phone keeps it and links again |
 | `silent-start` | PC | No first message within 5 s of the handshake |
 | `version-phone-newer`, `version-pc-newer` | PC, phone | No version in common, and who must update |
-| `version-hello-unreadable` | PC | A hello of version 2 that version 1 can't read: `version`, not `protocol` |
+| `version-hello-unreadable` | PC | A hello of version 3 that version 2 can't read: `version`, not `protocol` |
 | `stop-before-reader` | both | `bye` before the phone's `reader`: the link ends, without a protocol error |
 | `pong-unasked` | PC | A `pong` the PC didn't ask for: ignored |
 | `replaced` | PC | A new link from the same phone replaces the old |
-| `card-type-b`, `get-data`, `other-card` | both | The ATR of type B; class FF in all its cases, none reaching the card; a card without ISO-DEP |
-| `other-card-nfc-f-v` | both | An NFC-F card, then an NFC-V card: `other`, with their own fields |
-| `card-facts` | both | The optional fields: `hi_layer_response` of a type B card, `storage_classes` of a card `in` and of a card `other` |
+| `card-type-b`, `get-data` | both | The ATR of type B; class FF on an ISO-DEP card, none reaching it |
+| `card-facts` | both | The optional fields: `hi_layer_response` of a type B card, `storage_classes` of an ISO-DEP card and of a storage card |
+| `storage-ultralight`, `storage-classic`, `storage-nfc-v`, `storage-nfc-f`, `storage-nfc-a-b` | both | A storage card served by each of Android's classes: its ATR and facts, its memory by READ BINARY and UPDATE BINARY, keys that end with the link, the transparent exchange, a call that fails with the card there, and the card lost |
+| `storage-cancel` | both | Stop during a storage card's frame, then a Reconnect with Reset |
+| `storage-cancel-part` | both | Stop during the first of a READ BINARY's two frames, which the card answers as the phone closes: `interrupted`, not a part of the memory |
 | `get-response` | both | Follow-up on: GET RESPONSE after `61 xx`, GET DATA again after `6C xx`; one call, two commands each, with the call's number; the window's numbers skip between calls |
 | `card-lost`, `timeout`, `failed`, `stale-tag` | both | A command that fails, each way; after `failed`, the next read has its NFC timeout bounded (its `phone.card.will`), and answers in time, with no `nfc_timeout` |
 | `bounded-read` | both | Within 2 s of a `failed`: a write keeps its whole NFC timeout, a read bounded to 1.5 s and the transfer times out (`nfc_timeout`); the card found again, a read goes unbounded |
 | `crossed-command` | phone | Commands for a card that left, or left and came back |
-| `request-other-card` | phone | A command and a reset naming a card `other`: `no_card` to each, and nothing reaches the card |
 | `too-long-phone`, `pc-refuses` | phone, PC | A command too long; what the PC refuses alone |
 | `two-commands` | phone | A second command while one is in flight ends the link |
 | `cancel`, `phone-stop` | both | Stop in the window, Stop on the phone, during a command; on the phone's Stop, `interrupted` comes with no new activation, the link ending right after |
@@ -247,8 +261,9 @@ One object per line; `vector` gives the kind.
 | `nfc_timeout` | `timeout`, `apdu`, `nfc_timeout`, and `bounded` or not | The NFC timeout (§9.3). `bounded`: W, a reading command's NFC timeout after a failure, which the phone gives as `nfc_timeout` in a `timeout` response when it is less than the NFC timeout |
 | `classify` | `nfc_timeout`, `exception`, `after_ms`, `card_present_after`, `outcome` | A failed `transceive`'s outcome, outside a cancel (§9.3) |
 | `version` | `phone`, `pc`, `chosen`, `update`, and `line` with `why` | The version chosen, or the side to update (§7). With `line`: the phone's first message, of which the PC reads `type` and `versions` first: the rest, readable or not, doesn't change the answer |
-| `atr` | A card's fields, `atr` | The ATR (§8.3) |
-| `get_data` | A card's fields, `apdu`, `answer` | Class FF (§8.4) |
+| `atr` | A card's fields, `atr` | The ATR (§8.3). With `iso_dep` false, a storage card's, its fields as in `setup`; absent, true |
+| `get_data` | A card's fields, `apdu`, `answer` | Class FF on an ISO-DEP card, and GET DATA on any (§8.4), `iso_dep` false for a storage card; absent, true |
+| `storage` | A storage card's fields as in `setup`, `steps`, `why` | Commands to a storage card (§8.5 to §8.7), for the phone: one activation and one link, on which each step sends `apdu` with its `timeout` (5,000 when absent). `calls` are the calls the phone makes for it, in order and no others, each as a `phone.card.will` gives it; `answer` is the phone's |
 | `local_address` | `address`, `local` | Local addresses (§3.2) |
 | `fingerprint` | `certificate`, `spki`, `sha256` | A certificate's key and its fingerprint (§3.4) |
 | `comparison` | `token`, `pc_certificate`, `phone_certificate`, `hashed`, `value` | A pairing's comparison value: the 80 bytes hashed, and the value (§3.4) |

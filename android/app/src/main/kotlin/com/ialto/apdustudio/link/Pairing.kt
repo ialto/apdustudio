@@ -82,7 +82,7 @@ object Fingerprints {
 /** The protocol's versions (§7). */
 object Versions {
     /** The versions this app speaks. */
-    val SPOKEN = listOf(1)
+    val SPOKEN = listOf(2)
 
     sealed interface Choice {
         data class Chosen(val version: Int) : Choice

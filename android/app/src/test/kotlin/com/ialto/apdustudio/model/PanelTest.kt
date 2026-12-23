@@ -5,6 +5,7 @@ package com.ialto.apdustudio.model
 
 import com.ialto.apdustudio.link.LowLatency
 import com.ialto.apdustudio.link.StorageClass
+import com.ialto.apdustudio.link.Tech
 import com.ialto.apdustudio.link.Told
 import com.ialto.apdustudio.nfc.Antenna
 import com.ialto.apdustudio.nfc.CardFacts
@@ -13,6 +14,7 @@ import com.ialto.apdustudio.nfc.CardState
 import com.ialto.apdustudio.nfc.Hex
 import com.ialto.apdustudio.nfc.NfcPower
 import com.ialto.apdustudio.nfc.ReaderStatus
+import com.ialto.apdustudio.nfc.Served
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -187,20 +189,13 @@ class PanelTest {
         assertFalse(with(null).stale)
     }
 
-    /** A card that lies there and takes no APDUs is said so, linked or not, never "place the card". */
+    /** A storage card is a card in place, served as any (§8.5): the CARD lamp on, the display ready for its commands. */
     @Test
-    fun aCardThatTakesNoApdusIsSaidSo() {
-        val other = plate(Scene.OTHER, View.LIVE)
-        val m = other.content as Content.Message
-        assertEquals("THIS CARD TAKES NO APDUS", m.title)
-        // The limit is the phone link's; ApduStudio shows the card, as PRESENT and MUTE.
-        assertEquals(
-            "This NFC-V card has no ISO-DEP: the phone link carries APDUs to ISO-DEP cards only. ApduStudio shows its card info, and can’t connect to it.",
-            m.text,
-        )
-        assertEquals("TRY A CARD WITH ISO-DEP", m.foot)
-        assertFalse(other.lamp("CARD").on)
-        assertEquals("CARD off, this card takes no APDUs", other.lamp("CARD").description)
+    fun aStorageCardIsACardInPlace() {
+        val storage = plate(Scene.NFC_V, View.LIVE)
+        assertTrue(storage.lamp("CARD").on)
+        assertEquals("CARD on, a card in place", storage.lamp("CARD").description)
+        assertTrue(storage.content is Content.ExchangeView)
         // Unfit: one name on the display and in the bay; that no PC is told of it, said once, by the foot.
         val unfitPlate = plate(Scene.UNFIT, View.LIVE)
         val unfit = unfitPlate.content as Content.Message
@@ -208,12 +203,6 @@ class PanelTest {
         assertEquals("CARD NOT PASSED ON", unfitPlate.bay.title)
         assertEquals("This card said something the link can’t carry: its application data has 2 bytes, not 4. Try another card.", unfit.text)
         assertEquals("APDUSTUDIO SEES NO CARD", unfit.foot)
-        val at = Demo.stillAt(Scene.PROBE)
-        val probe = Demo.model(Scene.PROBE, at)
-        val unlinked = Panel.describe(probe.copy(reader = probe.reader.copy(card = CardState.NotIsoDep(Demo.other))), View.LIVE, at).content as Content.Message
-        assertEquals("THIS CARD TAKES NO APDUS", unlinked.title)
-        assertTrue(unlinked.text, unlinked.text.endsWith(" Once linked, ApduStudio shows its card info, and can’t connect to it."))
-        assertEquals("TRY A CARD WITH ISO-DEP", unlinked.foot)
     }
 
     @Test
@@ -241,10 +230,9 @@ class PanelTest {
         fun with(card: CardState) = Panel.describe(model.copy(reader = model.reader.copy(card = card)), null, 0)
         assertEquals("PLACE THE CARD", (with(CardState.Looking(0)).content as Content.Message).title)
         assertEquals("PLACE THE CARD", (with(CardState.Unreachable).content as Content.Message).title)
-        // A card found that takes no APDUs: the display says so too, and that ApduStudio needs another.
-        assertEquals("THIS CARD TAKES NO APDUS", (with(CardState.NotIsoDep(Demo.memory)).content as Content.Message).title)
-        // A card in place: the CARD view.
+        // A card in place, ISO-DEP or storage: the CARD view.
         assertTrue(with(CardState.InPlace(Demo.card, 0)).content is Content.Rows)
+        assertTrue(with(CardState.InPlace(Demo.storage(Demo.memory), 0)).content is Content.Rows)
         // Pairing keeps its view, and what the phone told shows first.
         assertEquals("PCS THIS PHONE PAIRED WITH", (plate(Scene.PCS).content as Content.Rows).title)
         assertEquals("NO LOCAL NETWORK ACCESS", (plate(Scene.NO_NETWORK).content as Content.Message).title)
@@ -259,33 +247,51 @@ class PanelTest {
         assertTrue(m.text.contains("Move the card slowly over the back of the phone until the CARD lamp lights."))
     }
 
-    /** A card that takes no APDUs is shown by its technology and identifiers (the study of storage cards). */
+    /** A storage card is shown as served: its technology and identifiers, what the phone reaches of its memory, its ATR. */
     @Test
-    fun aCardThatTakesNoApdusShowsItsTechnologyAndIdentifiers() {
-        val p = plate(Scene.OTHER)
-        assertEquals(Bay(BayLook.EMPTY, "NOT AN ISO-DEP CARD", "NFC-V · A1 23 45 67 89 AB 41 F0", "IT TAKES NO APDUS"), p.bay)
-        val rows = plate(Scene.OTHER, View.CARD).content as Content.Rows
+    fun aStorageCardShowsItsTechnologyIdentifiersAndMemory() {
+        val p = plate(Scene.NFC_V)
         assertEquals(
-            listOf("CARD" to "TAKES NO APDUS", "TECHNOLOGY" to "NFC-V", "UID" to "A1 23 45 67 89 AB 41 F0", "DSFID" to "00", "RESPONSE FLAGS" to "00"),
-            rows.rows.dropLast(1).map { it.key to spaced(it.value) },
+            Bay(BayLook.IN_PLACE, "CARD IN PLACE", "NFC-V · STORAGE · A1 23 45 67 89 AB 41 F0", "ATR 3B 8F 80 01 80 4F 0C A0 00 00 03 06 0B 00 00 00 00 00 00 63"),
+            p.bay,
         )
+        val rows = plate(Scene.NFC_V, View.CARD).content as Content.Rows
+        assertEquals(
+            listOf(
+                "TECHNOLOGY" to "NFC-V · STORAGE CARD", "UID" to "A1 23 45 67 89 AB 41 F0", "DSFID" to "00", "RESPONSE FLAGS" to "00",
+                "MEMORY" to "BLOCKS, AS THE CARD SETS THEM", "LONGEST FRAME" to "253 BYTES",
+            ),
+            rows.rows.take(6).map { it.key to spaced(it.value) },
+        )
+        assertEquals(listOf("ATR", "IN PLACE FOR", "LOST"), rows.rows.drop(6).map { it.key })
+        // A card served by NfcA, NfcB or NfcF: frames only, said so.
+        val nfcA = CardFacts(Tech.A, Hex.parse("08 B2 34 56"), atqa = Hex.parse("04 00"), sak = Hex.parse("00"), served = Served.NFC_A)
+        val model = Demo.model(Scene.NFC_V, Demo.stillAt(Scene.NFC_V))
+        val described = Panel.describe(model.copy(reader = model.reader.copy(card = CardState.InPlace(Demo.storage(nfcA), 0))), View.CARD, 0)
+        assertEquals("FRAMES ONLY, NO MEMORY COMMANDS", spaced((described.content as Content.Rows).rows.single { it.key == "MEMORY" }.value))
     }
 
     /** The classes Android offers for the card's memory, said to be Android's, on this phone (§6.1). */
     @Test
     fun aMemoryCardShowsTheClassAndroidOffersForIt() {
         val rows = plate(Scene.MEMORY, View.CARD).content as Content.Rows
-        assertEquals(listOf("CARD", "TECHNOLOGY", "UID", "ATQA", "SAK", "ANDROID OFFERS", "LOST"), rows.rows.map { it.key })
-        assertEquals("MIFARE ULTRALIGHT", spaced(rows.rows.single { it.key == "ANDROID OFFERS" }.value))
         assertEquals(
-            "This card has no ISO-DEP: the phone link carries APDUs to ISO-DEP cards only. ApduStudio shows its card info, and can’t connect to it. " +
+            listOf("TECHNOLOGY", "UID", "ATQA", "SAK", "ANDROID OFFERS", "MEMORY", "LONGEST FRAME", "ATR", "IN PLACE FOR", "LOST"),
+            rows.rows.map { it.key },
+        )
+        assertEquals("NFC-A · STORAGE CARD", spaced(rows.rows.first().value))
+        assertEquals("MIFARE ULTRALIGHT", spaced(rows.rows.single { it.key == "ANDROID OFFERS" }.value))
+        assertEquals("PAGES OF 4 BYTES", spaced(rows.rows.single { it.key == "MEMORY" }.value))
+        assertEquals(
+            "This card takes no APDUs of its own: scripts reach its memory with PC/SC’s class FF commands, " +
+                "which this app carries out as a contactless PC/SC reader does. Its ATR is built so too. " +
                 "Android on this phone offers MIFARE Ultralight for this card; another phone may not, whatever the card.",
             rows.note,
         )
         // A card for which Android offers none has no such row, nor words.
-        val other = plate(Scene.OTHER, View.CARD).content as Content.Rows
-        assertTrue(other.rows.none { it.key == "ANDROID OFFERS" })
-        assertFalse(other.note!!.contains("Android"))
+        val nfcV = plate(Scene.NFC_V, View.CARD).content as Content.Rows
+        assertTrue(nfcV.rows.none { it.key == "ANDROID OFFERS" })
+        assertFalse(nfcV.note!!.contains("Android"))
     }
 
     @Test

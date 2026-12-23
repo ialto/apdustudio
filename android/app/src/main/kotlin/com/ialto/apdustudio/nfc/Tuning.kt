@@ -63,7 +63,6 @@ class CardCount(private val tuning: Tuning) {
         if (message !is CardMessage) return null
         val what = when (message.state) {
             CardWord.IN -> "in ${message.card}" + (message.cause?.let { " ${it.word}" } ?: "").also { came++ }
-            CardWord.OTHER -> "other ${message.card}".also { came++ }
             CardWord.OUT -> "out ${message.card}".also { went++ }
         }
         return "$what | $came in, $went out since the start | ${tuning.short}"

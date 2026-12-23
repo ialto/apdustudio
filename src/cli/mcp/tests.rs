@@ -555,6 +555,27 @@ fn the_commands_the_person_allows_go_without_the_window() {
         "{}",
         r.text
     );
+    // A transparent exchange: the option would let any frame go, and the refusal says so.
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "FF C2 00 01 05 95 03 02 20 00 00" }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.contains(
+            "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with the frame 02 20 00: it isn't a \
+             reading command."
+        ),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .contains("--allow \"FF C2\" lets this one go, and with it any frame"),
+        "{}",
+        r.text
+    );
     let r = call(&mut s, "readers", json!({}));
     assert!(
         r.text.contains("(--allow):\n  80 60\n  8? D6 ?? 01"),

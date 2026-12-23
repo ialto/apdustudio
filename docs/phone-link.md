@@ -1,6 +1,8 @@
-# The phone link: protocol version 1
+# The phone link: protocol version 2
 
-**Status:** version 1, approved on 2026-12-19. Not implemented yet.
+**Status:** version 2, 2026-12-23: version 1, approved on 2026-12-19, and the cards that don't take
+APDUs ([the study](studies/phone-storage-cards.md)). Version 1 was never released: no program
+speaks it.
 
 This is the contract between ApduStudio and ApduStudio for Android, the app with which an
 Android phone serves ApduStudio as a contactless reader ([the study](studies/smartphone.md),
@@ -19,6 +21,11 @@ ends.
 - **A link** is a connection on which a paired phone serves as a reader. **A pairing
   connection** is one on which a phone asks to be paired; once the person accepts, it goes on as
   a link.
+- **An ISO-DEP card** takes APDUs, over ISO/IEC 14443-4: Android's `IsoDep` reaches it. **A
+  storage card** is any other card the phone finds: a type A memory card, a type B card without
+  ISO-DEP, an NFC-F card (the FeliCa family, JIS X 6319-4), an NFC-V card (ISO/IEC 15693). PC/SC
+  part 3 gives such a card an ATR, and has the reader turn class FF commands into the card's own
+  (§3.2.2.1); the phone does as a reader's firmware does.
 - **An activation** is the time a card spends activated by the phone, from its arrival (or the
   phone activating it again) to its loss (§8.2).
 - Bytes are written as hex pairs, `90 00`. The values in examples are made up for ApduStudio:
@@ -70,7 +77,7 @@ person confirms in the window; the connection then goes on as a link (§4).
   2026-12-19). The QR code and each `hello` carry it. The PC never listens on another by itself:
   if the port is taken, it says so, and where the setting is, and listens on nothing. The paired
   phones know the port, and a port that moved would lose them.
-- **Addresses.** Version 1 is IPv4 only. The PC MUST listen only on the local addresses (§3.2)
+- **Addresses.** The link is IPv4 only. The PC MUST listen only on the local addresses (§3.2)
   of the interfaces that count, which it gives in the QR code and in `hello` (§4.1), and never
   on every interface (`0.0.0.0`): a VPN or a mesh network may have an interface that the system
   counts as private, through which peers far away reach the PC, and a virtual machine's adapter
@@ -138,7 +145,7 @@ An IPv4 address is local when it lies in one of these blocks:
 | `169.254.0.0/16` | Link-local (RFC 3927) |
 
 An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is judged by its IPv4 address. No other address is
-local in version 1: no other IPv6 address (a unique local IPv6 address may be a VPN's), not
+local in this version: no other IPv6 address (a unique local IPv6 address may be a VPN's), not
 `100.64.0.0/10`, the shared address space that some VPNs use, and not the loopback, as a program
 on the PC is no phone. Tests MAY allow the loopback. The vectors `local_address` give examples.
 
@@ -218,7 +225,7 @@ stand there (§12).
 ### 4.1 The QR code
 
 **Pair a phone...** in the window, or `apdustudio-cli phone pair`, opens a pairing and shows its
-QR code. The PC MUST listen while a pairing is open. There is no code to type in version 1.
+QR code. The PC MUST listen while a pairing is open. There is no code to type in this version.
 
 - **The token**: 16 bytes from a cryptographically secure random generator, made for each
   pairing. A pairing stays open, and its token valid, until a phone pairs with it, the person
@@ -384,7 +391,7 @@ or ApduStudio reinstalled, pair again." There is no way to go on anyway.
   line than that: a longer line is a protocol error, found once the limit is passed.
 - Each message has a field `type`, which says what it is (§6).
 - A receiver MUST ignore a field it doesn't know, whatever its value, so that a later edition of
-  version 1 can add an optional field; and a field that doesn't apply to the message's case (a
+  version 2 can add an optional field; and a field that doesn't apply to the message's case (a
   `card` `out` with an `atr`), whatever its value too. These are protocol errors: bytes that
   aren't UTF-8; a line that isn't one JSON object; a key written twice in one object, at any
   depth; a `\u` escape whose four digits aren't all ASCII hex digits (`0` to `9`, `A` to `F`,
@@ -498,10 +505,10 @@ A protocol error ends the connection: the end that finds it sends `error` `proto
 
 **The phone's limits.** Android gives `IsoDep.getMaxTransceiveLength()` and
 `IsoDep.isExtendedLengthApduSupported()` only through a card connected, though they are the
-phone's, not the card's. So the app records them at the first card that takes APDUs, keeps
-them, and from then on sends them in each `pair` and `hello`, both or neither, so that
-ApduStudio can show them before any card. Each `card` `in` gives them again: those are the
-figures ApduStudio judges a command by (§9.2).
+phone's, not the card's. So the app records them at the first ISO-DEP card, keeps them, and from
+then on sends them in each `pair` and `hello`, both or neither, so that ApduStudio can show them
+before any card. They are ISO-DEP's only. Each `card` `in` gives its own card's limits: those are
+the figures ApduStudio judges a command by (§9.2).
 
 **`reader`**: the reader's state, sent first on a link, then at each change.
 
@@ -515,31 +522,26 @@ Before a state other than `ready`, the phone sends `card` `out` for a card that 
 
 | Field | Type | When | Content |
 |---|---|---|---|
-| `state` | Word | Always | `in`: a card that takes APDUs (ISO-DEP) is activated. `other`: a card is there that doesn't take APDUs. `out`: the card of that number left, or its activation ended |
+| `state` | Word | Always | `in`: a card is activated, an ISO-DEP card or a storage card (§8.2). `out`: the card of that number left, or its activation ended |
 | `card` | Integer ≥ 1 | Always | The activation's number (§8.2) |
 | `cause` | Word | `in` | `arrived`: the card came into the field, came back after a loss, or is on the phone as a link starts. `reset`: the phone activated it again without it leaving (§8.2) |
-| `tech` | Word | `in`, `other` | `A` or `B`: ISO/IEC 14443 type A (NFC-A) or type B (NFC-B). For `other` only, also `F`: NFC-F, the FeliCa family (JIS X 6319-4), or `V`: NFC-V (ISO/IEC 15693) |
-| `uid` | Bytes, 0 to 10 | `in`, `other` | `Tag.getId()`: a type A card's UID, a type B card's PUPI; an NFC-F card's IDm and an NFC-V card's UID, 8 bytes each. An NFC-V UID keeps the order in which Android gives it, which is the order the card sends it in, least significant byte first, as the ATQA does (§8.1) |
+| `tech` | Word | `in` | `A` or `B`: ISO/IEC 14443 type A (NFC-A) or type B (NFC-B). `F`: NFC-F, the FeliCa family (JIS X 6319-4). `V`: NFC-V (ISO/IEC 15693). An ISO-DEP card is `A` or `B` |
+| `uid` | Bytes, 0 to 10 | `in` | `Tag.getId()`: a type A card's UID, a type B card's PUPI; an NFC-F card's IDm and an NFC-V card's UID, 8 bytes each. An NFC-V UID keeps the order in which Android gives it, which is the order the card sends it in, least significant byte first, as the ATQA does (§8.1) |
 | `atr` | Bytes, 5 to 20 | `in` | The ATR as §8.3 builds it |
-| `historical` | Bytes | `in`, type A | `IsoDep.getHistoricalBytes()`, all of them |
-| `atqa` | Bytes, 2 | `in`, `other`, type A | `NfcA.getAtqa()`, in the order Android gives it (§8.1) |
-| `sak` | Bytes, 1 | `in`, `other`, type A | The low byte of `NfcA.getSak()` |
-| `application_data` | Bytes, 4 | `in`, `other`, type B | `NfcB.getApplicationData()` |
-| `protocol_info` | Bytes, 3 or more | `in`, `other`, type B | `NfcB.getProtocolInfo()` |
-| `pmm` | Bytes, 8 | `other`, type F | `NfcF.getManufacturer()`: the PMm |
-| `system_code` | Bytes, 2 | `other`, type F | `NfcF.getSystemCode()` |
-| `dsfid` | Bytes, 1 | `other`, type V | `NfcV.getDsfId()` |
-| `response_flags` | Bytes, 1 | `other`, type V | `NfcV.getResponseFlags()` |
-| `hi_layer_response` | Bytes, 1 or more | `in`, type B; optional | `IsoDep.getHiLayerResponse()`: what the card adds to its answer to ATTRIB, which a PC/SC reader doesn't pass on. Absent when Android gives none (null, or no bytes) |
-| `storage_classes` | Array of 1 to 8 open words, none twice | `in`, `other`; optional | The classes for a card's memory that Android offers for this tag: `mifare_classic` (`MifareClassic`) and `mifare_ultralight` (`MifareUltralight`). Absent when it offers none. Its list is open (below) |
-| `max_command` | Integer, 4 to 65,544 | `in` | `IsoDep.getMaxTransceiveLength()`, 65,544 at most: the longest command the phone sends |
-| `extended` | Boolean | `in` | `IsoDep.isExtendedLengthApduSupported()` |
-
-`max_command` and `extended` repeat the phone's limits for each card (§6.1, `pair`).
-
-In version 1 an NFC-F or NFC-V card is always `other`, and a type A memory card is `other` with
-its ATQA and SAK: no command reaches them. Their fields come from Android's public API only, so
-that a later version can add storage cards and FeliCa cards without changing this message (§13).
+| `historical` | Bytes | `in`, ISO-DEP card of type A | `IsoDep.getHistoricalBytes()`, all of them |
+| `atqa` | Bytes, 2 | `in`, type A | `NfcA.getAtqa()`, in the order Android gives it (§8.1) |
+| `sak` | Bytes, 1 | `in`, type A | The low byte of `NfcA.getSak()` |
+| `application_data` | Bytes, 4 | `in`, type B | `NfcB.getApplicationData()` |
+| `protocol_info` | Bytes, 3 or more | `in`, type B | `NfcB.getProtocolInfo()` |
+| `pmm` | Bytes, 8 | `in`, type F | `NfcF.getManufacturer()`: the PMm |
+| `system_code` | Bytes, 2 | `in`, type F | `NfcF.getSystemCode()` |
+| `dsfid` | Bytes, 1 | `in`, type V | `NfcV.getDsfId()` |
+| `response_flags` | Bytes, 1 | `in`, type V | `NfcV.getResponseFlags()` |
+| `hi_layer_response` | Bytes, 1 or more | `in`, ISO-DEP card of type B; optional | `IsoDep.getHiLayerResponse()`: what the card adds to its answer to ATTRIB, which a PC/SC reader doesn't pass on. Absent when Android gives none (null, or no bytes) |
+| `storage_classes` | Array of 1 to 8 open words, none twice | `in`; optional | The classes for a card's memory that Android offers for this tag: `mifare_classic` (`MifareClassic`) and `mifare_ultralight` (`MifareUltralight`). Absent when it offers none. Its list is open (below) |
+| `max_frame` | Integer, 1 to 65,514 | `in`, a storage card | The longest frame the phone sends the card: `getMaxTransceiveLength()` of the class that serves it (§8.5). **Its presence says that the card is a storage card**; an ISO-DEP card has none |
+| `max_command` | Integer, 4 to 65,544 | `in` | The longest command the phone takes for the card. ISO-DEP: `IsoDep.getMaxTransceiveLength()`, 65,544 at most. A storage card: `max_frame` + 30, what the longest transparent exchange puts around a frame, its lengths in their shortest form (§8.7); the PC takes each figure as it comes, and checks neither by the other |
+| `extended` | Boolean | `in` | Whether the phone takes extended form. ISO-DEP: `IsoDep.isExtendedLengthApduSupported()`. A storage card: true, the phone reading those commands itself |
 
 `hi_layer_response` and `storage_classes` are optional: an end that doesn't know them ignores
 them (§5.1), and a sender leaves either out rather than send it empty. ApduStudio shows them
@@ -558,8 +560,8 @@ with the card's other facts; nothing else depends on them.
 |---|---|---|---|
 | `id` | Integer | Always | The request's |
 | `outcome` | Word | Always | How it ended (§9.6) |
-| `answer` | Bytes, 2 to 65,538 | `ok` of a command | The answer as the card gave it, its status word included. Android giving fewer than 2 bytes is `failed`, not `ok` |
-| `us` | Integer | Always | The phone's own measure of `IsoDep.transceive`, in microseconds, without the network; for a reset, from reader mode turned off to the card activated or given up; 0 when nothing reached the NFC service (a class FF command, a refusal). The PC shows it as the phone's measure, never as its own |
+| `answer` | Bytes, 2 to 65,538 | `ok` of a command | The answer as the card gave it, its status word included, or the phone's own to a class FF command (§8.4) and to any command for a storage card (§8.5). `IsoDep` giving fewer than 2 bytes is `failed`, not `ok` |
+| `us` | Integer | Always | The phone's own measure of `IsoDep.transceive`, in microseconds, without the network; for a storage card, of the calls that reached the card, together (§8.5); for a reset, from reader mode turned off to the card activated or given up; 0 when nothing reached the card (a class FF command the phone answers alone, a refusal). The PC shows it as the phone's measure, never as its own |
 | `nfc_timeout` | Integer ≥ 1 | `timeout` of a command; optional | The NFC timeout the phone set for the command, when it bounded it below the one §9.3 computes: W, after a failure (§9.3). Absent otherwise, and on any other outcome |
 
 **`pong`**: the answer to `ping`. No field.
@@ -596,8 +598,8 @@ The phone SHOULD replace the port and addresses it keeps for the PC with these.
 reading, those whose `show.reads` is true (§9.5): the reading commands of ISO/IEC 7816-4's
 interindustry classes, PC/SC's in class FF, and those a library declares. It MAY leave it out,
 which only bounds fewer commands, and MUST NOT send it on any other. The phone uses it only to
-shorten a reading command's time after a failure: it approves nothing by it, a class FF command
-it answers itself has no time to shorten (§8.4), and a phone that doesn't bound commands
+shorten a reading command's time after a failure (§9.3): it approves nothing by it, a class FF
+command has no time to shorten, and a phone that doesn't bound commands
 ignores it. `show.reads` can't serve: `show` is for the screen, and the phone acts on none of
 it (§9.5).
 
@@ -645,7 +647,8 @@ phone's screen. Fields: `id`; `text`, "Success".
 
 ## 7. Versions
 
-- This document is version 1. The phone lists the versions it speaks in `pair` or `hello`; the PC
+- This document is version 2. Version 1, which served ISO-DEP cards only, was never released: an
+  end speaks version 2 alone. The phone lists the versions it speaks in `pair` or `hello`; the PC
   chooses the highest it speaks as well, and names it in `paired` or `hello`. A phone that is
   given a version it didn't list MUST take it as a protocol error.
 - `pair` and `hello` keep their `type` and their `versions`, of the same type, in every version,
@@ -658,11 +661,11 @@ phone's screen. Fields: `id`; `text`, "Success".
   give a case.
 - No version in common: the PC answers `error` `version` with the versions it speaks, and closes.
   Each end then tells the person which side to update: the one whose highest version is the
-  lower. On the phone: "This phone's app speaks version 1 of the link; ApduStudio needs 2:
+  lower. On the phone: "This phone's app speaks version 2 of the link; ApduStudio needs 3:
   update ApduStudio for Android.", with a button to Google Play. In ApduStudio: "ApduStudio
-  speaks version 1 of the phone link; this phone's app needs 2: update ApduStudio." The vectors
+  speaks version 2 of the phone link; this phone's app needs 3: update ApduStudio." The vectors
   `version` give cases.
-- A new version is needed for any change that an end of version 1 couldn't ignore: a new
+- A new version is needed for any change that an end of version 2 couldn't ignore: a new
   message, a new word in a field's list (but an open word, §5.2), a field that becomes
   required, a change of meaning. An optional field that an older end can ignore
   doesn't need one. An end SHOULD go on speaking the previous version while phones or PCs that
@@ -688,9 +691,10 @@ gives:
 | `reader` `nfc_stuck` | `SCARD_STATE_UNAVAILABLE` | `SCARD_E_READER_UNAVAILABLE`: "The phone's NFC isn't answering: turn NFC off and on in the phone's settings." |
 | `reader` `ready`, no card | `SCARD_STATE_EMPTY` | `SCARD_E_NO_SMARTCARD` |
 | `card` `in` | `SCARD_STATE_PRESENT`, with the ATR | A connection, protocol T=1; asked for T=0 only, `SCARD_E_PROTO_MISMATCH` |
-| `card` `other` | `SCARD_STATE_PRESENT` and `SCARD_STATE_MUTE`, no ATR | `SCARD_W_UNSUPPORTED_CARD`: "This NFC-F card doesn't take APDUs: this version of the phone link takes ISO-DEP cards only, and ApduStudio can't use it through a phone.", naming the card's technology as `tech` gives it: NFC-A, NFC-B, NFC-F or NFC-V |
 
-A connection's status (`SCardStatus`) is present, powered and specific, T=1, with the ATR.
+A connection's status (`SCardStatus`) is present, powered and specific, T=1, with the ATR. A
+storage card is a card like any other here, T=1 included, as through a PC/SC reader: ApduStudio
+sends it what the person's commands and scripts say, and knows no more of it.
 
 A card's `atqa` keeps the order in which Android gives its two bytes, which is the order the card
 sends them in: ISO/IEC 14443-3 sends the least significant byte first, so an ATQA often written
@@ -701,11 +705,19 @@ sends them in: ISO/IEC 14443-3 sends the least significant byte first, so an ATQ
 - **Polling.** The phone's reader mode polls NFC-A, NFC-B, NFC-F and NFC-V
   (`NfcAdapter.FLAG_READER_NFC_A`, `_NFC_B`, `_NFC_F` and `_NFC_V`), with
   `FLAG_READER_SKIP_NDEF_CHECK`, so that Android sends the card nothing of its own. The phone
-  reports every card it finds: one whose tag offers `IsoDep` as `in`, of type A or B; any other
-  as `other`, with the technology its tag offers (`NfcA`, `NfcB`, `NfcF` or `NfcV`).
-- **Settling.** The phone tells a card by its `card` message, `in` or `other`. For a card that
-  came into the field, it SHOULD send that message only once the card has stayed in place about
-  500 ms, and check then that it is still there. Laying a card on a phone or lifting it makes it
+  serves every card it finds, by the first of these classes that Android lists for its tag:
+
+  1. `IsoDep`: an ISO-DEP card, of type A or B, whatever else is listed. A card with a memory
+     card's emulation beside its ISO-DEP side is served by its APDUs: part 3 forbids a reader to
+     map commands for a card that understands them (§3.2.2.1).
+  2. `MifareClassic`, then `MifareUltralight`: a type A storage card whose memory Android
+     reaches.
+  3. `NfcV`, `NfcA`, `NfcB`, `NfcF`: any other storage card.
+
+  The class chosen is the only one the phone connects to for the card's stay: Android connects a
+  tag to one class at a time.
+- **Settling.** The phone tells a card by its `card` `in`. For a card that came into the field,
+  it SHOULD send that message only once the card has stayed in place about 500 ms, and check then that it is still there. Laying a card on a phone or lifting it makes it
   come and go: the phone may find it and lose it within about 1 s. Told at once, each such flap
   reached the PC as an activation, which could end a connection to the card; a card that lay
   still was never lost (measured on a Pixel 6). A card gone before it has stayed is never told:
@@ -727,7 +739,7 @@ sends them in: ISO/IEC 14443-3 sends the least significant byte first, so an ATQ
   the card goes before it is told, and the next card told takes it. So the numbers on a link
   follow each other. A random start keeps a number from one run of the app from meaning another
   card in the next.
-- The phone keeps a card connected (`IsoDep.connect()`) from one ApduStudio connection to the
+- The phone keeps a card connected (`connect()` of its class) from one ApduStudio connection to the
   next and across links, so that the card keeps its selected application. Its activation number
   stays the same for as long as it stays activated.
 - `cause` `arrived`: the card came into the field, or the phone found it again after losing it
@@ -737,7 +749,11 @@ sends them in: ISO/IEC 14443-3 sends the least significant byte first, so an ATQ
   `IllegalStateException` with the card still there (§9.3).
 - The phone SHOULD notice a card that left with no command in flight within 1 s, and send
   `card` `out`. Android tells nothing by itself in reader mode: checking that the card is there
-  once a second is enough.
+  once a second is enough (`isConnected()` of its class). The check may reach a storage card, and
+  disturb what a script has under way: the phone SHOULD leave it out while a sector is
+  authenticated (§8.5) or a transparent session is open (§8.7), until 30 s have passed since the
+  last command, and for 3 s after a transparent exchange outside a session. A card that left is
+  then found lost at the next command, or by the check once it comes back.
 - An ApduStudio connection is bound to the activation that was current when it was made, or when
   it last reconnected. When that activation ends:
   - with `card` `out`, the connection's calls give `SCARD_W_REMOVED_CARD` until it reconnects;
@@ -754,8 +770,8 @@ sends them in: ISO/IEC 14443-3 sends the least significant byte first, so an ATQ
 
 ### 8.3 The ATR
 
-The phone builds the ATR as PC/SC lays it out for a contactless card that takes APDUs (part 3,
-§3.1.3.2.3.1):
+**An ISO-DEP card.** The phone builds the ATR as PC/SC lays it out for a contactless card that
+takes APDUs (part 3, §3.1.3.2.3.1):
 
 | Byte | Value | Meaning |
 |---|---|---|
@@ -777,6 +793,23 @@ The phone builds the ATR as PC/SC lays it out for a contactless card that takes 
   data `A1 23 45 67` and protocol information `00 81 71` give
   `3B 88 80 01 A1 23 45 67 00 81 71 00 59`.
 
+**A storage card.** The phone builds the ATR that part 3 lays out for one (§3.1.3.2.3.2, table
+3-6), 20 bytes: `3B 8F 80 01`, then 15 historical bytes, then TCK as above. The historical bytes
+are `80 4F 0C`, PC/SC's RID `A0 00 00 03 06`, SS, NN NN, and `00 00 00 00`. SS is the standard and
+NN NN the card's name, by the tables of the supplement [PCSC3N]:
+
+| The class that serves the card | SS | NN NN |
+|---|---|---|
+| `MifareClassic` | `03`, ISO/IEC 14443-3 type A | When `getType()` is `TYPE_CLASSIC`, by `getSize()`: `00 26` for 320 bytes, `00 01` for 1,024, `00 02` for 4,096. Otherwise `00 00` |
+| `MifareUltralight` | `03` | By `getType()`: `00 03` Ultralight, `00 3A` Ultralight C, `00 00` otherwise |
+| `NfcA` | `03` | `00 00`, no name given |
+| `NfcB` | `07`, ISO/IEC 14443-3 type B | `00 00` |
+| `NfcF` | `11`, FeliCa | `00 3B`, FeliCa |
+| `NfcV` | `0B`, ISO/IEC 15693-3 | `00 00` |
+
+The name is Android's classification: the phone sends the card nothing to learn it. An NFC-V card
+gives `3B 8F 80 01 80 4F 0C A0 00 00 03 06 0B 00 00 00 00 00 00 63`.
+
 The PC MUST take the ATR as the phone gives it, builds none of its own for a phone, and decodes
 it as one from any PC/SC reader. The other fields of `card` (UID, technology, historical bytes,
 ATQA and SAK or ATQB's fields, `hi_layer_response`, `storage_classes`, and an NFC-F or NFC-V
@@ -786,27 +819,44 @@ card's own fields) are for showing and logs. The vectors `atr` give cases.
 
 A command whose class byte is `FF` is for the reader, as with any PC/SC reader: ISO/IEC 7816-4
 leaves that value out of the classes a card command may have. The phone MUST answer every such
-command itself, whatever its instruction, never send it to the card, and report `us` 0: the
-commands of part 3 that write to a storage card or load and use its keys reach no card through
-a phone. Version 1 knows one of them, GET DATA (part 3, §3.2.2.1.3). The phone checks, in this
-order:
+command itself, and never send it to a card as it came. ApduStudio makes none of them up: they
+come from the person's commands, scripts and libraries, as they would for a PC/SC reader. Each
+choice below follows part 3 and its supplements; where they are silent, the choice is the
+phone's, and said.
 
-1. An instruction other than `CA`: `6A 81`, function not supported.
-2. A command that isn't 5 bytes, with no data and a short Le: `67 00`, wrong length.
-3. P2 other than `00`, or P1 other than `00` and `01`: `6B 00`, wrong P1-P2.
-4. The data, by P1 and the card's type; an empty UID gives `6A 81`:
+- **An ISO-DEP card** has one of them, GET DATA; any other instruction gets `6A 81`, function not
+  supported. None reaches the card, and `us` is 0.
+- **A storage card** has GET DATA and the commands of §8.5.
 
-   | P1 | Type A | Type B |
+**GET DATA** (`FF CA`; part 3, §3.2.2.1.3) is the same for both. The phone checks, in this order:
+
+1. A command that isn't 5 bytes, with no data and a short Le: `67 00`, wrong length.
+2. P2 other than `00`, or P1 not in the table: `6B 00`, wrong P1-P2.
+3. The data, by P1. A fact that the card's kind doesn't have, or that Android didn't give, and an
+   empty UID: `6A 81`.
+
+   | P1 | The data | For |
    |---|---|---|
-   | `00` | The UID (`Tag.getId()`) | The PUPI (`Tag.getId()`) |
-   | `01` | The historical bytes of the ATS, all of them | None: `6A 81`, part 3 defining this value for type A's ATS only |
+   | `00` | `uid`: the UID, the PUPI or the IDm, in the order the card sent it | Every card |
+   | `01` | `historical`: the historical bytes of the ATS, all of them | An ISO-DEP card of type A |
+   | `F0` | `atqa` | Type A |
+   | `F1` | `sak` | Type A |
+   | `F2` | `application_data` | Type B |
+   | `F3` | `protocol_info` | Type B |
+   | `F4` | `pmm` | NFC-F |
+   | `F5` | `system_code` | NFC-F |
+   | `F6` | `dsfid` | NFC-V |
+   | `F7` | `response_flags` | NFC-V |
+   | `F8` | `hi_layer_response` | An ISO-DEP card of type B |
 
-5. Le `00` or equal to the data's length: the data, then `90 00`. Le longer: the data, then
+   Part 3 defines `00` and `01`. `F0` to `F8` are ApduStudio's own: they give what the `card`
+   message says (§6.1), so that a script can use it.
+4. Le `00` or equal to the data's length: the data, then `90 00`. Le longer: the data, then
    `62 82`, end of data before Le bytes, with no padding, as part 3's table says. Le shorter:
    `6C xx` alone, where xx is the data's length, with no data: ISO/IEC 7816-4's `6C xx` asks
    for the command again with that Le, which ApduStudio does by itself (§9.1).
 
-For a type A card whose UID is `08 A1 23 45` and historical bytes `41 50 44 55`:
+For an ISO-DEP card of type A whose UID is `08 A1 23 45` and historical bytes `41 50 44 55`:
 
 | Command | Answer |
 |---|---|
@@ -814,28 +864,230 @@ For a type A card whose UID is `08 A1 23 45` and historical bytes `41 50 44 55`:
 | `FF CA 00 00 08` | `08 A1 23 45 62 82` |
 | `FF CA 00 00 02` | `6C 04` |
 | `FF CA 01 00 00` | `41 50 44 55 90 00` |
+| `FF CA F1 00 00` | `20 90 00` |
+| `FF CA F4 00 00` | `6A 81` |
 | `FF CA 02 00 00` | `6B 00` |
 | `FF CA 00 00` | `67 00` |
 | `FF B0 00 00 10`, `FF D6 00 00 04 01 02 03 04`, `FF 82 ...`, `FF 86 ...`, `FF 00 00 00 00` | `6A 81` |
 
 A type B card answers `FF CA 01 00 00` with `6A 81`. The transcript `get-data` and the vectors
-`get_data` give more. PC/SC's commands for storage cards will come with a version of their own.
+`get_data` give more.
+
+### 8.5 Storage cards: part 3's commands
+
+The phone answers every command for a storage card itself, calling the class that serves the card
+(§8.2) when the command needs it. It checks, in this order:
+
+1. A class other than `FF`: `68 00`, class not supported (part 3, table 3-7): the card takes no
+   APDU.
+2. An instruction that the table below doesn't give for the class: `6A 81`.
+3. The command's form, then P1-P2, then the rest, in the order each command gives. `FF C2` alone
+   has P1-P2 before its form: they say which command it is (§8.7).
+
+| Command | `MifareClassic` | `MifareUltralight` | `NfcV` | `NfcA`, `NfcB`, `NfcF` |
+|---|---|---|---|---|
+| GET DATA (`FF CA`) | §8.4 | §8.4 | §8.4 | §8.4 |
+| READ BINARY (`FF B0`) | A block | Pages | Blocks (§8.6) | `6A 81` |
+| UPDATE BINARY (`FF D6`) | A block | A page | A block (§8.6) | `6A 81` |
+| LOAD KEYS (`FF 82`) | Yes | Yes | Yes | Yes |
+| GENERAL AUTHENTICATE (`FF 86`) | A sector | `6A 81` | `6A 81` | `6A 81` |
+| `FF C2 00 00`, MANAGE SESSION | §8.7 | §8.7 | §8.7 | §8.7 |
+| `FF C2 00 01`, TRANSPARENT EXCHANGE | `6A 81` | §8.7 | §8.7 | §8.7 |
+
+**When a call fails.** With the card still there, Android says neither that the card refused nor
+that the frame was lost: the phone answers `6F 00`, no precise diagnosis, with no data, and the
+card stays activated. After a write, `6F 00` leaves it unknown whether the card wrote: read it
+back. With the card gone, the outcome is `lost` (§9.3).
+
+**READ BINARY**, `FF B0 P1 P2 Le` (part 3, §3.2.2.1.8). P1-P2 is the number of a page or a block,
+not a byte's address. The form is a short Le or an extended one of 256 at most: any other, `67 00`.
+The limit of 256 bytes is ApduStudio's: at a few milliseconds a frame, more would keep the card
+and the person waiting with nothing to show; a script reads on from there.
+
+- `MifareUltralight`: Le bytes from page P1-P2 on, by as many calls of `readPages` as needed, each
+  giving 4 pages, 16 bytes; what comes beyond Le is left out. Le `00`: 16 bytes, one call. Part
+  3's "until the end" would need the memory's size, which this class doesn't give. Pages go from 0
+  to 255: a first page beyond gives `6A 82`, and a read that goes past the last one gives what was
+  read and `62 82`. Within them, the card decides what a page beyond its memory gives: many start
+  again from page 0.
+- `MifareClassic`: block P1-P2, 16 bytes, by `readBlock`. In this order: a block above 255, the
+  most Android takes, `6A 82`; a block whose sector isn't the one authenticated, `69 82`, with no
+  call; Le above 16, `6C 10`. Then Le `00` or 16: the block; Le from 1 to 15: its first Le bytes.
+  `getBlockCount` bounds nothing: Android guesses it, and some cards have more blocks than it says.
+
+**UPDATE BINARY**, `FF D6 P1 P2 Lc data` (part 3, §3.2.2.1.9), short Lc and no Le; any other form,
+`67 00`.
+
+- `MifareUltralight`: page P1-P2, 4 bytes, by `writePage`. In this order: a page above 255,
+  `6A 82`; another length, `67 00`.
+- `MifareClassic`: block P1-P2, 16 bytes, by `writeBlock`. In this order: a block above 255,
+  `6A 82`; a block whose sector isn't the one authenticated, `69 82`; another length, `67 00`; none
+  of them with a call.
+
+**LOAD KEYS**, `FF 82 P1 P2 Lc key` (part 3, §3.2.2.1.4), keeps a key in the phone's memory, with
+no call. The checks: a form other than a short Lc and its data, `67 00`; P1's bit 7, a reader key,
+`69 83`; bit 6, a key sent encrypted, `69 85`; bit 5, non-volatile memory, `69 87`; bit 4, `6B 00`
+(the low four bits don't count, as part 3 says); P2, the key's number, above `0F`, `69 88`; a key
+of other than 6 bytes, `69 89`. Then `90 00`. A key replaces the one of the same number. The keys
+last as long as the link: the phone drops them when it ends, and MUST NOT write them to its
+storage or its log. They serve any card of the link. A LOAD KEYS shows on the phone's screen like
+any command, key included, and stays among its exchanges as long as they do (§12): as the PIN of a
+VERIFY does, and as in ApduStudio's window. The keys are a test card's.
+
+**GENERAL AUTHENTICATE**, `FF 86 00 00 05 01 MSB LSB type number` (part 3, §3.2.2.1.6), for
+`MifareClassic`. The checks: a form other than these 10 bytes, `67 00`; P1-P2 other than `00 00`,
+`6B 00`; a version byte other than `01`, `6A 80`; a key type other than `60` (key A) and `61` (key
+B), the values part 3 gives, `69 86`; a block above 255, `65 81`; a key number above `0F`,
+`69 88`; no key loaded under that number, `69 84`. Then the phone calls
+`authenticateSectorWithKeyA` or
+`authenticateSectorWithKeyB` for the block's sector (`blockToSector`): `90 00` when Android says
+yes, `69 82` when it says no, for a sector the card doesn't have too. The card keeps one sector
+authenticated at a time: the phone remembers the last one that succeeded, and forgets it when an
+authentication or any call fails, when its own check that the card is there runs again (§8.2), as
+the check may start the card anew, when the activation ends, and when the link ends, with the keys:
+on the next link, reading a block of it gives `69 82`.
+
+**The measure.** `us` is the sum of the calls that reached the card, 0 when there was none.
+
+### 8.6 NFC-V: an ISO/IEC 15693 card's blocks
+
+Android has no class for an NFC-V card's memory, but ISO/IEC 15693-3 gives every maker's cards the
+same commands for it. The phone builds them, and sends them by `NfcV.transceive`, which adds the
+CRC. A frame is the flags `22` (the high data rate; the card addressed by its UID, so that no
+other answers), the command, the UID as `uid` gives it, then the parameters:
+
+| Command | Frame |
+|---|---|
+| Read Single Block, blocks 0 to 255 | `22 20`, the UID, the block |
+| The same, from block 256 on | `22 30`, the UID, the block in 2 bytes, least significant first |
+| Write Single Block, blocks 0 to 255 | `22 21`, the UID, the block, the data |
+| The same, from block 256 on | `22 31`, the UID, the block in 2 bytes, least significant first, the data |
+| Get System Information | `22 2B`, the UID |
+
+An answer begins with its flags. Bit 0 set says an error, whose code is the next byte; clear, the
+data follow. An answer that is neither (empty, an error without its code, a read without data)
+counts as a call that failed (§8.5).
+
+- **READ BINARY**: Le bytes from block P1-P2 on, one frame per block, as many as needed; what comes
+  beyond Le is left out, and the size of a block is what the card gives. Le `00`: to the end of the
+  memory, 256 bytes at most.
+- **The end of the memory** is what the card says, never what its silence might mean. When a block
+  gives error `10`, the card doesn't have it. When it gives another error, or the call fails, the
+  phone asks once for the number of blocks (Get System Information, when bit 2 of its information
+  flags says that the memory's size is there), and the memory ends before that number. A number
+  that denies a block this command has just read counts as none. At the end:
+  no byte read, `6A 82`; Le `00`, the bytes read and `90 00`; another Le, the bytes read and
+  `62 82`.
+- **Otherwise** the read fails with the status word of the block's error, and no data: a memory
+  read in part never passes for a whole one.
+
+  | The card's error | Status word |
+  |---|---|
+  | `01`, the command isn't supported | `6A 81` |
+  | `10`, the block doesn't exist | `6A 82` |
+  | `12`, the block is locked | `69 86` |
+  | `13`, the block wasn't programmed | `65 81` |
+  | `15`, the block is protected in read | `69 82` |
+  | Any other, or a call that failed | `6F 00` |
+
+- **UPDATE BINARY**: block P1-P2, as many bytes as a block has. When the phone hasn't read a block
+  of this card since its activation, it reads the one to write first, to learn that size; if that
+  read doesn't give the block, the command answers as a READ BINARY of that block would, and
+  nothing is written.
+  Data of another length: `67 00`, and nothing is written. Then one frame, and `90 00`, or the
+  status word of the card's error.
+- **A write without an answer** may have been done (`6F 00`). Some cards answer a write only when
+  asked in a way that Android doesn't offer: read the block back.
+
+Reading 8 bytes from block 0 of a card whose blocks have 4:
+
+```text
+command   FF B0 00 00 08
+frames    22 20 (UID) 00  ->  00 41 50 44 55
+          22 20 (UID) 01  ->  00 01 02 03 04
+answer    41 50 44 55 01 02 03 04 90 00
+```
+
+### 8.7 The transparent exchange
+
+PC/SC's supplement for contactless cards [PCSC3C] has the reader carry a frame that the
+application built, and the card's answer, as they are. This is how a script talks to a card whose
+commands part 3 doesn't cover: an NFC-F card, or an NFC-V card beyond its blocks. The phone reads
+nothing in the frame.
+
+`FF C2 P1 P2 Lc data`, with or without Le, short or extended; Le isn't judged, and the answer comes
+whole. The checks, in this order: P1 other than `00`, or P2 above `03`, `6B 00`; P2 `02` (switch
+protocol) or `03` (increment and decrement, amendment 1 [PCSC3A]), or P2 `01` for `MifareClassic`,
+`6A 81`; no data, or another form, `67 00`.
+
+The data are BER-TLV data objects, a length in any of BER's definite forms, a longer one than
+needed included, with nothing between them: a `00` or `FF` where a tag should be isn't an object.
+The phone reads them all before it does anything. Its answer is the generic error status,
+`C0 03 nn SW1 SW2`, then what the command gives, then `90 00`. With no error, nn is `00` and the
+status word `90 00`. When an object is refused, nn is its number, from `01`, and nothing is sent to
+the card. The first one refused is told. An object that isn't listed, or is given twice: `6A 81`; a
+wrong length: `67 00`. Data that aren't such objects, or lack the one the command needs: nn `00`,
+`6A 80`.
+
+**MANAGE SESSION** (P2 `00`) takes the start and the end of a session (`81 00`, `82 00`), and the
+version (`80 03` and 3 bytes), which gives `80 03 01 00 00`: version 1.0 of the supplement. At least
+one object is needed. During a session the phone leaves out its own check that the card is there
+(§8.2), as the supplement has the reader stop what it does by itself; an exchange needs no session.
+A session ends with the activation and with the link too.
+
+**TRANSPARENT EXCHANGE** (P2 `01`) takes:
+
+| Object | Value | On the phone |
+|---|---|---|
+| `95`, needed | The frame, 1 to `max_frame` bytes; another length, `67 00` | Sent by `transceive` of the class that serves the card, as it came |
+| `5F 46` | 4 bytes, a time in microseconds, least significant byte first | The time allowed for the answer: below |
+| `90` | 2 bytes, `00 00`: Android adds and checks the CRC and the parity. Another value, `6A 81` | Nothing |
+| `91`, `92` | 1 byte, `00`: whole bytes only. Another value, `6A 81` | Nothing |
+
+What the frame and the answer hold is what Android's class takes and gives:
+
+| Class | The frame | The answer |
+|---|---|---|
+| `NfcA`, `MifareUltralight`, `NfcB` | The command, whole bytes, without its CRC | Without its CRC |
+| `NfcF` | From the length byte on, which counts itself; no preamble, sync code or CRC | The same |
+| `NfcV` | From the flags byte on, without the CRC | The same |
+
+- **The card answers**: `C0 03 00 90 00`, `97` with the answer, `90 00`. The length of `97` is
+  BER's: one byte up to 127, `81 xx` to 255, `82 xx xx` beyond.
+- **The call fails with the card still there**: `C0 03 nn 64 01 90 00`, no answer from the card, nn
+  being the number of `95`, as in the supplement's own example. With the card gone, `lost`.
+- **Time.** Without a timer, the class's own limit holds. A timer longer than it raises it, where
+  the class has `setTimeout`; a shorter one changes nothing, as Android's limit counts the phone's
+  own work too, which a time computed for the card alone doesn't. `NfcB` and `NfcV` keep Android's
+  limit whatever the timer says. So a script written for a PC/SC reader, whose timer is needed
+  there, goes through a phone as it is. The command's NFC timeout bounds the whole (§9.3).
+- **Not for `MifareClassic`**: `6A 81`. After an authentication, the frames are the NFC
+  controller's business.
+
+A frame `02 20 00` (ISO/IEC 15693-3's Read Single Block, block 0) to an NFC-V card that answers
+`00 41 50 44 55`, with a timer of 20 ms:
+
+```text
+command   FF C2 00 01 0C 5F 46 04 20 4E 00 00 95 03 02 20 00 00
+answer    C0 03 00 90 00 97 05 00 41 50 44 55 90 00
+```
 
 ## 9. Commands
 
 ### 9.1 A command and its response
 
 - ApduStudio sends `command` with the activation its connection is bound to. When that activation
-  is the current one and the reader is ready, the phone: answers a class FF command itself
-  (§8.4); refuses a command too long (§9.2); sets the NFC timeout (§9.3); calls
-  `IsoDep.transceive` off its interface's thread, measuring it; and answers `response`.
+  is the current one and the reader is ready, the phone: refuses a command too long (§9.2);
+  answers a class FF command itself (§8.4), and any command for a storage card (§8.5), calling
+  Android's class for the card when the command needs it; for any other, sets the NFC timeout
+  (§9.3) and calls `IsoDep.transceive`; and answers `response`. It makes each call off its
+  interface's thread, and measures it.
 - Otherwise it sends nothing to the card. It answers `no_card` when no activation told is
   current: no card is activated, or the card is still settling (§8.2), which the PC can't name
   yet. It answers `stale` when another activation, told, is current. Such a command crossed the
-  phone's `card` messages on the wire. A command or a reset (§10.2) naming the activation of a
-  card `other` gets `no_card`, with `us` 0: no card that takes APDUs is activated.
-- The phone sends the command to the card as it came, whatever its content. It decodes no
-  command, and never sends one of its own: no GET RESPONSE, no SELECT. ApduStudio follows the
+  phone's `card` messages on the wire.
+- The phone sends a command to an ISO-DEP card as it came, whatever its content. It decodes none,
+  and never sends one of its own: no GET RESPONSE, no SELECT. ApduStudio follows the
   status words `61 xx` and `6C xx` itself when its follow-up setting is on (off by default), as
   with any reader: one call may then send two commands or more, each a request of its own (the
   transcript `get-response`).
@@ -871,7 +1123,8 @@ The extended cases are a command's extended form. The vectors `apdu` give cases.
   `max_command`, or when it is in extended form and `extended` is false. The PC MUST NOT send
   one: it fails the call with `SCARD_E_INVALID_PARAMETER`, with both figures: "This command has
   300 bytes; the phone sends 261 at most." or "This command uses extended length, which this
-  phone doesn't send." The phone MUST check as well, and answer `too_long` without sending it.
+  phone doesn't send.", and for a storage card, "This command has 300 bytes; the phone takes 283
+  at most for this card." The phone MUST check as well, and answer `too_long` without sending it.
 - **Shorter limits.** Below the phone's figure, the card may set a lower limit, and for the
   longest commands the phone too. In the study, one type A card failed every command of 62 bytes
   or more on all three phones, and a command of 32,777 bytes to a type B card went through on
@@ -903,6 +1156,25 @@ The extended cases are a command's extended form. The vectors `apdu` give cases.
   it is `interrupted` (§9.4); otherwise it is `lost` if the card is gone, and if the card is
   still there, the phone connects to it again, announces a new activation (`card` `in`, cause
   `reset`) and answers `failed`. The vectors `classify` give cases.
+- **A storage card's command** may take several calls to Android's class, or none (§8.5). Its NFC
+  timeout, computed as above, bounds them all together, and the card's presence alone decides how a
+  failure ends, where an ISO-DEP command's is judged by the time it took:
+  - each call keeps the class's own limit, which the phone reads (`getTimeout`) as it connects,
+    before it sets any; a timer object may raise it (§8.7). The phone sets it (`setTimeout`)
+    before a call when it has to change, and never beyond what is left of the NFC timeout. `NfcB`
+    and `NfcV` have neither method: Android's own limit holds;
+  - a call that throws `TagLostException` or another `IOException` with the card still there
+    doesn't fail the command: the phone answers `ok` with a status word that says so (§8.5), and
+    the card stays activated. With the card gone, it is `lost`. When the exception came at least
+    the NFC timeout less 10 ms after the first call began, a card that seems gone may only have
+    kept silent: the phone also turns reader mode off and on once, after its `card` `out`, as
+    after a time out below. It does so too when its check of the card doesn't return within 1 s,
+    which counts as a card gone: `lost`;
+  - between two calls, once the NFC timeout has passed, the phone makes no other, and answers
+    `6F 00`, with no data: the card is still there;
+  - so a storage card's command never ends as `timeout`, nor as `failed` but after an
+    `IllegalStateException`;
+  - `reading` changes nothing: there is no `failed` to bound a command after.
 - **After a time out** the phone sends `card` `out`, then turns reader mode off and on once to
   find the card again: one phone measured found it by itself, one only that way, one not at all
   until NFC was turned off and on.
@@ -933,9 +1205,9 @@ The extended cases are a command's extended form. The vectors `apdu` give cases.
   value; neither is a protocol error.
 - **The phone's own deadline.** The phone MUST NOT call the NFC service from its interface's
   thread, and keeps a deadline on each call to it: 5 s for turning reader mode on or off, the NFC
-  timeout plus 2,000 ms for `transceive`, each counted from when the call to the NFC service
-  starts, not from when the phone queued it, so that a call waiting behind a long command doesn't
-  use up its time. When a deadline passes, the phone sends `card` `out`, `reader` `nfc_stuck`,
+  timeout plus 2,000 ms for `transceive` (for a storage card's command, for all its calls
+  together), each counted from when the call to the NFC service starts, not from when the phone
+  queued it, so that a call waiting behind a long command doesn't use up its time. When a deadline passes, the phone sends `card` `out`, `reader` `nfc_stuck`,
   then the response `nfc_stuck`.
 - **ApduStudio's deadline.** If no response comes within the NFC timeout plus 5,000 ms of the
   command, or 15,000 ms of a `reset`, the PC fails the call with `SCARD_E_TIMEOUT`, sends
@@ -950,14 +1222,20 @@ The extended cases are a command's extended form. The vectors `apdu` give cases.
   response as before, within the same deadline.
 - If the command hasn't reached the NFC service, the phone drops it and answers `cancelled`:
   nothing went to the card.
-- If it is in `IsoDep.transceive`, the phone calls `IsoDep.close()` from another thread, which
-  ends the call (Android documents it), then connects to the card again. The card may have
+- If it is in a call to the card's class (`IsoDep.transceive`, or a storage card's calls, §8.5),
+  the phone calls the class's `close()` from another thread, which ends the call (Android
+  documents it), makes no other, then connects to the card again. The card may have
   received the command, and may have lost its selected application: phones differ (study). Once
   the phone has called `close()`, the activation has ended, whatever `transceive` then gives:
   the phone sends `card` `in` with a new number and cause `reset` (or `card` `out` if the card
   doesn't connect again), then its response: `interrupted` if the call ended without an answer;
   `ok` with the answer if the card answered as the phone closed it (the transcript
   `cancel-after-answer`).
+- **A storage card's command of several calls** (§8.5) that is stopped before its last one answers
+  `interrupted`, and drops what it had read, even if the card answered the call that `close()`
+  ended: a part of a memory never passes for the whole. It answers `ok` only when that answer needs
+  no further call (the transcript `storage-cancel-part`). Stopped between a write's reading of its
+  block and the write itself, it has written nothing.
 - The phone answers a `cancel` within 1 s. A `cancel` whose `id` awaits no response, because the
   response crossed it, is ignored; ApduStudio takes that response as the command's.
 - ApduStudio fails the call with `SCARD_E_CANCELLED`, with words that say whether the card may
@@ -994,13 +1272,13 @@ entry.
 
 | `outcome` | Request | What happened | Reached the card | The card after |
 |---|---|---|---|---|
-| `ok` | Command | The card answered; or the phone answered class FF itself | Yes (class FF: no) | Unchanged; after a cancel that closed the connection, `card` `in` of cause `reset`, or `out`, sent before (§9.4) |
+| `ok` | Command | The card answered; or the phone answered itself: class FF, or any command for a storage card, whose status word then says what came of it (§8.5) | Yes, or as the status word says; no when `us` is 0 | Unchanged; after a cancel that closed the connection, `card` `in` of cause `reset`, or `out`, sent before (§9.4) |
 | `ok` | Reset | The card was activated again | | `card` `in`, cause `reset`, sent before |
 | `lost` | Command | The card left during the command | Maybe | `card` `out`, sent before |
-| `timeout` | Command | The card didn't answer within the NFC timeout, or W after a failure (`nfc_timeout`, §9.3) | Maybe | `card` `out` before; found again later perhaps |
-| `failed` | Command | The command failed with the card still there | Maybe | Unchanged; after an `IllegalStateException`, `card` `in` of cause `reset`, sent before (§9.3) |
+| `timeout` | Command | An ISO-DEP card didn't answer within the NFC timeout, or W after a failure (`nfc_timeout`, §9.3) | Maybe | `card` `out` before; found again later perhaps |
+| `failed` | Command | The command failed with the card still there (a storage card: after an `IllegalStateException` only, §9.3) | Maybe | Unchanged; after an `IllegalStateException`, `card` `in` of cause `reset`, sent before (§9.3) |
 | `stale` | Command, reset | Since the activation the request names, another was told and is current: the card left and came back, or the phone found it again (§8.2) | No | A new activation, announced |
-| `no_card` | Command, reset | The activation the request names ended, and none told since is current: no card is activated, or the next card is still settling, found again in place or not (§8.2); or the request names a card `other` (§9.1) | No | `card` `out`, sent before; a card settling is told once it has settled; a card `other` stays as it was |
+| `no_card` | Command, reset | The activation the request names ended, and none told since is current: no card is activated, or the next card is still settling, found again in place or not (§8.2) | No | `card` `out`, sent before; a card settling is told once it has settled |
 | `too_long` | Command | Too long for this phone and card (§9.2) | No | Unchanged |
 | `cancelled` | Command | Stopped before it reached the NFC service | No | Unchanged |
 | `interrupted` | Command | Stopped during `transceive` | Maybe | `card` `in` of cause `reset`, or `out`, sent before; on the phone's Stop, neither: the link ends right after (§11.2) |
@@ -1036,7 +1314,6 @@ hundredths in whole numbers.
 | Stop on the phone during a command | `SCARD_E_CANCELLED` | "The person at the phone stopped the link during this command." |
 | A reader not linked, `away`, `nfc_off`, `nfc_stuck` | `SCARD_E_READER_UNAVAILABLE` | As §8.1 |
 | No card | `SCARD_E_NO_SMARTCARD` | |
-| A card `other` | `SCARD_W_UNSUPPORTED_CARD` | As §8.1 |
 | `no_card` to a reset: the card wasn't found again | `SCARD_E_NO_SMARTCARD` | "The card wasn't found again after the reset: lay it back on the phone." |
 | Unpower or Eject | `SCARD_E_CANT_DISPOSE` | "A phone can't cut a card's power: take the card away from the phone, then lay it back." |
 | An escape command (`SCardControl`), refused at once, before any approval is asked | `SCARD_E_UNSUPPORTED_FEATURE` | "A phone reader takes no escape commands." |
@@ -1055,9 +1332,7 @@ The vectors `outcome` give the code of each outcome.
 - **Reset** (a Reconnect or a Disconnect with Reset) sends `reset`. The phone turns reader mode
   off and on, which made each phone measured activate the card again and drop its selected
   application, and waits up to 3 s for the card. It sends `card` `in` with a new number and cause
-  `reset`, then the response `ok`; or `card` `out`, then `no_card`. It answers within 10 s. A
-  `reset` naming the activation of a card `other` gets `no_card`, with `us` 0, at once: the phone
-  doesn't turn reader mode off and on (§9.1).
+  `reset`, then the response `ok`; or `card` `out`, then `no_card`. It answers within 10 s.
   ApduStudio SHOULD say that the phone doesn't tell whether the card lost its power.
 - **Unpower** and **Eject** fail with `SCARD_E_CANT_DISPOSE`, and send nothing over the link:
   no call open to an app cuts the field.
@@ -1119,8 +1394,20 @@ them:
   equal or longer, both answer alike.
 - **`FF CA 01 00 00` on a type B card**: `6A 81` (§8.4). A PC/SC reader may answer otherwise:
   one we tested answered `6F 00`.
-- **Other class FF commands**: `6A 81`, and none reaches the card (§8.4); a PC/SC reader may
-  carry out part 3's commands for storage cards.
+- **GET DATA with P1 `F0` to `F8`**: the card's facts, ApduStudio's own values (§8.4); a PC/SC
+  reader answers them its own way, `6B 00` for one.
+- **Other class FF commands to an ISO-DEP card**: `6A 81`, and none reaches the card (§8.4).
+- **Class FF on a storage card**: part 3 leaves choices to each reader, and readers differ among
+  themselves. The phone's are in §8.5 to §8.7: 16 bytes for a READ BINARY of a MIFARE Ultralight
+  card with Le `00`, `6A 81` for what it doesn't carry out, `6F 00` or `64 01` when a call failed
+  and Android doesn't say why; 256 bytes at most per READ BINARY, `67 00` for an extended Le that
+  asks for more, where part 3 allows 65,536. A script that gives Le, up to 256, reads alike through
+  both.
+- **A card's short answers** (an acknowledgement of 4 bits, say) come through a transparent
+  exchange as Android gives them, in a whole byte, with no `92`: Android doesn't say how many
+  bits came.
+- **A storage card's name** in its ATR is Android's guess of its type (§8.3); a PC/SC reader may
+  read more of the card, and name it otherwise.
 - **The ATR**: a type A card's takes 15 historical bytes at most; a type B card's last
   historical byte is `00`, Android not giving the MBLI (§8.3).
 - **T=1 only**: asked for T=0 alone, `SCARD_E_PROTO_MISMATCH`.
@@ -1131,7 +1418,6 @@ them:
   `SCARD_E_INVALID_PARAMETER`, and lower limits found only by failing (§9.2).
 - **A time limit per command** (§9.3), which a PC/SC reader doesn't have; for a reading command
   just after a failed one, about 1.5 s.
-- **A card without ISO-DEP**: present and mute, `SCARD_W_UNSUPPORTED_CARD` (§8.1).
 - **The reader comes and goes** with the link: `SCARD_E_READER_UNAVAILABLE` while it isn't
   linked (§8.1).
 - **Durations**: `us` is the phone's measure, without the network.
@@ -1252,7 +1538,10 @@ a backup pairs again.
 memory only, never in its storage (study), and its release builds write nothing of them to
 Android's log. Android's NFC snoop log records exchanges with the card, out of the app's reach:
 some phones keep it by default in its filtered form (the Pixel 6 does), and a developer can set
-it to full in the developer options.
+it to full in the developer options. The key of a LOAD KEYS (§8.5) is on the phone's screen, and
+among its exchanges, as the command's bytes; it also goes to the phone's NFC controller at each
+authentication, so a snoop log set to full may hold it. ApduStudio is for test cards, with keys
+made for tests.
 
 **ApduStudio's first network access.** The listener is off until the person turns it on, in the
 window or with `apdustudio-cli`, never in the MCP server alone, and stops when the program that
@@ -1266,7 +1555,7 @@ addresses only narrows (§3.1); what the network sees of the traffic (the size a
 each command and answer); a person who approves a device whose comparison value they didn't
 compare.
 
-## 13. Not in version 1
+## 13. Not in version 2
 
 - The link over a USB cable (`adb reverse` to the loopback), the study's step 3; IPv6 addresses.
 - Finding the PC by mDNS, step 4: the phone knows the PC by the addresses of its QR code and
@@ -1278,10 +1567,10 @@ compare.
 - A foreground service keeping the link while the app is out of view: decided on 2026-12-20.
   Reader mode needs the app in front, so a link kept in the background would carry no card; the
   phone links again when the app comes back (§11.2).
-- Storage cards (type A memory cards, NFC-V cards) and FeliCa cards (NFC-F), the study's step
-  5: through PC/SC part 3's commands for storage cards, and a pass-through that the phone
-  doesn't interpret, building on the fields that `card` `other` gives them already (§6.1). Until
-  then the phone reports them as `other`, and no command reaches them.
+- For storage cards: switching a card's protocol or layer (`FF C2 00 02`), turning the field off
+  and on, frames of incomplete bytes, a CRC or a parity left to the application, PC/SC's VERIFY
+  (`FF 20`), incrementing and decrementing a value (`FF C2 00 03`), reader keys, and keys sent
+  encrypted. All get `6A 81` (§8.5), or part 3's status word for the kind of key.
 - Unpower guided by the phone ("Take the card away, then lay it back"), and "Waiting for approval
   in ApduStudio's window" on the phone.
 - A post-quantum key exchange.
@@ -1294,8 +1583,8 @@ compare.
 - **transcripts** of whole exchanges, one per file, which the tests of both ends replay: each end
   plays its own side and checks it against the file, the other side played from it;
 - **vectors**: the hex form, the forms of a command, NFC timeouts, the outcomes' classes, the
-  versions, ATRs, GET DATA, local addresses, fingerprints, comparison values, QR codes and
-  their readings, lines that are messages or protocol errors, texts cleaned, the outcomes' PC/SC
+  versions, ATRs, GET DATA, commands to storage cards with the calls each makes, local
+  addresses, fingerprints, comparison values, QR codes and their readings, lines that are messages or protocol errors, texts cleaned, the outcomes' PC/SC
   codes;
 - test **certificates** for the fingerprints (their keys were thrown away).
 
@@ -1307,11 +1596,21 @@ them.
 - [PCSC3] PC/SC Workgroup, *Interoperability Specification for ICCs and Personal Computer
   Systems, Part 3: Requirements for PC-Connected Interface Devices*, revision 2.01.09, June 2007:
   §3.1.3.2.3.1 (the ATR of a contactless smart card), §3.2.2.1.2 (common error codes),
-  §3.2.2.1.3 (GET DATA). Read on 2026-12-19.
+  §3.2.2.1.3 (GET DATA), §3.1.3.2.3.2 (the ATR of a storage card), §3.2.2.1.4 (LOAD KEYS),
+  §3.2.2.1.6 (GENERAL AUTHENTICATE), §3.2.2.1.8 and .9 (READ BINARY, UPDATE BINARY). Read on
+  2026-12-19 and 2026-12-23.
+- [PCSC3A] *Part 3, Amendment 1*, revision 2.01.09, June 2011: §3.2.2.1.10 (increment and
+  decrement). Read on 2026-12-23.
+- [PCSC3N] *Part 3, Supplemental Document*, revision 2.01.09, June 2013: the standards and the
+  names of storage cards. Read on 2026-12-19.
+- [PCSC3C] *Part 3, Supplemental Document for Contactless ICCs*, revision 2.02.00, April 2010: the
+  transparent session and exchange. Read on 2026-12-23.
 - ISO/IEC 7816-4: the cases of a command and their short and extended forms.
 - ISO/IEC 14443-3 and -4: types A and B, the ATS and its historical bytes, the ATQB, ATTRIB.
-- JIS X 6319-4 (NFC-F, the FeliCa family) and ISO/IEC 15693 (NFC-V): the technologies of the
-  cards reported as `other`.
+- JIS X 6319-4 (NFC-F, the FeliCa family) and ISO/IEC 15693 (NFC-V): the technologies of storage
+  cards. ISO/IEC 15693-3's commands and errors (§8.6) are taken from two makers' public
+  datasheets, which give them the same way ([the study](studies/phone-storage-cards.md), S16 and
+  S17); the standard's own text wasn't read.
 - RFC 2119 and RFC 8174 (key words); RFC 8446 (TLS 1.3); RFC 8259 (JSON); RFC 5280 (X.509, the
   date for no expiry, SubjectPublicKeyInfo); RFC 1918, RFC 3927 and RFC 6598 (private,
   link-local and shared addresses).

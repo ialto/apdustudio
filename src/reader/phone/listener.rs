@@ -54,8 +54,8 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Version 1's (`docs/phone-link.md`): 5 s, 5 s, 4.
-    pub const V1: Limits = Limits {
+    /// The phone link's (`docs/phone-link.md`): 5 s, 5 s, 4.
+    pub const SPEC: Limits = Limits {
         handshake: Duration::from_secs(5),
         first_message: Duration::from_secs(5),
         unsettled: 4,
@@ -65,7 +65,7 @@ impl Limits {
 /// How often the listening threads look whether to stop.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Whether an address is local, as protocol version 1 says (IPv4 only): in a private network
+/// Whether an address is local, as the phone link says (IPv4 only): in a private network
 /// (RFC 1918) or link-local (169.254.0.0/16, RFC 3927); an IPv4-mapped IPv6 address by its
 /// IPv4 address. No other: no other IPv6 address (a unique local one may be a VPN's), not
 /// 100.64.0.0/10, which some VPNs use, nor the loopback, as a program on the PC is no phone.
@@ -276,10 +276,10 @@ impl Listener {
         host: Host,
         serve: Serve,
     ) -> Result<Listener, String> {
-        Listener::start_with(bind, port, identity, host, serve, Limits::V1)
+        Listener::start_with(bind, port, identity, host, serve, Limits::SPEC)
     }
 
-    /// `start`, with other limits than version 1's (the tests').
+    /// `start`, with other limits than the phone link's (the tests').
     pub fn start_with(
         bind: Bind,
         port: u16,
@@ -714,7 +714,7 @@ mod tests {
             "169.254.10.1",
             "::ffff:192.168.1.20",
         ];
-        // Version 1 is IPv4 only; the loopback is no phone (the tests' listeners take it).
+        // The phone link is IPv4 only; the loopback is no phone (the tests' listeners take it).
         let remote = [
             "8.8.8.8",
             "172.32.0.1",

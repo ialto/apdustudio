@@ -122,15 +122,15 @@ class TlsTest {
         Pc(pcKey).use { pc ->
             val served = pc.serve { socket ->
                 val line = LineReader(socket.inputStream).next()!!
-                LineWriter(socket.outputStream).send(PcHello(PcInfo(1, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20"))))
+                LineWriter(socket.outputStream).send(PcHello(PcInfo(2, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20"))))
                 Pair(Codec.parse(line, End.PHONE), socket.session.protocol)
             }
             val connection = transport().connect(listOf(LOOPBACK), pc.port, fingerprint(pcKey))
             assertEquals(LOOPBACK, connection.address)
-            connection.send(PhoneHello(listOf(1), "0.1.0", "Pixel 6", null))
+            connection.send(PhoneHello(listOf(2), "0.1.0", "Pixel 6", null))
             assertEquals("DESKTOP-1", (connection.receive() as PcHello).info.pc)
             val (hello, protocol) = served.get(5, TimeUnit.SECONDS)
-            assertEquals(PhoneHello(listOf(1), "0.1.0", "Pixel 6", null), hello)
+            assertEquals(PhoneHello(listOf(2), "0.1.0", "Pixel 6", null), hello)
             assertEquals("TLSv1.3", protocol)
             // The PC saw the phone's own key.
             assertEquals(phone.fingerprint, pc.phoneKey.get(5, TimeUnit.SECONDS))

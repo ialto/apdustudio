@@ -1,0 +1,36 @@
+{"transcript": "storage-nfc-a-b", "about": "A type B card without ISO-DEP, then a type A one for which the phone offers no class but NfcA: the transparent exchange and GET DATA are all they have.", "protocol": 2, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}]}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [2], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": {"tech": "B", "uid": "1A 2B 3C 4D", "application_data": "A1 23 45 67", "protocol_info": "00 81 01", "iso_dep": false, "max_frame": 253}, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "hello", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}}
+{"pc": {"type": "hello", "version": 2, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}
+{"phone": {"type": "reader", "state": "ready"}}
+{"phone": {"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "B", "uid": "1A 2B 3C 4D", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 07 00 00 00 00 00 00 6F", "application_data": "A1 23 45 67", "protocol_info": "00 81 01", "max_frame": 253, "max_command": 283, "extended": true}}
+{"event": "pc.call.connect", "share": "shared", "protocol": "any"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "FF CA F3 00 00", "timeout": 5000, "from": "person", "approved": false}
+{"pc": {"type": "command", "id": 1, "card": 1041, "apdu": "FF CA F3 00 00", "timeout": 5000, "reading": true, "show": {"name": "PC/SC GET DATA", "reads": true, "from": "person", "approved": false, "exchange": 1}}}
+{"phone": {"type": "response", "id": 1, "outcome": "ok", "answer": "00 81 01 90 00", "us": 0}}
+{"pc": {"type": "meaning", "id": 1, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "00 81 01 90 00"}}
+{"event": "pc.call.transmit", "apdu": "FF C2 00 01 05 95 03 A1 23 45 00", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "transceive", "do": "answer", "frame": "A1 23 45", "answer": "2A 00", "us": 4200}
+{"pc": {"type": "command", "id": 2, "card": 1041, "apdu": "FF C2 00 01 05 95 03 A1 23 45 00", "timeout": 5000, "show": {"name": "PC/SC TRANSPARENT EXCHANGE", "reads": false, "from": "person", "approved": false, "exchange": 2}}}
+{"phone": {"type": "response", "id": 2, "outcome": "ok", "answer": "C0 03 00 90 00 97 02 2A 00 90 00", "us": 4200}}
+{"pc": {"type": "meaning", "id": 2, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "C0 03 00 90 00 97 02 2A 00 90 00"}}
+{"event": "phone.card.leaves"}
+{"phone": {"type": "card", "state": "out", "card": 1041}}
+{"event": "phone.card.arrives", "tech": "A", "uid": "08 B2 34 56", "atqa": "04 00", "sak": "00", "iso_dep": false, "max_frame": 253, "time_limit": 618}
+{"phone": {"type": "card", "state": "in", "card": 1042, "cause": "arrived", "tech": "A", "uid": "08 B2 34 56", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 00 00 00 00 00 6B", "atqa": "04 00", "sak": "00", "max_frame": 253, "max_command": 283, "extended": true}}
+{"event": "pc.call.reconnect", "disposition": "leave"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "FF B0 00 00 10", "timeout": 5000, "from": "person", "approved": false}
+{"pc": {"type": "command", "id": 3, "card": 1042, "apdu": "FF B0 00 00 10", "timeout": 5000, "reading": true, "show": {"name": "PC/SC READ BINARY", "reads": true, "from": "person", "approved": false, "exchange": 3}}}
+{"phone": {"type": "response", "id": 3, "outcome": "ok", "answer": "6A 81", "us": 0}}
+{"pc": {"type": "meaning", "id": 3, "text": "Function not supported"}}
+{"event": "pc.call.returns", "result": {"ok": "6A 81"}}
+{"event": "pc.call.transmit", "apdu": "FF C2 00 01 03 95 01 A1", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "transceive", "do": "answer", "frame": "A1", "answer": "0A", "time_limit": 618, "us": 4200}
+{"pc": {"type": "command", "id": 4, "card": 1042, "apdu": "FF C2 00 01 03 95 01 A1", "timeout": 5000, "show": {"name": "PC/SC TRANSPARENT EXCHANGE", "reads": false, "from": "person", "approved": false, "exchange": 4}}}
+{"phone": {"type": "response", "id": 4, "outcome": "ok", "answer": "C0 03 00 90 00 97 01 0A 90 00", "us": 4200}}
+{"pc": {"type": "meaning", "id": 4, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "C0 03 00 90 00 97 01 0A 90 00"}}

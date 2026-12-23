@@ -1,0 +1,26 @@
+{"transcript": "storage-cancel", "about": "Stop in the window while a frame waits for a storage card's answer: the phone closes the connection, activates the card again and answers interrupted; then a Reconnect with Reset.", "protocol": 2, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}]}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [2], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": {"tech": "F", "uid": "F0 41 A1 23 45 67 89 AB", "pmm": "A1 23 45 67 89 AB CD EF", "system_code": "A1 23", "iso_dep": false, "max_frame": 255, "time_limit": 255}, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "hello", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}}
+{"pc": {"type": "hello", "version": 2, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}
+{"phone": {"type": "reader", "state": "ready"}}
+{"phone": {"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "F", "uid": "F0 41 A1 23 45 67 89 AB", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 11 00 3B 00 00 00 00 42", "pmm": "A1 23 45 67 89 AB CD EF", "system_code": "A1 23", "max_frame": 255, "max_command": 285, "extended": true}}
+{"event": "pc.call.connect", "share": "shared", "protocol": "any"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "FF C2 00 01 13 5F 46 04 80 84 1E 00 95 0A 0A A0 F0 41 A1 23 45 67 89 AB 00", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "transceive", "do": "hang", "frame": "0A A0 F0 41 A1 23 45 67 89 AB", "time_limit": 2000}
+{"pc": {"type": "command", "id": 1, "card": 1041, "apdu": "FF C2 00 01 13 5F 46 04 80 84 1E 00 95 0A 0A A0 F0 41 A1 23 45 67 89 AB 00", "timeout": 5000, "show": {"name": "PC/SC TRANSPARENT EXCHANGE", "reads": false, "from": "person", "approved": false, "exchange": 1}}}
+{"event": "pc.person.stop"}
+{"pc": {"type": "cancel", "id": 1}}
+{"phone": {"type": "card", "state": "in", "card": 1042, "cause": "reset", "tech": "F", "uid": "F0 41 A1 23 45 67 89 AB", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 11 00 3B 00 00 00 00 42", "pmm": "A1 23 45 67 89 AB CD EF", "system_code": "A1 23", "max_frame": 255, "max_command": 285, "extended": true}}
+{"phone": {"type": "response", "id": 1, "outcome": "interrupted", "us": 1200}}
+{"event": "pc.call.returns", "result": {"error": "SCARD_E_CANCELLED"}}
+{"event": "pc.call.reconnect", "disposition": "reset"}
+{"pc": {"type": "reset", "id": 2, "card": 1042}}
+{"phone": {"type": "card", "state": "in", "card": 1043, "cause": "reset", "tech": "F", "uid": "F0 41 A1 23 45 67 89 AB", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 11 00 3B 00 00 00 00 42", "pmm": "A1 23 45 67 89 AB CD EF", "system_code": "A1 23", "max_frame": 255, "max_command": 285, "extended": true}}
+{"phone": {"type": "response", "id": 2, "outcome": "ok", "us": 230000}}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "FF CA 00 00 00", "timeout": 5000, "from": "person", "approved": false}
+{"pc": {"type": "command", "id": 3, "card": 1043, "apdu": "FF CA 00 00 00", "timeout": 5000, "reading": true, "show": {"name": "PC/SC GET DATA", "reads": true, "from": "person", "approved": false, "exchange": 2}}}
+{"phone": {"type": "response", "id": 3, "outcome": "ok", "answer": "F0 41 A1 23 45 67 89 AB 90 00", "us": 0}}
+{"pc": {"type": "meaning", "id": 3, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "F0 41 A1 23 45 67 89 AB 90 00"}}

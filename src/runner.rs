@@ -395,7 +395,7 @@ pub struct Run {
 pub type Judge = Arc<dyn Fn(&[u8]) -> Clearance + Send + Sync>;
 
 /// "1 iteration", "3 iterations".
-fn count(n: u32, what: &str) -> String {
+pub(crate) fn count(n: u32, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
     } else {
@@ -875,7 +875,7 @@ impl Run {
     }
 
     /// "4 passed, 1 warning, 1 failed" (the warnings only when there are some).
-    fn counts(passed: u32, warnings: u32, failed: u32) -> String {
+    pub(crate) fn counts(passed: u32, warnings: u32, failed: u32) -> String {
         let warnings = match warnings {
             0 => String::new(),
             n => format!(", {}", count(n, "warning")),

@@ -3,7 +3,6 @@
 
 package com.ialto.apdustudio.nfc
 
-
 /*
  * The contract of the ports, which [CardEngine] relies on:
  *
@@ -21,16 +20,18 @@ package com.ialto.apdustudio.nfc
 
 /**
  * A card reader mode found: its [facts], as Android's technologies describe it (phone-link.md
- * §6.1, `card`), and the ports to reach it. The calls to the NFC service suspend, so that
+ * §6.1, `card`), and the port of the class that serves it (§8.2): [isoDep] for an ISO-DEP card,
+ * [storage] for any other, one of the two. The calls to the NFC service suspend, so that
  * [CardEngine] keeps its own deadlines (§9.3) and the tests a clock of their own; the Android
- * side runs them off the interface's thread. Version 2's channels (`NfcA`, `NfcB`, `NfcF`,
- * `NfcV`, `MifareUltralight`, `MifareClassic`) come beside [isoDep], on the same [tag].
+ * side runs them off the interface's thread.
  */
 class FoundCard(
     val facts: CardFacts,
     val tag: TagPort,
     /** Its ISO-DEP, for a card of type A or B that offers it; null for any other. */
     val isoDep: IsoDepPort?,
+    /** The class that serves a storage card (`facts.served`); null for an ISO-DEP card. */
+    val storage: StoragePort? = null,
 )
 
 /** What every card found offers. */
@@ -60,6 +61,45 @@ interface IsoDepPort {
     suspend fun transceive(apdu: ByteArray, nfcTimeoutMs: Int): ByteArray
 
     /** `IsoDep.close()`, from any thread, at once: a `transceive` waiting on it ends (§9.4). */
+    fun close()
+}
+
+/**
+ * The class that serves a storage card (§8.2): `MifareClassic`, `MifareUltralight`, `NfcV`,
+ * `NfcA`, `NfcB` or `NfcF`. [StorageCard] calls only what its class has. Each call takes
+ * `limitMs`, the class's time limit to have in force for it: the port calls `setTimeout` first
+ * when that isn't the limit in force; null for a class without one (`NfcB`, `NfcV`). Every
+ * call throws [NfcException] as [IsoDepPort.transceive] does.
+ */
+interface StoragePort {
+    /** The class's `connect()`, then what it allows: [maxTransceiveLength] and [ownTimeoutMs]. */
+    suspend fun connect()
+
+    /** The class's `getMaxTransceiveLength()`, once connected: `max_frame` (§6.1). */
+    val maxTransceiveLength: Int
+
+    /** The class's `getTimeout()` at the first connection, before the app set one; null for a class without. */
+    val ownTimeoutMs: Int?
+
+    /** `transceive` of `NfcA`, `NfcB`, `NfcF`, `NfcV` or `MifareUltralight`: the frame without its CRC (§8.7). */
+    suspend fun transceive(frame: ByteArray, limitMs: Int?): ByteArray
+
+    /** `MifareUltralight.readPages`: 4 pages from [page] on, 16 bytes. */
+    suspend fun readPages(page: Int, limitMs: Int?): ByteArray
+
+    /** `MifareUltralight.writePage`: 4 bytes. */
+    suspend fun writePage(page: Int, data: ByteArray, limitMs: Int?)
+
+    /** `MifareClassic.authenticateSectorWithKeyA` or, [keyB], `B`: whether Android says yes. */
+    suspend fun authenticate(sector: Int, keyB: Boolean, key: ByteArray, limitMs: Int?): Boolean
+
+    /** `MifareClassic.readBlock`: 16 bytes. */
+    suspend fun readBlock(block: Int, limitMs: Int?): ByteArray
+
+    /** `MifareClassic.writeBlock`: 16 bytes. */
+    suspend fun writeBlock(block: Int, data: ByteArray, limitMs: Int?)
+
+    /** The class's `close()`, from any thread, at once: a call waiting on it ends (§9.4). */
     fun close()
 }
 

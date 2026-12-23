@@ -42,7 +42,7 @@ class PcscTest {
     private val historical = Hex.parse("41 50 44 55")
 
     private fun answer(command: String, tech: Tech = Tech.A) =
-        hex(Pcsc.answerClassFf(Hex.parse(command), CardFacts(tech, uid, historical = historical.takeIf { tech == Tech.A })))
+        hex(Pcsc.answerIsoDep(Hex.parse(command), CardFacts(tech, uid, historical = historical.takeIf { tech == Tech.A })))
 
     @Test
     fun getDataGivesTheUid() {

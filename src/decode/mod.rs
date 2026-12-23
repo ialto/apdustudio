@@ -294,10 +294,13 @@ const PCSC3_CMD: &str = "PC/SC part 3, §3.2.2.1";
 const PCSC3_AMD1: &str = "PC/SC part 3, amendment 1, §3.2.2.1";
 /// MANAGE SESSION, TRANSPARENT EXCHANGE and SWITCH PROTOCOL.
 const PCSC3_SUP2: &str = "PC/SC part 3, supplemental document for contactless ICCs";
+/// GET DATA's values of P1 that a phone answers, beyond part 3's.
+const PHONE_GET_DATA: &str = "ApduStudio's phone link, §8.4";
 
 mod apdu;
 mod atr;
 pub mod iso14443;
+mod supplement;
 
 pub use apdu::{command, response, response_to};
 pub use atr::atr;
@@ -663,6 +666,138 @@ mod tests {
             .unwrap()
             .meaning
             .contains("no ISO/IEC 7816-4 case"));
+    }
+
+    /// GET DATA's values that a phone answers, beyond part 3's, are named as ApduStudio's own.
+    #[test]
+    fn get_data_p1_f0_to_f8_are_apdustudio_s_own() {
+        let ins = |p1: u8| {
+            let f = command(&[0xFF, 0xCA, p1, 0x00, 0x00]);
+            let i = find(&f, "INS");
+            (i.meaning.clone(), i.reference.to_string())
+        };
+        assert_eq!(
+            ins(0xF0),
+            (
+                "GET DATA: the ATQA (type A), through a phone (P1 F0: ApduStudio's own, not part \
+                 3's)"
+                    .to_string(),
+                "ApduStudio's phone link, §8.4".to_string()
+            )
+        );
+        for (p1, what) in [
+            (0xF1, "the SAK"),
+            (0xF2, "the application data"),
+            (0xF3, "the protocol information"),
+            (0xF4, "the PMm"),
+            (0xF5, "the system code"),
+            (0xF6, "the DSFID"),
+            (0xF7, "the response flags"),
+            (0xF8, "the higher-layer response"),
+        ] {
+            assert!(ins(p1).0.contains(what), "{p1:02X}: {:?}", ins(p1));
+        }
+        assert_eq!(ins(0xF9), ("GET DATA, P1 0xF9".into(), PCSC3_CMD.into()));
+        assert_eq!(ins(0x01).1, PCSC3_CMD);
+    }
+
+    /// FF C2's data and its answer are the supplement's BER-TLV data objects, each named; the
+    /// frame and the card's answer are shown as they are.
+    #[test]
+    fn ff_c2_s_data_objects_are_named() {
+        // §8.7's example: a frame 02 20 00, a timer of 20 ms.
+        let apdu = [
+            0xFF, 0xC2, 0x00, 0x01, 0x0C, 0x5F, 0x46, 0x04, 0x20, 0x4E, 0x00, 0x00, 0x95, 0x03,
+            0x02, 0x20, 0x00, 0x00,
+        ];
+        let f = command(&apdu);
+        let body = &find(&f, "Body").children;
+        let data = find(body, "Data");
+        assert_eq!(data.meaning, "12 bytes, read as BER-TLV");
+        let timer = find(&data.children, "Timer");
+        assert_eq!(timer.at.text(&apdu), "5F 46 04 20 4E 00 00");
+        assert_eq!(
+            timer.meaning,
+            "20 ms allowed for the answer (20,000 µs, the least significant byte first)"
+        );
+        let frame = find(&data.children, "Transceive");
+        assert_eq!(frame.at.text(&apdu), "95 03 02 20 00");
+        assert_eq!(
+            frame.meaning,
+            "3 bytes: the frame sent to the card as it is, its answer awaited"
+        );
+        assert_eq!(frame.reference, PCSC3_SUP2);
+        let answer = [
+            0xC0, 0x03, 0x00, 0x90, 0x00, 0x97, 0x05, 0x00, 0x41, 0x50, 0x44, 0x55, 0x90, 0x00,
+        ];
+        let r = response_to(Some(&apdu), &answer);
+        let d = find(&r, "Data");
+        assert_eq!(d.meaning, "12 bytes, read as BER-TLV");
+        let status = find(&d.children, "Generic error status");
+        assert_eq!(status.meaning, "No error");
+        assert_eq!(status.at.text(&answer), "C0 03 00 90 00");
+        assert_eq!(status.children[1].at.text(&answer), "90 00");
+        let card = find(&d.children, "Card's answer");
+        assert_eq!(card.at.text(&answer), "97 05 00 41 50 44 55");
+        assert_eq!(card.meaning, "5 bytes, as the card sent it");
+        // A call that failed with the card there: the transceive object, number 1.
+        let r = response_to(Some(&apdu), &[0xC0, 0x03, 0x02, 0x64, 0x01, 0x90, 0x00]);
+        let status = find(&find(&r, "Data").children, "Generic error status");
+        assert_eq!(
+            status.meaning,
+            "No answer from the card: its data object number 2"
+        );
+        assert_eq!(
+            status.children[0].meaning,
+            "The command's data object number 2, counted from 1"
+        );
+        // MANAGE SESSION: the start, the version and what the reader answers.
+        let manage = [
+            0xFF, 0xC2, 0x00, 0x00, 0x07, 0x80, 0x03, 0x01, 0x00, 0x00, 0x81, 0x00, 0x00,
+        ];
+        let f = command(&manage);
+        let data = find(&find(&f, "Body").children, "Data");
+        let names: Vec<&str> = data.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Version", "Start transparent session"]);
+        let r = response_to(
+            Some(&manage),
+            &[
+                0xC0, 0x03, 0x00, 0x90, 0x00, 0x80, 0x03, 0x01, 0x00, 0x00, 0x90, 0x00,
+            ],
+        );
+        let version = find(&find(&r, "Data").children, "Version");
+        assert_eq!(
+            version.meaning,
+            "The reader's version of the supplement: 1.0"
+        );
+        // A PC/SC reader's response status and bit framing; an object no one names here.
+        let r = response_to(
+            Some(&apdu),
+            &[
+                0xC0, 0x03, 0x00, 0x90, 0x00, 0x92, 0x01, 0x00, 0x96, 0x02, 0x00, 0x00, 0x97, 0x01,
+                0x0A, 0x9E, 0x01, 0x00, 0x90, 0x00,
+            ],
+        );
+        let objects = &find(&r, "Data").children;
+        let names: Vec<&str> = objects.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Generic error status",
+                "Reception bit framing",
+                "Response status",
+                "Card's answer",
+                "Tag 9E"
+            ]
+        );
+        assert_eq!(objects[4].meaning, "1 byte, shown as it is");
+        // Data that aren't BER-TLV are bytes.
+        let f = command(&[0xFF, 0xC2, 0x00, 0x01, 0x02, 0x95, 0x05]);
+        let data = find(&find(&f, "Body").children, "Data");
+        assert!(
+            data.children.is_empty() && data.meaning == "2 bytes",
+            "{data:?}"
+        );
     }
 
     #[test]

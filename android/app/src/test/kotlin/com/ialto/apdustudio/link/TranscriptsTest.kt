@@ -146,7 +146,7 @@ private class Replay(private val test: TestScope, private val name: String, line
     private var at = "$name.jsonl"
 
     fun run() = with(test) {
-        (phoneSetup["card"] as? JsonObject)?.let { nfc.arrives(card(it)) }
+        (phoneSetup["card"] as? JsonObject)?.let { nfc.arrives(FieldCard.of(it)) }
         nfc.clock = { testScheduler.currentTime }
         engine = CardEngine(
             backgroundScope, nfc, { testScheduler.currentTime * 1_000_000 },
@@ -276,7 +276,7 @@ private class Replay(private val test: TestScope, private val name: String, line
     private fun TestScope.phoneEvent(event: String, line: JsonObject) {
         when (event) {
             "phone.scan" -> phone.scan(line.text("code"))
-            "phone.card.arrives" -> nfc.arrives(card(line).also { lastCard = it })
+            "phone.card.arrives" -> nfc.arrives(FieldCard.of(line).also { lastCard = it })
             "phone.card.leaves" -> {
                 nfc.leaves()
                 // The engine notices within a second (§8.2); messages and events take no time.
@@ -284,9 +284,7 @@ private class Replay(private val test: TestScope, private val name: String, line
             }
             "phone.card.will" -> {
                 val card = nfc.card ?: lastCard ?: fail("phone.card.will with no card")
-                val us = (line["us"] as? JsonNumber)?.text?.toLong() ?: 0
-                val nfcTimeout = (line["nfc_timeout"] as? JsonNumber)?.text?.toInt()
-                card.will(Will(line.text("do"), line.textOrNull("apdu"), line.textOrNull("answer"), us, nfcTimeout))
+                card.will(Will.of(line))
             }
             "phone.person.stop" -> phone.stop()
             "phone.person.forget" -> phone.forget(kept()?.fingerprint ?: fail("the phone keeps no PC to forget"))
@@ -336,20 +334,6 @@ private class Replay(private val test: TestScope, private val name: String, line
     private fun current() = connection ?: fail("no connection yet")
 
     private fun fail(why: String): Nothing = throw AssertionError("$at: $why")
-
-    private fun card(c: JsonObject) = FieldCard(
-        Tech.entries.first { it.word == c.text("tech") }, c.text("uid"),
-        atqa = c.textOrNull("atqa"), sak = c.textOrNull("sak"),
-        applicationData = c.textOrNull("application_data"), protocolInfo = c.textOrNull("protocol_info"),
-        pmm = c.textOrNull("pmm"), systemCode = c.textOrNull("system_code"),
-        dsfid = c.textOrNull("dsfid"), responseFlags = c.textOrNull("response_flags"),
-        historical = c.textOrNull("historical"), hiLayerResponse = c.textOrNull("hi_layer_response"),
-        storage = (c["storage_classes"] as? JsonArray)?.items.orEmpty()
-            .map { w -> StorageClass.entries.first { it.word == (w as JsonString).value } }.toSet(),
-        isoDep = c.bool("iso_dep"),
-        maxCommand = (c["max_command"] as? JsonNumber)?.text?.toInt() ?: 0,
-        extended = (c["extended"] as? JsonBoolean)?.value ?: false,
-    )
 
     private fun kept(p: JsonObject) = KeptPc(
         Bytes.parse(p.text("fingerprint"))!!, p.text("pc"), p.long("port").toInt(),

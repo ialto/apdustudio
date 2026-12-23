@@ -244,6 +244,8 @@ pub(crate) struct Destination {
     pub(crate) reader: String,
     pub(crate) atr: Option<Vec<u8>>,
     pub(crate) no_escape: Option<String>,
+    /// The connection's number (`CardLink::id`): what is allowed for the session holds for it.
+    pub(crate) connection: Option<u64>,
 }
 
 impl Destination {
@@ -253,6 +255,7 @@ impl Destination {
             reader: reader.to_string(),
             atr: atr.or_else(|| link.status().ok().map(|s| s.atr)),
             no_escape: link.refuses_escape(),
+            connection: link.id(),
         }
     }
 }
@@ -579,6 +582,13 @@ impl Local {
             Permit::Ask(ask) => ask(None, &to.unwrap_or_default(), std::slice::from_ref(cmd)),
             Permit::Reading => {
                 let options = match (cmd.target, &cmd.apdu[..]) {
+                    // The supplement's FF C2 carries a frame that isn't judged.
+                    (Target::Card, [0xFF, 0xC2, ..]) => {
+                        "apdustudio-cli mcp --allow \"FF C2\" lets this one go, and with it any \
+                         frame to a contactless card, one that writes, locks or presents a \
+                         password included"
+                            .into()
+                    }
                     (Target::Card, [cla, ins, ..]) => format!(
                         "apdustudio-cli mcp --allow \"{cla:02X} {ins:02X}\" lets this one go"
                     ),

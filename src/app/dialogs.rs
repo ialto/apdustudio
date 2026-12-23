@@ -304,9 +304,10 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
             }
         };
         ui.add_space(6.0);
-        // Every one, however many: the person approves what they see. The list takes the height
-        // the window has, and the name comes first, the bytes in a column of their own (240 pt
-        // hid the VERIFY at the end of a script).
+        // Every one, however many, whole: the person approves what they see, nothing on hover
+        // only. The list takes the height the window has and scrolls beyond, and the name comes
+        // first, the bytes in a column of their own (240 pt hid the VERIFY at the end of a
+        // script).
         let room = (ctx.content_rect().height() - APPROVAL_AROUND).max(160.0);
         // A bar that shows whenever they don't all fit, not only under the pointer.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -320,14 +321,7 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
                     .spacing([16.0, 2.0])
                     .show(ui, |ui| {
                         for c in &ap.commands {
-                            ui.label(guard::name(c.target, &c.apdu));
-                            let all = hex_spaced(&c.apdu);
-                            let shown = super::view::shown_bytes(&c.apdu, APPROVAL_BYTES);
-                            let label = ui.label(RichText::new(shown).monospace());
-                            if c.apdu.len() > APPROVAL_BYTES {
-                                label.on_hover_text(all);
-                            }
-                            ui.end_row();
+                            command_rows(ui, c);
                         }
                     });
             });
@@ -369,13 +363,10 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
                 a.result = Some(false);
                 return;
             }
-            if let Some((_, name)) = &session {
+            if let Some(s) = &session {
                 if ui
-                    .add(
-                        egui::Button::new(format!("Allow {name} for the session"))
-                            .min_size(Vec2::new(80.0, 24.0)),
-                    )
-                    .on_hover_text("This command, and the others with its CLA and INS, go to this card without asking until ApduStudio closes")
+                    .add(egui::Button::new(&s.button).min_size(Vec2::new(80.0, 24.0)))
+                    .on_hover_text(&s.tip)
                     .clicked()
                 {
                     a.result = Some(true);
@@ -394,15 +385,64 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
 /// warning and buttons.
 const APPROVAL_AROUND: f32 = 300.0;
 
-/// The most bytes of a command its approval shows on its line; all of them on hover.
+/// The bytes of a command, or of a frame, its approval shows to a row.
 const APPROVAL_BYTES: usize = 16;
 
 /// What a script's approval says above its commands: how many, and of which kinds, in the
 /// order they come.
+/// One command in an approval, whole, as the person judges it: its kind and its bytes. A
+/// transparent exchange adds each frame the card would get, as it is, and its data when they
+/// don't all read as BER-TLV objects, which a reader may still send something of.
+fn command_rows(ui: &mut Ui, c: &crate::js::host::Outgoing) {
+    bytes_rows(ui, guard::kind(c.target, &c.apdu), &c.apdu);
+    let Some(f) = guard::frames(c.target, &c.apdu) else {
+        return;
+    };
+    let n = f.frames.len();
+    for (i, frame) in f.frames.iter().enumerate() {
+        let which = match n {
+            1 => "the frame the card gets".to_string(),
+            _ => format!("frame {} of {n} the card gets", i + 1),
+        };
+        bytes_rows(ui, format!("{which}, {}", bytes(frame.len())), frame);
+    }
+    if !f.whole {
+        let said = format!(
+            "its data, {}, not all readable as BER-TLV",
+            bytes(f.data.len())
+        );
+        bytes_rows(ui, said, f.data);
+    }
+}
+
+/// "1 byte", "20 bytes".
+fn bytes(n: usize) -> String {
+    match n {
+        1 => "1 byte".into(),
+        n => format!("{n} bytes"),
+    }
+}
+
+/// `said`, then `bytes` whole, `APPROVAL_BYTES` to a line, the lines together (`byte_lines`).
+fn bytes_rows(ui: &mut Ui, said: String, bytes: &[u8]) {
+    ui.label(said);
+    ui.label(RichText::new(byte_lines(bytes)).monospace());
+    ui.end_row();
+}
+
+/// `bytes` in hex, `APPROVAL_BYTES` to a line; "none" for no bytes.
+fn byte_lines(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "none".into();
+    }
+    let lines: Vec<String> = bytes.chunks(APPROVAL_BYTES).map(hex_spaced).collect();
+    lines.join("\n")
+}
+
 fn approval_count(commands: &[crate::js::host::Outgoing]) -> String {
     let mut kinds: Vec<(String, usize)> = Vec::new();
     for c in commands {
-        let name = guard::name(c.target, &c.apdu);
+        let name = guard::kind(c.target, &c.apdu);
         match kinds.iter_mut().find(|(n, _)| *n == name) {
             Some((_, count)) => *count += 1,
             None => kinds.push((name, 1)),

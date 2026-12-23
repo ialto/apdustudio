@@ -34,8 +34,8 @@ With your reader and a card:
    exchange to see the command and the answer decoded. Keep what writes, presents a PIN or
    authenticates for test cards: a wrong PIN or key counts against the card's tries.
 
-Without a card, `--demo` gives simulated readers, a card's and a SAM's, and a simulated phone
-holding a contactless card:
+Without a card, `--demo` gives simulated readers, a card's and a SAM's, and two simulated
+phones, one holding a contactless card, the other a storage card:
 
 ```sh
 ./ApduStudio --demo examples/first-steps.apdu
@@ -144,7 +144,7 @@ What changes from one system to another:
 | `--expert` | A run doesn't check the card's ATR against the script's `atr:` line |
 | `--no-times` | No durations in the log |
 | `--command-buffer N`, `--response-buffer N` | The longest command / answer, 1000–65536 bytes (default 65536) |
-| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. After them, a simulated phone, `Phone Demo (NFC)`, holds a contactless card whose application answers as the demo card. A demo window takes no agent's calls, and listens for no phone |
+| `--demo` | Simulated readers instead of PC/SC: a card, and a SAM in a second reader (try them with `examples/first-steps.apdu`, which passes, `examples/demo.apdu`, which fails twice on purpose, and `examples/js/`). The demo card answers SELECT (the master file `3F 00`, the application `F0 41 50 44 55 01`, with or without Le), GET CHALLENGE (8 or 4 bytes), READ RECORD (two records in SFI 2, none in SFI 1: `6A 83`), VERIFY with any PIN or without one (`63 C2`, two tries left, never fewer), GET DATA `80 CA DF 20` (`61 05`) and its GET RESPONSE; other commands get `6D 00`. After them, a simulated phone, `Phone Demo (NFC)`, holds a contactless card whose application answers as the demo card, and a second, `Phone Demo 2 (NFC)`, an NFC-V storage card: 8 blocks of 4 bytes that READ BINARY reads and UPDATE BINARY writes (`FF B0 00 00 04` gives "APDU"), and a transparent exchange of an ISO/IEC 15693 Read Single Block (`FF C2 00 01 0C 5F 46 04 20 4E 00 00 95 03 02 20 00 00`, the frame `02 20 00`, block 0), which the card answers `00 41 50 44 55`; the phone checks each command in the order [docs/phone-link.md](docs/phone-link.md) gives. A demo window takes no agent's calls, and listens for no phone |
 | `--theme light`, `--theme dark` | The theme for this run only (else the one chosen in the window, kept between runs) |
 | `--show help`, `--show about` | Opens the help or About at start (with `--screenshot`, to capture them) |
 | `--show approval` | With `--demo`: the approval an agent's VERIFY asks, to look at it or capture it; nothing is sent |
@@ -178,7 +178,9 @@ What changes from one system to another:
   the detail shows them whole. A line with the day comes before the session's first entry and
   before the first of each new day, in the list and in what Copy and Save... write. Click an
   exchange to see its bytes decoded by the standards that define them: the command by ISO/IEC
-  7816-4 (CLA, INS, P1/P2 of the common commands, case, Lc, Le; class FF by PC/SC part 3), the
+  7816-4 (CLA, INS, P1/P2 of the common commands, case, Lc, Le; class FF by PC/SC part 3, its
+  amendment and its supplement for contactless cards, whose transparent exchange's data objects
+  are named, in the command and its answer), the
   status word's category and meaning, and hex and ASCII dumps. Readers' state, Card state, Reader
   info and Card info are each one line in the exchanges, and the detail opens on what they read,
   in columns; Copy, Save... and Find hold it too, indented under the line. Click a note with an
@@ -229,7 +231,9 @@ A phone with NFC and ApduStudio for Android acts as a contactless reader over th
 network: hold a card against its back. The phone is listed after PC/SC's readers, as
 `Phone Pixel 6 (NFC)`, in the window, in `apdustudio-cli` and for agents alike. It sends the
 card the commands and brings back the answers; it builds the contactless card's ATR as PC/SC
-part 3 does, and answers PC/SC's GET DATA (`FF CA`, the UID) itself. The protocol between them
+part 3 does, and answers PC/SC's GET DATA (`FF CA`, the UID) itself. A storage card (MIFARE
+Ultralight or Classic, one of the FeliCa family, an ISO/IEC 15693 tag) is served too, by PC/SC's
+class FF commands, as a USB reader whose firmware maps them serves it. The protocol between them
 is in [docs/phone-link.md](docs/phone-link.md).
 
 To start:
@@ -345,13 +349,15 @@ What a phone does differently from a USB reader:
 - A CCID escape command is a USB reader's own: a phone refuses it, and an agent's is refused
   before you are asked to approve it.
 - A command longer than the phone sends, or an extended APDU when it takes none, is refused
-  before it goes, with the phone's limit. When a long command fails, ApduStudio says the
-  longest that went through with that card.
+  before it goes, with the phone's limit; for a storage card, longer than the phone takes for
+  it ("This command has 300 bytes; the phone takes 283 at most for this card."). When a long
+  command fails, ApduStudio says the longest that went through with that card.
 - **Card info** shows what the phone told of the card as it found it, which a PC/SC reader keeps
   to itself, decoded by ISO/IEC 14443-3: a type A card's UID, ATQA and SAK; a type B card's PUPI,
   application data and protocol information (its largest frame, its frame waiting time, its
-  bit rates, NAD and CID). An NFC-F or NFC-V card's own values show as bytes, for a card that
-  takes no APDUs too. The exchanges show one line, with the card's UID (a type B card's PUPI,
+  bit rates, NAD and CID). An NFC-F or NFC-V card's own values show as bytes; a storage card's
+  facts add the longest command the phone takes for it and the longest frame it sends the card
+  at once. The exchanges show one line, with the card's UID (a type B card's PUPI,
   an NFC-F card's IDm), which the detail opens on: the fields in columns, as an ATR's, then the
   ATR the phone built, decoded. Nothing is sent to the card, and
   no connection is needed; the log keeps it all. Android gives the SAK of the last cascade level
@@ -401,8 +407,25 @@ What a phone does differently from a USB reader:
   connection is then lost, as when the card was taken away, and **Reconnect** connects to it
   again. An app that leaves the screen with its link up tells its card gone as it goes: the
   connection is lost at once, and the card told removed, then put in as the app comes back.
-- A card that takes no APDUs (one of the FeliCa family, an ISO/IEC 15693 tag, a memory card)
-  is shown present, and connecting to it says the phone can't use it.
+- **A storage card**, one that doesn't follow ISO/IEC 14443-4 (MIFARE Ultralight or Classic, one
+  of the FeliCa family, an ISO/IEC 15693 tag, an NFC-A or NFC-B memory card), is a card like any
+  other: present, with the ATR PC/SC part 3 builds for it (its standard and Android's guess of
+  its name in it), over T=1. It takes PC/SC's class FF commands, which the phone carries out
+  with the class Android offers for the card, as a USB reader's firmware does: GET DATA, READ
+  BINARY and UPDATE BINARY (pages or blocks), LOAD KEYS (kept in the phone's memory until the
+  link ends) and GENERAL AUTHENTICATE (a MIFARE Classic sector), and the transparent exchange of
+  PC/SC's supplement for contactless cards (`FF C2 00 01`), which carries a frame of the card's
+  family to it as it is, and its answer back. A command of another class gets `68 00`.
+  ApduStudio makes none of them up: they come from your commands, scripts and libraries, and the
+  same script reaches the card through a PC/SC reader that maps the same commands.
+  [docs/phone-link.md](docs/phone-link.md) says what each does on a phone, and where a phone's
+  answers differ from a PC/SC reader's.
+- The phone answers GET DATA itself for any card, with values of its own beyond part 3's: P1
+  `F0` to `F8` give what it told of the card (the ATQA, the SAK, a type B card's application
+  data and protocol information, the PMm and system code of an NFC-F card, the DSFID and
+  response flags of an NFC-V card, the higher-layer response), which the decoders name as
+  ApduStudio's own. Any other class FF command to an ISO-DEP card gets `6A 81`, and none reaches
+  the card.
 - The reader is there while the phone is linked, with its app on the screen and its NFC on;
   otherwise connecting says what to do. A link that ends during a command fails it, and
   ApduStudio doesn't send it again: whether the card received it isn't known. Two connections
@@ -412,7 +435,7 @@ An agent reaches phones through the window only: its commands to a phone wait fo
 approval as to any reader, which names the phone, and the phone approves nothing. What you
 allow for the session ends once the phone activates a card again, laid again or reset: another
 card of the same product has the same ATR. `apdustudio-cli mcp` alone lists no
-phone and opens no port. With `--demo`, the simulated phone is listed and nothing listens.
+phone and opens no port. With `--demo`, the simulated phones are listed and nothing listens.
 
 ## Scripts (`.apdu`)
 
@@ -727,15 +750,20 @@ person trusts them (see [docs/js-api.md](docs/js-api.md#reading-commands): an ag
 library's declarations, so the approval of a declared command has a box to trust them). Any other command (one that writes, verifies
 a PIN or authenticates, of a proprietary class, a CCID escape command) waits for the person's
 answer in the window, which names the reader the command goes to: **Send**, **Allow ... for the
-session** (that CLA and INS, to that card in that reader, until ApduStudio closes or the card is
-taken out), or **Refuse**. A `.apdu` script is asked once, before it runs, with the
+session** (that CLA and INS, and the P1 and P2 that tell PC/SC's `FF C2` commands apart, to that
+card in that reader, until ApduStudio closes, the connection ends or the card is taken out), or
+**Refuse**. The
+approval shows each command whole, as the card would get it, with nothing on hover only; a
+transparent exchange's, each frame it carries, and its data whole when they don't all read as
+BER-TLV objects. Allowed for the session, a transparent exchange lets any frame go, one that
+writes included, as its button says. A `.apdu` script is asked once, before it runs, with the
 commands that don't only read. Without the window, `apdustudio-cli mcp` serves the agent itself
 and sends reading commands only. A phone is a reader like the others: its commands go through
 the same approval, and an agent reaches phones through the window only.
 
 | Option of `mcp` | Does |
 |---|---|
-| `--allow CMD` | Without the window, let these commands go too: CLA and INS, then P1 and P2 if they matter, `?` for any hex digit (`--allow "80 60" --allow "8? D6 ?? 01"`); for a session no one watches |
+| `--allow CMD` | Without the window, let these commands go too: CLA and INS, then P1 and P2 if they matter, `?` for any hex digit (`--allow "80 60" --allow "8? D6 ?? 01"`); for a session no one watches. `--allow "FF C2"` would let the agent send any frame to a contactless card through a transparent exchange, one that writes, locks or presents a password included: the frame isn't judged |
 | `--dangerously-allow-all-commands` | Without the window, let every command go, one that writes, verifies a PIN or authenticates too: nothing stops a wrong PIN or key, whose tries can block the card. The agent is told so; test cards only |
 | `--no-window` | Serve the agent here even when the window is open (`--demo` does too) |
 | `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
@@ -744,7 +772,9 @@ Test cards only: the commands, the answers and what a script prints (keys includ
 agent's model. `run` stops after 300 seconds, `eval` and `send` after 60, unless their
 `timeout` says otherwise. That limit is the card's: the time the person takes to answer an
 approval in the window doesn't count. An approval waits for them 10 minutes at most, then goes:
-nothing is sent, and the agent reads why and to call again once they are there. Whatever
+nothing is sent, and the agent reads why and to call again once they are there. Given late, an
+approval may find that the phone has forgotten the MIFARE Classic sector it authenticated: the
+command then answers `69 82`, and the sector needs authenticating again. Whatever
 happens, a command of a call that stopped or passed its time limit never goes, approved or not.
 The agent's scripts ask no question: `params` gives the values, the defaults the rest.
 

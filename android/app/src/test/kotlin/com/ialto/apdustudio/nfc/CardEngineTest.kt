@@ -248,9 +248,9 @@ class CardEngineTest {
         assertEquals(listOf(CardEvent.ARRIVED, CardEvent.LOST), events)
     }
 
-    /** NFC-F and NFC-V cards take no APDUs: `other`, with their own fields, and numbers that follow (§8.2). */
+    /** Storage cards are told as any card, with their own fields and `max_frame`, and numbers that follow (§6.1, §8.2). */
     @Test
-    fun cardsThatTakeNoApdusAreOtherAndNumbersFollow() = runTest {
+    fun storageCardsAreToldAndNumbersFollow() = runTest {
         val engine = engine(FieldCard(Tech.F, "F0 41 A1 23 45 67 89 AB", pmm = "A1 23 45 67 89 AB CD EF", systemCode = "A1 23", isoDep = false))
         said()
         nfc.leaves()
@@ -261,12 +261,18 @@ class CardEngineTest {
         assertEquals(
             listOf(
                 CardMessage(CardWord.OUT, 1041),
-                CardMessage(CardWord.OTHER, 1042, tech = Tech.V, uid = b("A1 23 45 67 89 AB 41 F0"), dsfid = b("00"), responseFlags = b("00")),
+                CardMessage(
+                    CardWord.IN, 1042, Cause.ARRIVED, Tech.V, uid = b("A1 23 45 67 89 AB 41 F0"),
+                    atr = b("3B 8F 80 01 80 4F 0C A0 00 00 03 06 0B 00 00 00 00 00 00 63"), dsfid = b("00"), responseFlags = b("00"),
+                    limits = Limits(283, true), maxFrame = 253,
+                ),
             ),
             said(),
         )
-        // A command can't name a card that takes no APDUs.
-        assertEquals(Response(1, Outcome.NO_CARD, null, 0), engine.command(command(select, card = 1042)))
+        // The phone answers it itself: nothing reaches the card for GET DATA.
+        assertEquals(Response(1, Outcome.OK, b("A1 23 45 67 89 AB 41 F0 90 00"), 0), engine.command(command("FF CA 00 00 00", card = 1042)))
+        // A command that isn't of class FF: refused as a PC/SC reader refuses it, still nothing sent.
+        assertEquals(Response(2, Outcome.OK, b("68 00"), 0), engine.command(command(select, card = 1042, id = 2)))
     }
 
     @Test
@@ -345,19 +351,22 @@ class CardEngineTest {
     }
 
     @Test
-    fun aCardThatTakesNoApdusIsShownAndLeavesQuietly() = runTest {
-        val engine = engine(FieldCard(Tech.F, "F0 41 A1 23 45 67 89 AB", pmm = "A1 23 45 67 89 AB CD EF", systemCode = "A1 23", isoDep = false))
-        // Shown by its technology and identifiers (the study of storage cards, "In the app").
-        val other = (engine.status.value.card as CardState.NotIsoDep).facts
-        assertEquals(Tech.F, other.tech)
-        assertEquals("F0 41 A1 23 45 67 89 AB", Hex.format(other.uid))
-        assertEquals("A1 23", Hex.format(other.systemCode!!))
+    fun aStorageCardIsInPlaceAndLostAsAnyCard() = runTest {
+        val engine = engine(FieldCard(Tech.F, "F0 41 A1 23 45 67 89 AB", pmm = "A1 23 45 67 89 AB CD EF", systemCode = "A1 23", isoDep = false, maxFrame = 255, timeLimit = 255))
+        val info = (engine.status.value.card as CardState.InPlace).info
+        assertEquals(Served.NFC_F, info.facts.served)
+        assertEquals("A1 23", Hex.format(info.facts.systemCode!!))
+        assertEquals("3B 8F 80 01 80 4F 0C A0 00 00 03 06 11 00 3B 00 00 00 00 42", Hex.format(info.atr))
+        assertEquals(FrameLimits(255, 255), info.frames)
+        assertEquals(null, info.limits)
+        // The phone's limits are ISO-DEP's: a storage card's go in its `card` message only (§6.1).
         assertEquals(null, engine.status.value.limits)
+        assertEquals(null, engine.limits.value)
         nfc.leaves()
         engine.checkPresence()
-        assertEquals(CardState.None, engine.status.value.card)
-        assertEquals(emptyList<Long>(), engine.status.value.losses)
-        assertTrue(events.isEmpty())
+        assertEquals(CardState.Looking(testScheduler.currentTime), engine.status.value.card)
+        assertEquals(listOf(testScheduler.currentTime), engine.status.value.losses)
+        assertEquals(listOf(CardEvent.ARRIVED, CardEvent.LOST), events)
     }
 
     /** A card found that doesn't connect: reader mode off and on once, then the faceplate says so; nothing goes to the link. */
@@ -430,13 +439,308 @@ class CardEngineTest {
         assertTrue(card.sent.isEmpty())
     }
 
-    /** A reset can't name a card that takes no APDUs, as a command can't. */
+    /** A storage card is activated again by a reset, as any card (§10.2). */
     @Test
-    fun aResetOfACardThatTakesNoApdusIsNoCard() = runTest {
+    fun aStorageCardIsResetAsAnyCard() = runTest {
         val engine = engine(FieldCard(Tech.F, "F0 41 A1 23 45 67 89 AB", pmm = "A1 23 45 67 89 AB CD EF", systemCode = "A1 23", isoDep = false))
+        said()
         val enables = nfc.enables
-        assertEquals(Response(1, Outcome.NO_CARD, null, 0), engine.reset(Reset(1, 1041)))
+        assertEquals(Outcome.OK, engine.reset(Reset(1, 1041)).outcome)
+        assertEquals(enables + 1, nfc.enables)
+        assertEquals(listOf(1042L to Cause.RESET), said().filterIsInstance<CardMessage>().map { it.card to it.cause })
+    }
+
+    private fun ultralight() = FieldCard(Tech.A, "08 B2 34 56 78 9A BC", atqa = "44 00", sak = "00", isoDep = false, ultralight = UltralightType.ULTRALIGHT)
+
+    private val pages = "10 11 12 13 14 15 16 17 18 19 1A 1B 1C 1D 1E 1F"
+
+    private fun classic() = FieldCard(Tech.A, "08 A1 23 45", atqa = "04 00", sak = "08", isoDep = false, classic = ClassicFacts(ClassicType.CLASSIC, 1_024, 64))
+
+    private fun nfcF() = FieldCard(Tech.F, "F0 41 A1 23 45 67 89 AB", pmm = "A1 23 45 67 89 AB CD EF", systemCode = "A1 23", isoDep = false)
+
+    private fun nfcV() = FieldCard(Tech.V, "A1 23 45 67 89 AB 41 F0", dsfid = "00", responseFlags = "00", isoDep = false)
+
+    /** Commands 1 and 2: a key loaded under number 0, then sector 1 authenticated with it. */
+    private suspend fun authenticated(engine: CardEngine, card: FieldCard) {
+        assertEquals(b("90 00"), engine.command(command("FF 82 00 00 06 A1 23 45 67 89 AB")).answer)
+        card.will(Will("answer", us = 8_400, call = "authenticate", args = mapOf("sector" to "1", "key_type" to "A", "key" to "A1 23 45 67 89 AB")))
+        assertEquals(b("90 00"), engine.command(command("FF 86 00 00 05 01 00 04 60 00", id = 2)).answer)
+    }
+
+    /**
+     * A storage card's calls share the command's NFC timeout: once it has passed, no other call,
+     * and the phone answers `6F 00`, the card still there, never a time out (§9.3).
+     */
+    @Test
+    fun aStorageCommandMakesNoCallOnceItsTimeHasPassed() = runTest {
+        val card = ultralight()
+        val engine = engine(card)
+        said()
+        // 32 bytes, two reads of 4 pages; a timeout of 100 ms gives an NFC timeout of 110.
+        card.will(Will("answer", answer = pages, us = 120_000, call = "read_pages", args = mapOf("page" to "4")))
+        val enables = nfc.enables
+        val response = engine.command(command("FF B0 00 04 20", timeout = 100))
+        assertEquals(Outcome.OK, response.outcome)
+        assertEquals(b("6F 00"), response.answer)
+        assertEquals(120_000L, response.us)
+        runCurrent()
+        assertEquals(emptyList<Message>(), said())
         assertEquals(enables, nfc.enables)
+    }
+
+    /**
+     * A storage call that fails as late as the NFC timeout is judged by the card's presence alone:
+     * the card there, `6F 00`; gone, lost, and reader mode off and on once, for a card that only
+     * kept silent (§9.3).
+     */
+    @Test
+    fun aStorageCallThatFailsLateIsJudgedByThePresenceAlone() = runTest {
+        val card = ultralight()
+        val engine = engine(card)
+        said()
+        val enables = nfc.enables
+        // A timeout of 100 ms: an NFC timeout of 110; each call fails at 105.
+        card.will(Will("fail", us = 105_000, call = "read_pages", args = mapOf("page" to "4")))
+        val there = engine.command(command("FF B0 00 04 10", timeout = 100))
+        assertEquals(Outcome.OK, there.outcome)
+        assertEquals(b("6F 00"), there.answer)
+        runCurrent()
+        assertEquals(emptyList<Message>(), said())
+        assertEquals(enables, nfc.enables)
+        card.will(Will("lose", us = 105_000, call = "read_pages", args = mapOf("page" to "4")))
+        assertEquals(Outcome.LOST, engine.command(command("FF B0 00 04 10", timeout = 100, id = 2)).outcome)
+        assertEquals(listOf<Message>(CardMessage(CardWord.OUT, 1041)), said())
+        runCurrent()
+        assertEquals(enables + 1, nfc.enables)
+    }
+
+    /** A storage card lost well within the NFC timeout is lost, and reader mode stays as it is (§9.3). */
+    @Test
+    fun aStorageCardLostEarlyIsNotLookedForAgain() = runTest {
+        val card = ultralight()
+        val engine = engine(card)
+        said()
+        val enables = nfc.enables
+        card.will(Will("lose", us = 20_000, call = "read_pages", args = mapOf("page" to "4")))
+        assertEquals(Outcome.LOST, engine.command(command("FF B0 00 04 10", timeout = 100)).outcome)
+        assertEquals(listOf<Message>(CardMessage(CardWord.OUT, 1041)), said())
+        runCurrent()
+        assertEquals(enables, nfc.enables)
+    }
+
+    /** While a sector is authenticated, the phone's own check leaves the card alone, till 30 s after the last command (§8.2). */
+    @Test
+    fun aSectorAuthenticatedHoldsThePresenceCheck() = runTest {
+        val card = classic()
+        val engine = engine(card)
+        assertEquals(b("90 00"), engine.command(command("FF 82 00 00 06 A1 23 45 67 89 AB")).answer)
+        card.will(Will("answer", us = 8_400, call = "authenticate", args = mapOf("sector" to "1", "key_type" to "A", "key" to "A1 23 45 67 89 AB")))
+        assertEquals(b("90 00"), engine.command(command("FF 86 00 00 05 01 00 04 60 00", id = 2)).answer)
+        val checks = card.presenceChecks
+        advanceTimeBy(29_900)
+        assertEquals(checks, card.presenceChecks)
+        advanceTimeBy(1_100)
+        assertEquals(checks + 1, card.presenceChecks)
+    }
+
+    /** During a transparent session the phone's own check leaves the card alone; it checks again once the session ends (§8.2, §8.7). */
+    @Test
+    fun aTransparentSessionHoldsThePresenceCheck() = runTest {
+        val card = nfcF()
+        val engine = engine(card)
+        assertEquals(b("C0 03 00 90 00 90 00"), engine.command(command("FF C2 00 00 02 81 00")).answer)
+        val checks = card.presenceChecks
+        advanceTimeBy(20_000)
+        assertEquals(checks, card.presenceChecks)
+        assertEquals(b("C0 03 00 90 00 90 00"), engine.command(command("FF C2 00 00 02 82 00", id = 2)).answer)
+        advanceTimeBy(1_100)
+        assertEquals(checks + 1, card.presenceChecks)
+    }
+
+    /** After a transparent exchange outside a session, whose frames often go in pairs, the check waits 3 s (§8.2). */
+    @Test
+    fun aTransparentExchangeHoldsThePresenceCheckForAWhile() = runTest {
+        val card = nfcF()
+        val engine = engine(card)
+        card.will(Will("answer", answer = "2A 00", call = "transceive", args = mapOf("frame" to "A1 23")))
+        assertEquals(b("C0 03 00 90 00 97 02 2A 00 90 00"), engine.command(command("FF C2 00 01 04 95 02 A1 23 00")).answer)
+        val checks = card.presenceChecks
+        advanceTimeBy(2_900)
+        assertEquals(checks, card.presenceChecks)
+        advanceTimeBy(1_100)
+        assertEquals(checks + 1, card.presenceChecks)
+    }
+
+    /** The sector authenticated goes with the link, as the keys do: on the next one, its blocks give 69 82, with no call (§8.5). */
+    @Test
+    fun theSectorAuthenticatedGoesWithTheLink() = runTest {
+        val card = classic()
+        val engine = engine(card)
+        val detach = engine.attach { }
+        assertEquals(b("90 00"), engine.command(command("FF 82 00 00 06 A1 23 45 67 89 AB")).answer)
+        card.will(Will("answer", us = 8_400, call = "authenticate", args = mapOf("sector" to "1", "key_type" to "A", "key" to "A1 23 45 67 89 AB")))
+        assertEquals(b("90 00"), engine.command(command("FF 86 00 00 05 01 00 04 60 00", id = 2)).answer)
+        detach()
+        engine.attach { }
+        assertEquals(b("69 82"), engine.command(command("FF B0 00 04 10", id = 3)).answer)
+        // And the phone checks the card again.
+        val checks = card.presenceChecks
+        advanceTimeBy(1_100)
+        assertEquals(checks + 1, card.presenceChecks)
+    }
+
+    /** Once the phone's own check runs again, it may have started the card anew: the sector goes, and its blocks give 69 82, with no call (§8.5). */
+    @Test
+    fun theSectorGoesOnceThePhonesOwnCheckRuns() = runTest {
+        val card = classic()
+        val engine = engine(card)
+        authenticated(engine, card)
+        val checks = card.presenceChecks
+        advanceTimeBy(31_000)
+        assertTrue(card.presenceChecks > checks)
+        assertEquals(b("69 82"), engine.command(command("FF B0 00 04 10", id = 3)).answer)
+    }
+
+    /** A failed write forgets the sector, as any failed call does: the next read of it gives 69 82, with no call (§8.5). */
+    @Test
+    fun aFailedClassicWriteForgetsTheSector() = runTest {
+        val card = classic()
+        val engine = engine(card)
+        authenticated(engine, card)
+        val data = "00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF"
+        card.will(Will("fail", us = 10_000, call = "write_block", args = mapOf("block" to "4", "data" to data)))
+        assertEquals(b("6F 00"), engine.command(command("FF D6 00 04 10 $data", id = 3)).answer)
+        assertEquals(b("69 82"), engine.command(command("FF B0 00 04 10", id = 4)).answer)
+    }
+
+    /**
+     * The check after a failed storage call has a short deadline: with no answer within it, the
+     * card is out and looked for again, and the command ends inside ApduStudio's deadline (§9.3).
+     */
+    @Test
+    fun aCheckAfterAFailedStorageCallThatDoesNotAnswerEndsTheCommandInTime() = runTest {
+        val card = ultralight()
+        val engine = engine(card)
+        said()
+        val enables = nfc.enables
+        card.will(Will("fail", us = 10_000, call = "read_pages", args = mapOf("page" to "4")))
+        card.presenceMs = 10_000
+        val start = testScheduler.currentTime
+        assertEquals(Outcome.LOST, engine.command(command("FF B0 00 04 10")).outcome)
+        assertTrue(testScheduler.currentTime - start <= 10 + CardEngine.WARY_CHECK_MS)
+        assertEquals(listOf<Message>(CardMessage(CardWord.OUT, 1041)), said())
+        runCurrent()
+        assertEquals(enables + 1, nfc.enables)
+    }
+
+    /** Stop during the check after a failed call: the phone makes no other call, and the command is interrupted, without what it read (§9.4). */
+    @Test
+    fun aCancelDuringTheCheckAfterAFailedStorageCallMakesNoOtherCall() = runTest {
+        val card = nfcV()
+        val engine = engine(card)
+        said()
+        // 8 bytes of a card whose blocks have 4: block 0 answers, block 1 fails; Get System
+        // Information would follow, which no will announces.
+        card.will(Will("answer", answer = "00 41 50 44 55", us = 5_000, call = "transceive", args = mapOf("frame" to "22 20 A1 23 45 67 89 AB 41 F0 00")))
+        card.will(Will("fail", us = 5_000, call = "transceive", args = mapOf("frame" to "22 20 A1 23 45 67 89 AB 41 F0 01")))
+        card.presenceMs = 100
+        val running = async { engine.command(command("FF B0 00 00 08")) }
+        runCurrent()
+        advanceTimeBy(60)
+        engine.cancel()
+        assertEquals(Response(1, Outcome.INTERRUPTED, null, 10_000), running.await())
+        assertTrue(card.wills.isEmpty())
+        assertEquals(listOf(1042L to Cause.RESET), said().filterIsInstance<CardMessage>().map { it.card to it.cause })
+    }
+
+    /** An authentication that answers after its link ended doesn't reach the next link: its sector's blocks give 69 82 there (§8.5). */
+    @Test
+    fun anAuthenticationThatAnswersAfterItsLinkEndedIsForgotten() = runTest {
+        val card = classic()
+        val engine = engine(card)
+        val detach = engine.attach { }
+        assertEquals(b("90 00"), engine.command(command("FF 82 00 00 06 A1 23 45 67 89 AB")).answer)
+        card.will(Will("answer", us = 400_000, call = "authenticate", args = mapOf("sector" to "1", "key_type" to "A", "key" to "A1 23 45 67 89 AB")))
+        val authenticating = async { engine.command(command("FF 86 00 00 05 01 00 04 60 00", id = 2)) }
+        advanceTimeBy(200)
+        detach()
+        assertEquals(b("90 00"), authenticating.await().answer)
+        engine.attach { }
+        assertEquals(b("69 82"), engine.command(command("FF B0 00 04 10", id = 3)).answer)
+    }
+
+    /** A transparent session goes with its link: on the next one, the phone checks the card as usual (§8.7). */
+    @Test
+    fun aTransparentSessionGoesWithItsLink() = runTest {
+        val card = nfcF()
+        val engine = engine(card)
+        val detach = engine.attach { }
+        assertEquals(b("C0 03 00 90 00 90 00"), engine.command(command("FF C2 00 00 02 81 00")).answer)
+        detach()
+        engine.attach { }
+        // A command of the next link, which holds nothing of the card.
+        assertEquals(Outcome.OK, engine.command(command("FF CA 00 00 00", id = 2)).outcome)
+        val checks = card.presenceChecks
+        advanceTimeBy(1_100)
+        assertEquals(checks + 1, card.presenceChecks)
+    }
+
+    /** MANAGE SESSION with an object refused changes nothing: no session starts, and the phone checks the card as usual (§8.7). */
+    @Test
+    fun aManageSessionWithAnObjectRefusedOpensNone() = runTest {
+        val card = nfcF()
+        val engine = engine(card)
+        assertEquals(b("C0 03 02 6A 81 90 00"), engine.command(command("FF C2 00 00 04 81 00 83 00")).answer)
+        val checks = card.presenceChecks
+        advanceTimeBy(1_100)
+        assertEquals(checks + 1, card.presenceChecks)
+    }
+
+    /** A call that finds the class not connected, the card there: nothing went to it, it is activated again, and the command fails (§9.3). */
+    @Test
+    fun aStorageCallNotConnectedIsFailedAndTheCardActivatedAgain() = runTest {
+        val card = FieldCard(Tech.F, "F0 41 A1 23 45 67 89 AB", pmm = "A1 23 45 67 89 AB CD EF", systemCode = "A1 23", isoDep = false)
+        val engine = engine(card)
+        said()
+        card.will(Will(FakeNfc.NOT_CONNECTED, call = "transceive", args = mapOf("frame" to "A1 23")))
+        assertEquals(Outcome.FAILED, engine.command(command("FF C2 00 01 04 95 02 A1 23 00")).outcome)
+        assertEquals(listOf(1042L to Cause.RESET), said().filterIsInstance<CardMessage>().map { it.card to it.cause })
+    }
+
+    /** Stop during a storage command: the call in flight is closed, the phone makes no other, and the card is activated again (§9.4). */
+    @Test
+    fun aCancelDuringAStorageCommandMakesNoOtherCall() = runTest {
+        val card = ultralight()
+        val engine = engine(card)
+        said()
+        // The first read answers as the phone closes it; the second is never made: no will announces it.
+        card.will(Will("slow", answer = pages, us = 1_000_000, call = "read_pages", args = mapOf("page" to "4")))
+        val running = async { engine.command(command("FF B0 00 04 20")) }
+        advanceTimeBy(500)
+        engine.cancel()
+        assertEquals(Response(1, Outcome.INTERRUPTED, null, 1_000_000), running.await())
+        assertEquals(listOf(1042L to Cause.RESET), said().filterIsInstance<CardMessage>().map { it.card to it.cause })
+    }
+
+    /** The keys LOAD KEYS loads are the link's: they go when it ends, and never show (§8.5). */
+    @Test
+    fun theKeysGoWithTheLink() = runTest {
+        val card = FieldCard(Tech.A, "08 A1 23 45", atqa = "04 00", sak = "08", isoDep = false, classic = ClassicFacts(ClassicType.CLASSIC, 1_024, 64))
+        val engine = engine(card)
+        val detach = engine.attach { }
+        assertEquals(b("90 00"), engine.command(command("FF 82 00 00 06 A1 23 45 67 89 AB")).answer)
+        detach()
+        assertEquals(b("69 84"), engine.command(command("FF 86 00 00 05 01 00 04 60 00", id = 2)).answer)
+        assertEquals("Keys", Keys().apply { load(0, Hex.parse("A1 23 45 67 89 AB")) }.toString())
+    }
+
+    /** A storage card's longest command is its longest transparent exchange: one longer is refused before class FF is answered (§9.1). */
+    @Test
+    fun aStorageCommandTooLongIsRefused() = runTest {
+        val engine = engine(ultralight())
+        // max_frame 253: max_command 283. An extended command of 292 bytes.
+        val long = "FF C2 00 01 00 01 1D " + List(285) { "00" }.joinToString(" ")
+        assertEquals(Response(1, Outcome.TOO_LONG, null, 0), engine.command(command(long)))
     }
 
     @Test

@@ -39,21 +39,32 @@ major number.
   - **Where a phone differs from a USB reader.** It refuses Power down and CCID escape commands,
     saying why: the window's Disconnect resets the card instead, and an agent's escape command is
     refused before you are asked. A command gives the card 10 s, or the time set in the Phones
-    dialog (`phone_timeout`), and Stop or Esc stops it on the phone. A card that takes no APDUs
-    (of the FeliCa family, an ISO/IEC 15693 tag) is shown present.
+    dialog (`phone_timeout`), and Stop or Esc stops it on the phone. The phone answers GET DATA
+    itself, with values of its own beyond part 3's (P1 `F0` to `F8`: the ATQA, the SAK, the
+    PMm...), and refuses any other class FF command to an ISO-DEP card with `6A 81`.
+  - **Storage cards too.** A card that doesn't follow ISO/IEC 14443-4 (MIFARE Ultralight or
+    Classic, of the FeliCa family, an ISO/IEC 15693 tag, an NFC-A or NFC-B memory card) is
+    present with the ATR PC/SC part 3 builds for a storage card, and takes PC/SC's class FF
+    commands, which the phone carries out as a USB reader's firmware does: READ BINARY and
+    UPDATE BINARY of pages or blocks, LOAD KEYS and GENERAL AUTHENTICATE, and the transparent
+    exchange of PC/SC's supplement for contactless cards (`FF C2 00 01`), which carries a frame
+    of the card's family as it is. ApduStudio makes none of them up: they come from your
+    commands, scripts and libraries. A command longer than the phone takes for the card is
+    refused before it goes, in its words.
   - **The phone shows each command:** its name, whether it only reads, who sent it (you, a script
     or an agent, and whether you approved it), and its exchange's number, which the window now
     shows under each exchange's time (`#12`).
   - **Agents** reach a phone through the window only, their commands to it waiting for the same
     approval as to any reader; `apdustudio-cli mcp` alone lists no phone and opens no port.
   - `--demo` adds a simulated phone holding a contactless card, `Phone Demo (NFC)`, after the
-    card's and the SAM's readers; `--show phones`, `--show pairing` and `--show card-info` open
+    card's and the SAM's readers, and a second holding a storage card, `Phone Demo 2 (NFC)`; `--show phones`, `--show pairing` and `--show card-info` open
     the Phones dialog, a sample of the pairing's code, or the demo phone's Card info at start.
 - **Card info**, beside Reader info, takes the place of UID. Through a PC/SC reader it shows the
   connected card's ATR and sends GET DATA for its UID, as UID did. Through a phone it shows what
   the phone told of the card as it found it, decoded by ISO/IEC 14443-3: a type A card's UID,
   ATQA and SAK; a type B card's PUPI, application data and protocol information; an NFC-F or
-  NFC-V card's own values; it sends nothing, and needs no connection. The log keeps it.
+  NFC-V card's own values; for a storage card, the longest command the phone takes for it and
+  the longest frame it sends it. It sends nothing, and needs no connection. The log keeps it.
 - The approval of an agent's command names the reader it goes to, and what you allow for the
   session holds for that card in that reader: it ends once the card is taken out, or activated
   again on a phone.
@@ -173,7 +184,28 @@ major number.
   - INCREMENT / DECREMENT VALUE (`FF C2 00 03`) and a reader maker's command (`FF 70`), from
     part 3's amendment 1.
 
-  What an agent may send without your approval doesn't change.
+  The data objects of `FF C2` and of its answer are named too, in the detail: the start and end
+  of a session, the version, the timer, the flags, the bit framing, the frame (`95`), the
+  generic error status that begins the answer (`C0 03`, its object and its status word), the
+  response status and the card's answer (`97`). What an agent may send without your approval
+  doesn't change: the README says that `mcp --allow "FF C2"` would let any frame go.
+- An agent's approval showed a long command's first 16 bytes, the rest on hover only: the last 5
+  bytes of a 16-byte block's UPDATE BINARY, say. It shows each command whole now, 16 bytes to a
+  line, and scrolls beyond the window's height. A transparent exchange's shows every frame the
+  card would get, whatever its P1, and its data whole, said so, when they don't all read as
+  BER-TLV objects; its refusal names the frames to the agent.
+- **Allow ... for the session** of an `FF C2` command allowed every `FF C2` command, whatever its
+  P1 and P2, while its button named one. Its P1 and P2 count too now: MANAGE SESSION,
+  INCREMENT / DECREMENT VALUE and the transparent exchange are each asked on their own. The
+  transparent exchange's button and tooltip say that every frame would go, writes included.
+- **Allow ... for the session** went to the card there when the person answered, not to the one
+  the approval was asked for. A card of the same product laid on the phone while the approval
+  showed was allowed in its place; on a PC/SC reader, whose look at the card waits while an
+  approval shows, so was another card of the same ATR put in meanwhile. The allowance now holds
+  for the card there when the approval was asked, over its connection: a card laid on the phone
+  meanwhile isn't allowed for the session, and the exchanges say so; another card in a PC/SC
+  reader needs a connection of its own, which asks again. A new connection to the same card
+  asks again too.
 - Smaller flaws:
   - bytes longer than their column (a 13-byte ATR) pushed their field's name out of it in the
     text Copy detail writes, in the trees a script or a decoder adds to a run's report, and in
@@ -199,6 +231,8 @@ major number.
   - the log's question answers "Add to it", "Start again" and "Cancel", where it answered Yes
     and No;
   - a script's second reader is "Reader for "sam"", in the window and the terminal;
+  - the end of an agent's run says "1 command", and its warnings only when it has some, as the
+    end of yours does;
   - About writes "Windows (x86_64)", sets only paths in monospace, and cuts a long one from its
     start, the whole of it on hover.
 

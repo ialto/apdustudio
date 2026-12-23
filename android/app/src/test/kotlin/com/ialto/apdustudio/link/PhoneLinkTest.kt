@@ -26,8 +26,8 @@ class PhoneLinkTest {
     private val network = FakeLocalNetwork()
     private val limits = Limits(65_279, true)
     private val token = Bytes.parse("3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B")!!
-    private val info = PcInfo(1, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20", "10.0.0.5"))
-    private val pair = PairMessage(listOf(1), "0.1.0", "Pixel 6", limits, token)
+    private val info = PcInfo(2, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20", "10.0.0.5"))
+    private val pair = PairMessage(listOf(2), "0.1.0", "Pixel 6", limits, token)
 
     private val nfc = FakeNfc()
 
@@ -134,7 +134,7 @@ class PhoneLinkTest {
             ErrorMessage(ErrorCode.PAIRING_STOPPED, "x") to Told.Case.PAIRING_STOPPED,
             ErrorMessage(ErrorCode.REFUSED, "x") to Told.Case.REFUSED,
             ErrorMessage(ErrorCode.NO_ANSWER, "x") to Told.Case.NO_ANSWER,
-            ErrorMessage(ErrorCode.VERSION, "x", listOf(2)) to Told.Case.UPDATE_APP,
+            ErrorMessage(ErrorCode.VERSION, "x", listOf(3)) to Told.Case.UPDATE_APP,
             ErrorMessage(ErrorCode.PROTOCOL, "x") to Told.Case.PROTOCOL,
         )
         val phone = phone()
@@ -270,7 +270,7 @@ class PhoneLinkTest {
 
         // A version the phone didn't list, too (§7).
         val second = paired(phone)
-        second.pc(Paired(info.copy(version = 2)))
+        second.pc(Paired(info.copy(version = 3)))
         runCurrent()
         assertEquals(ErrorCode.PROTOCOL, (second.sent().single() as ErrorMessage).code)
         assertTrue(store.all().isEmpty())
@@ -284,7 +284,7 @@ class PhoneLinkTest {
         phone.link()
         runCurrent()
         assertEquals(FakeTransport.Call(listOf("10.0.0.5", "192.168.1.20"), 7816, pcFingerprint), transport.calls.single())
-        assertEquals(listOf<Message>(PhoneHello(listOf(1), "0.1.0", "Pixel 6", limits)), connection.sent())
+        assertEquals(listOf<Message>(PhoneHello(listOf(2), "0.1.0", "Pixel 6", limits)), connection.sent())
         connection.pc(PcHello(info.copy(pc = "LAB-PC", addresses = listOf("192.168.1.20", "8.8.8.8", "172.16.0.9"))))
         runCurrent()
         val pc = store.all().single()

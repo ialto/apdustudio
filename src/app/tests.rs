@@ -1872,8 +1872,11 @@ fn places(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
                 egui::pos2(b.x1 as f32, b.y1 as f32),
             )
         })
-        .fold(Vec::new(), |mut places, p| {
-            if !places.contains(&p) {
+        .fold(Vec::new(), |mut places: Vec<egui::Rect>, p| {
+            // A label's node and its text's may differ by a fraction of a point.
+            let same =
+                |q: &egui::Rect| (q.min - p.min).length() < 0.5 && (q.max - p.max).length() < 0.5;
+            if !places.iter().any(same) {
                 places.push(p);
             }
             places
@@ -4971,17 +4974,15 @@ fn an_approval_shows_every_command_of_a_script_and_its_iterations() {
     }
     assert_eq!(d.find(&verify).len(), 1, "the VERIFY is listed");
     assert_eq!(d.find(&update).len(), 15);
-    // A long command shortened, all of it on hover.
-    assert_eq!(
-        d.find("00 D6 00 20 14 AA AA AA AA AA AA AA AA AA AA AA … (25 bytes)")
-            .len(),
-        1
-    );
+    // A long command whole, 16 bytes to a line: nothing shows on hover only.
+    let rest = ["AA"; 9].join(" ");
+    let whole = format!("00 D6 00 20 14 AA AA AA AA AA AA AA AA AA AA AA\n{rest}");
+    assert_eq!(d.find(&whole).len(), 1, "{whole}");
     // All of them in view at the default size; the last ones scroll at the smallest.
     for dark in [false, true] {
         let drawn = draw_at(&mut a, dark, 3, WINDOW_SIZE);
         assert!(drawn.contains("00 20 00 80 04 31 32 33 34\n"), "{drawn}");
-        assert!(drawn.contains(" … (25 bytes)\n"), "{drawn}");
+        assert!(drawn.contains(&format!("{rest}\n")), "{drawn}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5447,7 +5448,8 @@ fn the_demo_s_phone_is_a_reader_after_the_others_and_its_card_answers() {
         [
             crate::demo::READER,
             crate::demo::SAM_READER,
-            crate::demo::PHONE_READER
+            crate::demo::PHONE_READER,
+            crate::demo::TAG_READER
         ]
     );
     let mut a = {
@@ -5474,6 +5476,122 @@ fn the_demo_s_phone_is_a_reader_after_the_others_and_its_card_answers() {
         panic!("no answer: {}", a.status)
     };
     assert_eq!(fci[..2], [0x6F, 0x0E]);
+    assert!(messages(&a).is_empty(), "{:?}", messages(&a));
+}
+
+/// The demo's second phone holds a storage card: present with the ATR PC/SC part 3 builds for
+/// it, its blocks read and written by READ BINARY and UPDATE BINARY, a frame carried by a
+/// transparent exchange, its answer decoded object by object; a command of another class gets
+/// 68 00 from the phone; Card info tells the card's facts.
+#[test]
+fn the_demo_s_storage_card_takes_pc_sc_s_class_ff_commands() {
+    let mut a = with_demo_phone();
+    a.choose_reader(3);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "not connected: {}", a.status);
+    assert_eq!(
+        a.card_info.as_ref().map(|c| c.atr.clone()),
+        Some(vec![
+            0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, 0x0B, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x63
+        ])
+    );
+    let send = |a: &mut ApduStudio, hex: &str| {
+        a.command_text = hex.into();
+        a.do_transmit();
+        a.settle();
+        match last_reply(a) {
+            Some((Ok(r), _)) => r,
+            other => panic!("{hex}: {other:?}, {}", a.status),
+        }
+    };
+    assert_eq!(send(&mut a, "FF B0 00 00 04"), b"APDU\x90\x00");
+    assert_eq!(send(&mut a, "FF D6 00 02 04 A1 23 45 67"), [0x90, 0x00]);
+    assert_eq!(
+        send(&mut a, "FF B0 00 02 04"),
+        [0xA1, 0x23, 0x45, 0x67, 0x90, 0x00]
+    );
+    assert_eq!(send(&mut a, "00 B0 00 00 04"), [0x68, 0x00]);
+    assert_eq!(send(&mut a, "FF CA F6 00 00"), [0x00, 0x90, 0x00]);
+    // The phone's checks, in the order of phone link §8.5 to §8.7.
+    for (command, answer) in [
+        // READ BINARY: to the end with Le 00; past it; beyond it; its forms.
+        ("FF B0 00 06 00", "00 00 00 00 00 00 00 00 90 00"),
+        ("FF B0 00 07 08", "00 00 00 00 62 82"),
+        ("FF B0 00 08 04", "6A 82"),
+        ("FF B0 00 00 00 01 01", "67 00"),
+        ("FF B0 00 00", "67 00"),
+        // UPDATE BINARY: a block the card doesn't have before a wrong length.
+        ("FF D6 00 08 02 AA BB", "6A 82"),
+        ("FF D6 00 03 02 AA BB", "67 00"),
+        // LOAD KEYS, checked; GENERAL AUTHENTICATE isn't for this card.
+        ("FF 82 00 00 06 A1 23 45 67 89 00", "90 00"),
+        ("FF 82 80 00 06 A1 23 45 67 89 00", "69 83"),
+        ("FF 82 00 10 06 A1 23 45 67 89 00", "69 88"),
+        ("FF 82 00 00 05 A1 23 45 67 89", "69 89"),
+        ("FF 86 00 00 05 01 00 04 60 00", "6A 81"),
+        // FF C2: P1-P2 before the form, then the objects, the first refused by its number.
+        ("FF C2 01 01", "6B 00"),
+        ("FF C2 00 02 05 95 03 02 20 00", "6A 81"),
+        ("FF C2 00 01", "67 00"),
+        (
+            "FF C2 00 00 05 80 03 00 00 00",
+            "C0 03 00 90 00 80 03 01 00 00 90 00",
+        ),
+        ("FF C2 00 00 02 81 00", "C0 03 00 90 00 90 00"),
+        ("FF C2 00 01 06 00 95 03 02 20 00", "C0 03 00 6A 80 90 00"),
+        ("FF C2 00 01 04 90 02 00 00", "C0 03 00 6A 80 90 00"),
+        ("FF C2 00 01 06 95 01 AA 95 01 AA", "C0 03 02 6A 81 90 00"),
+        (
+            "FF C2 00 01 08 90 02 00 01 95 02 02 2B",
+            "C0 03 01 6A 81 90 00",
+        ),
+        (
+            "FF C2 00 01 07 95 03 02 20 00 91 00",
+            "C0 03 02 67 00 90 00",
+        ),
+        // An ISO/IEC 15693 Read Single Block, by a frame; one the card doesn't answer.
+        (
+            "FF C2 00 01 05 95 03 02 20 01",
+            "C0 03 00 90 00 97 05 00 01 02 03 04 90 00",
+        ),
+        (
+            "FF C2 00 01 05 95 03 02 20 09",
+            "C0 03 00 90 00 97 02 01 10 90 00",
+        ),
+        ("FF C2 00 01 03 95 01 AA", "C0 03 01 64 01 90 00"),
+    ] {
+        let want = crate::scenario::parse_hex(answer).ok();
+        assert_eq!(Some(send(&mut a, command)), want, "{command}");
+    }
+    // The phone link's example: a frame 02 20 00 (Read Single Block, block 0), a timer of 20 ms.
+    let answer = send(
+        &mut a,
+        "FF C2 00 01 0C 5F 46 04 20 4E 00 00 95 03 02 20 00 00",
+    );
+    assert_eq!(
+        answer,
+        [0xC0, 0x03, 0x00, 0x90, 0x00, 0x97, 0x05, 0x00, 0x41, 0x50, 0x44, 0x55, 0x90, 0x00]
+    );
+    let e = a.transcript.entries().last().expect("the exchange").clone();
+    let detail = super::detail::detail_text(&e);
+    for part in [
+        "Transceive",
+        "Timer",
+        "Generic error status",
+        "Card's answer",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let (note, _, _) = card_info_of(&mut a, "demo-storage-card");
+    assert!(
+        note.starts_with(&format!(
+            "Card info, {}: an NFC-V storage card, UID A1 23 45 67 89 AB 41 F0.",
+            crate::demo::TAG_READER
+        )),
+        "{note}"
+    );
     assert!(messages(&a).is_empty(), "{:?}", messages(&a));
 }
 
@@ -5630,21 +5748,23 @@ fn card_info_of_a_type_b_card_lays_out_its_protocol_information() {
     }
 }
 
-/// Card info of an NFC-F card: it takes no APDUs and has no ATR, so its note has a detail
-/// through what the phone told alone. The note is selectable, the detail pane draws the tree,
-/// and the line holds the IDm.
+/// Card info of an NFC-F storage card: its IDm, PMm and system code as bytes, the ATR the
+/// phone built, the longest command it takes for the card and the longest frame it sends it.
+/// The line holds the IDm, for Find and the saved exchanges.
 #[test]
-fn card_info_of_a_card_that_takes_no_apdus_is_its_tree_alone() {
+fn card_info_of_an_nfc_f_storage_card() {
+    use crate::reader::phone::codec::Tech;
     use crate::reader::phone::simulated::{Simulated, TypeA};
     let card = TypeA {
         uid: vec![0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF],
         historical: Vec::new(),
     };
     let reader = Simulated::reader_for(&card);
-    let sim = Simulated::new(card, reader).nfc_f(
-        [0xF0, 0x41, 0x50, 0x44, 0x55, 0x01, 0x02, 0x03],
-        [0xA1, 0x23],
-    );
+    let f = Tech::F {
+        pmm: [0xF0, 0x41, 0x50, 0x44, 0x55, 0x01, 0x02, 0x03],
+        system_code: [0xA1, 0x23],
+    };
+    let sim = Simulated::new(card, reader).storage(f, 255, [0x00, 0x3B]);
     let phones = crate::reader::phone::Phones::default();
     phones.add_simulated(crate::demo::PHONE, std::sync::Arc::new(sim));
     let opener = crate::reader::phone::opener(crate::demo::system().raw_opener(), phones.clone());
@@ -5655,8 +5775,8 @@ fn card_info_of_a_card_that_takes_no_apdus_is_its_tree_alone() {
     assert_eq!(
         note,
         format!(
-            "Card info, {}: an NFC-F card that takes no APDUs, IDm 01 23 45 67 89 AB CD EF: no \
-             command reaches it through a phone. Select it for the details.",
+            "Card info, {}: an NFC-F storage card, IDm 01 23 45 67 89 AB CD EF. Select it for \
+             the details.",
             crate::demo::PHONE_READER
         )
     );
@@ -5664,10 +5784,16 @@ fn card_info_of_a_card_that_takes_no_apdus_is_its_tree_alone() {
     let Body::Note { atrs, told, .. } = &e.body else {
         panic!("a note: {e:?}")
     };
-    assert!(atrs.is_empty() && told.is_some(), "no ATR, a tree");
-    assert!(e.body.has_detail(), "selectable through its tree alone");
+    assert!(!atrs.is_empty() && told.is_some(), "the ATR and a tree");
     assert_eq!(a.transcript.selected, Some(e.id));
-    assert!(detail.contains("System code"), "{detail}");
+    let flat = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "System code",
+        "Longest command 285 bytes",
+        "Longest frame 255 bytes",
+    ] {
+        assert!(flat.contains(part), "{part}: {detail}");
+    }
     for dark in [false, true] {
         let drawn = draw(&mut a, dark, 2);
         for part in ["As the phone gives it", "IDm", "PMm", "System code"] {
@@ -5677,7 +5803,7 @@ fn card_info_of_a_card_that_takes_no_apdus_is_its_tree_alone() {
     // Copy, Save and Find have the line with its IDm, without the hint.
     let saved = a.transcript.to_text();
     assert!(
-        saved.contains("IDm 01 23 45 67 89 AB CD EF: no command"),
+        saved.contains("an NFC-F storage card, IDm 01 23 45 67 89 AB CD EF."),
         "{saved}"
     );
     assert!(!saved.contains("Select it"), "{saved}");
@@ -6338,6 +6464,202 @@ fn the_phones_dialog_and_the_pairing_draw_in_both_themes() {
     assert!(messages(&a).iter().any(|m| m.contains("--demo only")));
 }
 
+/// The demo's window, its agent connected to the demo's storage card.
+fn on_the_demo_storage_card() -> ApduStudio {
+    let mut a = with_demo_phone();
+    let r = agent(
+        &mut a,
+        "connect",
+        serde_json::json!({ "reader": crate::demo::TAG_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    a
+}
+
+/// Draws the approval an agent's `command` asks, and gives the frame drawn with it.
+fn approval_drawn(
+    a: &mut ApduStudio,
+    command: &str,
+) -> (std::sync::mpsc::Receiver<serde_json::Value>, Driven) {
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": command }));
+    approval_asked(a);
+    let mut d = Driven::new();
+    d.frame(a, 0.05, Vec::new());
+    d.frame(a, 0.05, Vec::new());
+    (rx, d)
+}
+
+/// An agent's transparent exchange: the approval names its kind, shows the command whole, and
+/// each frame the card would get whole, 16 bytes to a line, since the person judges the frames: a
+/// second one after a timer too, and whatever P1 says. Data that don't all read as BER-TLV
+/// objects show whole too, and say so. Nothing shows on hover only.
+#[test]
+fn an_approval_shows_every_frame_of_a_transparent_exchange() {
+    let mut a = on_the_demo_storage_card();
+    // Made up: a read of block 0, a timer, then a write of block 1.
+    let (rx, d) = approval_drawn(
+        &mut a,
+        "FF C2 00 01 15 95 03 02 20 00 5F 46 04 20 4E 00 00 95 07 02 21 01 A1 23 45 67",
+    );
+    for said in [
+        "PC/SC TRANSPARENT EXCHANGE (FF C2 00 01)",
+        "FF C2 00 01 15 95 03 02 20 00 5F 46 04 20 4E 00\n00 95 07 02 21 01 A1 23 45 67",
+        "frame 1 of 2 the card gets, 3 bytes",
+        "02 20 00",
+        "frame 2 of 2 the card gets, 7 bytes",
+        "02 21 01 A1 23 45 67",
+    ] {
+        assert_eq!(d.find(said).len(), 1, "{said}");
+    }
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    // Its text for the agent names the frames, shortened.
+    a.agent_answered(ap, false, false);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("TRANSPARENT EXCHANGE (FF C2 00 01) with 2 frames, the first 02 20 00"),
+        "{}",
+        r.text
+    );
+
+    // P1 01, which a phone refuses and a reader's firmware might not; data that end in bytes
+    // that aren't an object.
+    let (rx, d) = approval_drawn(&mut a, "FF C2 01 01 07 95 03 02 20 00 9F 7F");
+    for said in [
+        "PC/SC TRANSPARENT EXCHANGE (FF C2 01 01)",
+        "FF C2 01 01 07 95 03 02 20 00 9F 7F",
+        "the frame the card gets, 3 bytes",
+        "02 20 00",
+        "its data, 7 bytes, not all readable as BER-TLV",
+        "95 03 02 20 00 9F 7F",
+    ] {
+        assert_eq!(d.find(said).len(), 1, "{said}");
+    }
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+/// "For the session", a transparent exchange allows every frame, which its button and tooltip
+/// say; and only that command of FF C2: MANAGE SESSION and INCREMENT / DECREMENT VALUE, whose P1
+/// and P2 tell them apart, still ask.
+#[test]
+fn a_transparent_exchange_allowed_for_the_session_is_that_command_with_any_frame() {
+    let mut a = on_the_demo_storage_card();
+    let (_rx, d) = approval_drawn(&mut a, "FF C2 00 01 05 95 03 02 20 00");
+    let button = "Allow PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) for the session, any frame";
+    assert_eq!(d.find(button).len(), 1, "{button}");
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    let s = ap.for_session().expect("for the session");
+    assert_eq!(s.key, [0xFF, 0xC2, 0x00, 0x01]);
+    assert!(
+        s.tip
+            .contains("whatever frame it carries: one that writes, locks or presents a password"),
+        "{}",
+        s.tip
+    );
+    a.agent_answered(ap, true, true);
+    let infos = a.transcript.notes(Level::Info);
+    assert!(
+        infos.iter().any(|m| m.starts_with(
+            "Agents may send PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) with any frame to the card \
+             on Phone Demo 2 (NFC)"
+        )),
+        "{infos:?}"
+    );
+    // Another frame, a write: no question.
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "FF C2 00 01 09 95 07 02 21 01 A1 23 45 67" }),
+    );
+    assert!(a.dialogs.is_empty(), "allowed: {}", r.text);
+    // The supplement's other commands ask, each by its P1 and P2.
+    for (command, button) in [
+        (
+            "FF C2 00 00 02 81 00",
+            "Allow PC/SC MANAGE SESSION (FF C2 00 00) for the session",
+        ),
+        (
+            "FF C2 00 03 03 A1 01 05",
+            "Allow PC/SC INCREMENT / DECREMENT VALUE (FF C2 00 03) for the session",
+        ),
+        (
+            "FF C2 01 01 05 95 03 02 20 00",
+            "Allow PC/SC TRANSPARENT EXCHANGE (FF C2 01 01) for the session, any frame",
+        ),
+    ] {
+        let (rx, d) = approval_drawn(&mut a, command);
+        assert_eq!(d.find(button).len(), 1, "{button}");
+        let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+            unreachable!()
+        };
+        assert!(
+            ap.for_session().is_some_and(
+                |s| s.tip.contains("CLA, INS, P1 and P2") || s.tip.contains("whatever frame")
+            ),
+            "{command}"
+        );
+        a.agent_answered(ap, false, false);
+        assert!(agent_reply(&mut a, &rx).error, "{command}");
+    }
+}
+
+/// "For the session", an FF C2 command is told apart by its P1 and P2 too: MANAGE SESSION
+/// allowed, a transparent exchange still asks.
+#[test]
+fn manage_session_allowed_for_the_session_leaves_a_transparent_exchange_to_ask() {
+    let mut a = on_the_demo_storage_card();
+    let (rx, _) = approval_drawn(&mut a, "FF C2 00 00 02 81 00");
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    a.agent_answered(ap, true, true);
+    let _ = agent_reply(&mut a, &rx);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "FF C2 00 00 02 81 00" }),
+    );
+    assert!(a.dialogs.is_empty(), "allowed: {}", r.text);
+    let (rx, d) = approval_drawn(&mut a, "FF C2 00 01 05 95 03 02 20 00");
+    let button = "Allow PC/SC TRANSPARENT EXCHANGE (FF C2 00 01) for the session, any frame";
+    assert_eq!(d.find(button).len(), 1, "asked again");
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+/// An agent's UPDATE BINARY of a 16-byte block: all 21 bytes show, the last 5 on a second line.
+#[test]
+fn an_approval_shows_a_write_s_data_whole() {
+    let mut a = on_the_demo_storage_card();
+    let (rx, d) = approval_drawn(
+        &mut a,
+        "FF D6 00 04 10 A1 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF",
+    );
+    for said in [
+        "PC/SC UPDATE BINARY (FF D6)",
+        "FF D6 00 04 10 A1 23 45 67 89 AB CD EF 01 23 45\n67 89 AB CD EF",
+    ] {
+        assert_eq!(d.find(said).len(), 1, "{said}");
+    }
+    let Some(dialogs::Dialog::Agent(ap)) = a.dialogs.pop_front() else {
+        unreachable!()
+    };
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
 /// Waits for the approval the agent's call asks, and takes it from the dialogs, unanswered.
 fn asked_approval(a: &mut ApduStudio) -> super::agent::Approval {
     approval_asked(a);
@@ -6345,6 +6667,39 @@ fn asked_approval(a: &mut ApduStudio) -> super::agent::Approval {
         unreachable!()
     };
     ap
+}
+
+/// On a PC/SC reader, nothing tells two cards of the same ATR apart but their connections: one
+/// taken out ends its connection (SCARD_W_REMOVED_CARD). A card changed while the approval
+/// showed, when the window can't look at the reader (its reader thread waits for the answer),
+/// isn't allowed through the allowance given then: its own connection asks again.
+#[test]
+fn a_pc_sc_allowance_holds_for_its_connection_only() {
+    const VERIFY: &str = "00 20 00 80 04 31 32 33 34";
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    // Another card of the same ATR while the approval shows.
+    f.set_card(None);
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    a.agent_answered(ap, true, true);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.text.contains("SCARD_W_REMOVED_CARD"), "{}", r.text);
+    assert_eq!(transmits(&f), 0, "nothing reached the other card");
+    // The agent connects to it: asked again.
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+    assert_eq!(transmits(&f), 0);
 }
 
 /// The approval names the reader the command goes to, and "for the session" allows it to that
@@ -6368,7 +6723,7 @@ fn an_approval_names_the_reader_and_its_allowance_stays_with_that_card() {
         infos.iter().any(|m| m
             == &format!(
                 "Agents may send VERIFY (00 20) to the card in {READER} until ApduStudio closes, \
-                 or the card is taken out or changes."
+                 the connection ends, or the card is taken out or changes."
             )),
         "{infos:?}"
     );
@@ -6455,6 +6810,54 @@ fn a_phone_s_allowance_ends_when_a_card_is_laid_again() {
     // The card taken away and laid again (another, maybe, with the same ATR): asked again.
     sim.lay(false);
     sim.lay(true);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+/// "For the session" holds for the card on the phone when the approval was asked: one laid while
+/// it showed (another of the same product, maybe) isn't allowed, and the person is told.
+#[test]
+fn a_card_laid_while_the_approval_shows_is_not_allowed_for_the_session() {
+    const VERIFY: &str = "00 20 00 80 04 31 32 33 34";
+    let phones = crate::reader::phone::Phones::default();
+    let sim = std::sync::Arc::new(crate::demo::phone());
+    phones.add_simulated(crate::demo::PHONE, sim.clone());
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = ApduStudio::create_with(
+        opts(),
+        crate::reader::phone::opener(f.raw_opener(), phones.clone()),
+        phones,
+    );
+    a.settle();
+    let phone = crate::demo::PHONE_READER;
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": phone }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    sim.lay(false);
+    sim.lay(true);
+    a.agent_answered(ap, true, true);
+    let _ = agent_reply(&mut a, &rx);
+    let warnings = a.transcript.notes(Level::Warning);
+    assert!(
+        warnings.iter().any(|w| w
+            == &format!(
+                "The card on {phone} changed while the approval showed: VERIFY (00 20) isn't \
+                 allowed for the session, only this once, on the connection to the card that \
+                 was there."
+            )),
+        "{warnings:?}"
+    );
+    let infos = a.transcript.notes(Level::Info);
+    assert!(
+        !infos.iter().any(|m| m.starts_with("Agents may send")),
+        "{infos:?}"
+    );
+    // The card laid: asked.
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": phone }));
+    assert!(!r.error, "{}", r.text);
     let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
     let ap = asked_approval(&mut a);
     a.agent_answered(ap, false, false);

@@ -111,15 +111,24 @@ fn the_demo_readers_are_listed() {
         out.contains("2  Phone Demo (NFC)  (card, ATR 3B 84 80 01 41 50 44 55 05)"),
         "{out}"
     );
+    // The second, holding a storage card: the ATR PC/SC part 3 builds for one, NFC-V's.
+    assert!(
+        out.contains(
+            "3  Phone Demo 2 (NFC)  (card, ATR 3B 8F 80 01 80 4F 0C A0 00 00 03 06 0B 00 00 00 \
+             00 00 00 63)"
+        ),
+        "{out}"
+    );
     let (code, out, _) = run(&home, &["readers", "--json", "--demo"]);
     assert_eq!(code, 0);
     let lines: Vec<serde_json::Value> = out
         .lines()
         .map(|l| serde_json::from_str(l).expect("a JSON line"))
         .collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 4);
     assert_eq!(lines[1]["name"], "ApduStudio Demo SAM 0");
     assert_eq!(lines[2]["name"], "Phone Demo (NFC)");
+    assert_eq!(lines[3]["name"], "Phone Demo 2 (NFC)");
     // A reader no name or number matches: the readers are listed to choose from.
     let (code, _, err) = run(
         &home,
@@ -128,7 +137,8 @@ fn the_demo_readers_are_listed() {
     assert_eq!(code, 2);
     assert!(
         err.contains(
-            "The readers: 0 ApduStudio Demo Reader 0, 1 ApduStudio Demo SAM 0, 2 Phone Demo (NFC)."
+            "The readers: 0 ApduStudio Demo Reader 0, 1 ApduStudio Demo SAM 0, 2 Phone Demo \
+             (NFC), 3 Phone Demo 2 (NFC)."
         ),
         "{err}"
     );

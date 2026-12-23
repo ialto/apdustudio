@@ -11,6 +11,7 @@ import com.ialto.apdustudio.nfc.Antenna
 import com.ialto.apdustudio.nfc.CardFacts
 import com.ialto.apdustudio.nfc.CardInfo
 import com.ialto.apdustudio.nfc.CardState
+import com.ialto.apdustudio.nfc.FrameLimits
 import com.ialto.apdustudio.nfc.Hex
 import com.ialto.apdustudio.nfc.NfcLimits
 import com.ialto.apdustudio.nfc.NfcPower
@@ -18,6 +19,8 @@ import com.ialto.apdustudio.nfc.NfcStack
 import com.ialto.apdustudio.nfc.Pcsc
 import com.ialto.apdustudio.nfc.PhoneInfo
 import com.ialto.apdustudio.nfc.ReaderStatus
+import com.ialto.apdustudio.nfc.Served
+import com.ialto.apdustudio.nfc.UltralightType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +34,7 @@ import kotlinx.coroutines.launch
  * value to compare once a code is scanned ([PAIR]), forgetting a PC, linking, and the local
  * network refused.
  */
-enum class Scene { LIVE, HOLD, LOST, PLACE, PROBE, PAIR, NFC_OFF, PCS, FORGET, LINKING, NO_NETWORK, OTHER, UNFIT, MEMORY, FIRST }
+enum class Scene { LIVE, HOLD, LOST, PLACE, PROBE, PAIR, NFC_OFF, PCS, FORGET, LINKING, NO_NETWORK, NFC_V, UNFIT, MEMORY, FIRST }
 
 /**
  * Made-up data for each state of the faceplate, the mockup's: ApduStudio's made-up AID
@@ -52,11 +55,17 @@ object Demo {
     /** The transcripts' type B card, but with 2 bytes of application data: no `card` message carries it. */
     val unfit = CardFacts(Tech.B, Hex.parse("1A 2B 3C 4D"), applicationData = Hex.parse("A1 23"), protocolInfo = Hex.parse("00 81 71"))
 
-    /** The transcripts' type A memory card, for which this phone offers Android's MIFARE Ultralight class. */
-    val memory = CardFacts(Tech.A, Hex.parse("08 B2 34 56"), atqa = Hex.parse("04 00"), sak = Hex.parse("00"), storage = setOf(StorageClass.MIFARE_ULTRALIGHT))
+    /** The vectors' type A storage card, served by Android's MIFARE Ultralight class. */
+    val memory = CardFacts(
+        Tech.A, Hex.parse("08 B2 34 56 78 9A BC"), atqa = Hex.parse("44 00"), sak = Hex.parse("00"), storage = setOf(StorageClass.MIFARE_ULTRALIGHT),
+        served = Served.MIFARE_ULTRALIGHT, ultralight = UltralightType.ULTRALIGHT,
+    )
 
-    /** A card that takes no APDUs: the transcripts' NFC-V card. */
-    val other = CardFacts(Tech.V, Hex.parse("A1 23 45 67 89 AB 41 F0"), dsfid = Hex.parse("00"), responseFlags = Hex.parse("00"))
+    /** The transcripts' NFC-V storage card. */
+    val nfcV = CardFacts(Tech.V, Hex.parse("A1 23 45 67 89 AB 41 F0"), dsfid = Hex.parse("00"), responseFlags = Hex.parse("00"), served = Served.NFC_V)
+
+    /** A storage card in place, with the longest frame of the transcripts' cards. */
+    fun storage(facts: CardFacts) = CardInfo(facts, Pcsc.atr(facts), null, FrameLimits(maxFrame = 253, ownTimeoutMs = 618.takeIf { facts.served != Served.NFC_V }))
 
     /** The Pixel 6's values: what it reports, and the antenna its NFC overlay declares. */
     val phone = PhoneInfo("Google", "Pixel 6", "17", "2026-12-05", NfcStack("ST", "READ FROM THE PHONE’S FILES"), Antenna.Declared(36, 51, 72, 157))
@@ -141,8 +150,8 @@ object Demo {
             ReaderModel(reader, phone, desktop, done, null, fault)
         }
         Scene.PLACE -> ReaderModel(linkedReader(t, CardState.None), phone, desktop)
-        Scene.OTHER -> ReaderModel(linkedReader(t, CardState.NotIsoDep(other)), phone, desktop)
-        Scene.MEMORY -> ReaderModel(linkedReader(t, CardState.NotIsoDep(memory)), phone, desktop)
+        Scene.NFC_V -> ReaderModel(linkedReader(t, CardState.InPlace(storage(nfcV), t - 134_000)), phone, desktop)
+        Scene.MEMORY -> ReaderModel(linkedReader(t, CardState.InPlace(storage(memory), t - 134_000)), phone, desktop)
         Scene.UNFIT -> ReaderModel(linkedReader(t, CardState.Unfit(unfit, unfit.unfit()!!)), phone, desktop)
         Scene.PROBE -> ReaderModel(linkedReader(t), phone, LinkState.None(lastPc = "DESKTOP-1"))
         // As installed: no PC paired yet, no card found.

@@ -1,0 +1,49 @@
+{"transcript": "storage-ultralight", "about": "A card that Android types as MIFARE Ultralight: the UID, pages read and written by READ BINARY and UPDATE BINARY, a command of another class refused with 68 00, a write that fails with the card still there (6F 00, the card stays), a frame by the transparent exchange, and the card lost during a read.", "protocol": 2, "replay": ["pc", "phone"], "setup": {"pc": {"name": "DESKTOP-1", "app": "1.5.0", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"], "cert": "pc-cert.pem", "paired_phones": [{"device": "Pixel 6", "fingerprint": "E0 EF 73 CD BD CE 60 19 94 E3 1C 05 07 9F A9 73 62 0A C5 BD 68 44 E5 F5 59 02 DA 25 E3 57 6D 1D"}]}, "phone": {"device": "Pixel 6", "app": "0.1.0", "cert": "phone-cert.pem", "versions": [2], "paired_pcs": [{"pc": "DESKTOP-1", "fingerprint": "90 D4 B3 6D AA F3 79 10 4E 31 81 13 87 A3 1D 45 89 92 A6 37 72 E9 62 F9 50 95 80 E7 63 50 18 CC", "addresses": ["192.168.1.20", "10.0.0.5"], "port": 7816}], "next_card": 1041, "card": {"tech": "A", "uid": "08 B2 34 56 78 9A BC", "atqa": "44 00", "sak": "00", "iso_dep": false, "max_frame": 253, "storage_classes": ["mifare_ultralight"], "mifare_ultralight": {"type": "ultralight"}}, "limits": {"max_command": 65279, "extended": true}}}}
+{"event": "tls", "address": "192.168.1.20", "port": 7816, "pc_cert": "pc-cert.pem", "phone_cert": "phone-cert.pem", "result": "ok"}
+{"phone": {"type": "hello", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}}
+{"pc": {"type": "hello", "version": 2, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}}
+{"phone": {"type": "reader", "state": "ready"}}
+{"phone": {"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "A", "uid": "08 B2 34 56 78 9A BC", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 03 00 00 00 00 68", "atqa": "44 00", "sak": "00", "max_frame": 253, "max_command": 283, "extended": true, "storage_classes": ["mifare_ultralight"]}}
+{"event": "pc.call.connect", "share": "shared", "protocol": "any"}
+{"event": "pc.call.returns", "result": {"ok": true}}
+{"event": "pc.call.transmit", "apdu": "FF CA 00 00 00", "timeout": 5000, "from": "person", "approved": false}
+{"pc": {"type": "command", "id": 1, "card": 1041, "apdu": "FF CA 00 00 00", "timeout": 5000, "reading": true, "show": {"name": "PC/SC GET DATA", "reads": true, "from": "person", "approved": false, "exchange": 1}}}
+{"phone": {"type": "response", "id": 1, "outcome": "ok", "answer": "08 B2 34 56 78 9A BC 90 00", "us": 0}}
+{"pc": {"type": "meaning", "id": 1, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "08 B2 34 56 78 9A BC 90 00"}}
+{"event": "pc.call.transmit", "apdu": "FF B0 00 04 08", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "read_pages", "do": "answer", "page": 4, "answer": "41 50 44 55 01 02 03 04 00 00 00 00 00 00 00 00", "us": 5200}
+{"pc": {"type": "command", "id": 2, "card": 1041, "apdu": "FF B0 00 04 08", "timeout": 5000, "reading": true, "show": {"name": "PC/SC READ BINARY", "reads": true, "from": "person", "approved": false, "exchange": 2}}}
+{"phone": {"type": "response", "id": 2, "outcome": "ok", "answer": "41 50 44 55 01 02 03 04 90 00", "us": 5200}}
+{"pc": {"type": "meaning", "id": 2, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "41 50 44 55 01 02 03 04 90 00"}}
+{"event": "pc.call.transmit", "apdu": "FF D6 00 05 04 A1 23 45 67", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "write_page", "do": "answer", "page": 5, "data": "A1 23 45 67", "us": 7300}
+{"pc": {"type": "command", "id": 3, "card": 1041, "apdu": "FF D6 00 05 04 A1 23 45 67", "timeout": 5000, "show": {"name": "PC/SC UPDATE BINARY", "reads": false, "from": "person", "approved": false, "exchange": 3}}}
+{"phone": {"type": "response", "id": 3, "outcome": "ok", "answer": "90 00", "us": 7300}}
+{"pc": {"type": "meaning", "id": 3, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "90 00"}}
+{"event": "pc.call.transmit", "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "from": "person", "approved": false}
+{"pc": {"type": "command", "id": 4, "card": 1041, "apdu": "00 A4 04 00 06 F0 41 50 44 55 01 00", "timeout": 5000, "reading": true, "show": {"name": "SELECT", "reads": true, "from": "person", "approved": false, "exchange": 4}}}
+{"phone": {"type": "response", "id": 4, "outcome": "ok", "answer": "68 00", "us": 0}}
+{"pc": {"type": "meaning", "id": 4, "text": "Function in CLA not supported"}}
+{"event": "pc.call.returns", "result": {"ok": "68 00"}}
+{"event": "pc.call.transmit", "apdu": "FF D6 00 02 04 A1 23 45 67", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "write_page", "do": "fail", "page": 2, "data": "A1 23 45 67", "us": 6100}
+{"pc": {"type": "command", "id": 5, "card": 1041, "apdu": "FF D6 00 02 04 A1 23 45 67", "timeout": 5000, "show": {"name": "PC/SC UPDATE BINARY", "reads": false, "from": "person", "approved": false, "exchange": 5}}}
+{"phone": {"type": "response", "id": 5, "outcome": "ok", "answer": "6F 00", "us": 6100}}
+{"pc": {"type": "meaning", "id": 5, "text": "No precise diagnosis"}}
+{"event": "pc.call.returns", "result": {"ok": "6F 00"}}
+{"event": "pc.call.transmit", "apdu": "FF C2 00 01 04 95 02 A1 04 00", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "transceive", "do": "answer", "frame": "A1 04", "answer": "41 50 44 55 A1 23 45 67 00 00 00 00 00 00 00 00", "us": 4200}
+{"pc": {"type": "command", "id": 6, "card": 1041, "apdu": "FF C2 00 01 04 95 02 A1 04 00", "timeout": 5000, "show": {"name": "PC/SC TRANSPARENT EXCHANGE", "reads": false, "from": "person", "approved": false, "exchange": 6}}}
+{"phone": {"type": "response", "id": 6, "outcome": "ok", "answer": "C0 03 00 90 00 97 10 41 50 44 55 A1 23 45 67 00 00 00 00 00 00 00 00 90 00", "us": 4200}}
+{"pc": {"type": "meaning", "id": 6, "text": "Success"}}
+{"event": "pc.call.returns", "result": {"ok": "C0 03 00 90 00 97 10 41 50 44 55 A1 23 45 67 00 00 00 00 00 00 00 00 90 00"}}
+{"event": "pc.call.transmit", "apdu": "FF B0 00 04 20", "timeout": 5000, "from": "person", "approved": false}
+{"event": "phone.card.will", "call": "read_pages", "do": "answer", "page": 4, "answer": "41 50 44 55 A1 23 45 67 00 00 00 00 00 00 00 00", "us": 5200}
+{"event": "phone.card.will", "call": "read_pages", "do": "lose", "page": 8, "us": 9800}
+{"pc": {"type": "command", "id": 7, "card": 1041, "apdu": "FF B0 00 04 20", "timeout": 5000, "reading": true, "show": {"name": "PC/SC READ BINARY", "reads": true, "from": "person", "approved": false, "exchange": 7}}}
+{"phone": {"type": "card", "state": "out", "card": 1041}}
+{"phone": {"type": "response", "id": 7, "outcome": "lost", "us": 15000}}
+{"event": "pc.call.returns", "result": {"error": "SCARD_W_REMOVED_CARD"}}

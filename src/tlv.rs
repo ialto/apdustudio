@@ -386,6 +386,33 @@ pub fn first_tag(data: &[u8]) -> Option<u32> {
     object(data).map(|(o, _)| o.tag)
 }
 
+/// An object at the top level of some data, as `top_level` reads it.
+pub struct TopObject<'a> {
+    pub tag: u32,
+    /// Where it starts in the data.
+    pub first: usize,
+    /// The length of its tag and length bytes.
+    pub header: usize,
+    pub value: &'a [u8],
+}
+
+/// The objects at the top level of `data`, constructed or not, their content left as it is:
+/// for a decoder that knows what they are. None when the data don't wholly read as BER-TLV.
+pub fn top_level(data: &[u8]) -> Option<Vec<TopObject<'_>>> {
+    let mut count = 0;
+    let objs = objects(data, &mut count)?;
+    Some(
+        objs.into_iter()
+            .map(|o| TopObject {
+                tag: o.tag,
+                first: offset_in(data, o.header),
+                header: o.header.len(),
+                value: o.value,
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

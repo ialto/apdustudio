@@ -7,10 +7,12 @@ import com.ialto.apdustudio.link.LowLatency
 import com.ialto.apdustudio.link.StorageClass
 import com.ialto.apdustudio.nfc.Antenna
 import com.ialto.apdustudio.nfc.CardFacts
+import com.ialto.apdustudio.nfc.CardInfo
 import com.ialto.apdustudio.nfc.CardState
 import com.ialto.apdustudio.nfc.Hex
 import com.ialto.apdustudio.nfc.NfcPower
 import com.ialto.apdustudio.nfc.ReaderStatus
+import com.ialto.apdustudio.nfc.Served
 import com.ialto.apdustudio.nfc.label
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -272,7 +274,6 @@ object Panel {
             Lamp("CARD", reader.card is CardState.InPlace, LampColor.AMBER,
                 when (reader.card) {
                     is CardState.InPlace -> "CARD on, a card in place"
-                    is CardState.NotIsoDep -> "CARD off, this card takes no APDUs"
                     is CardState.Unfit -> "CARD off, this card isn’t passed on"
                     else -> "CARD off, no card"
                 }),
@@ -480,13 +481,6 @@ object Panel {
 
     /** What the display says of a card that lies there and that ApduStudio can't use; null for any other. */
     private fun unusable(card: CardState, linked: Boolean): Content.Message? = when (card) {
-        // The phone tells ApduStudio of it, which shows its card info: the limit is the link's, not ApduStudio's.
-        is CardState.NotIsoDep -> Content.Message(
-            "THIS CARD TAKES NO APDUS",
-            "This ${card.facts.tech.label} card has no ISO-DEP: $LINK_ISO_DEP_ONLY " +
-                if (linked) NOT_CONNECTED else "Once linked, $NOT_CONNECTED",
-            "TRY A CARD WITH ISO-DEP",
-        )
         // Nothing is told of it: said once, by the foot when linked.
         is CardState.Unfit -> Content.Message(
             "CARD NOT PASSED ON",
@@ -495,12 +489,6 @@ object Panel {
         )
         else -> null
     }
-
-    /** What limits a card with no ISO-DEP: the phone link, not ApduStudio, which reaches memory cards through PC/SC. */
-    private const val LINK_ISO_DEP_ONLY = "the phone link carries APDUs to ISO-DEP cards only."
-
-    /** What ApduStudio does with a card that has no ISO-DEP, as its window shows it. */
-    private const val NOT_CONNECTED = "ApduStudio shows its card info, and can’t connect to it."
 
     /** The card lost this often in a minute: the display shows again how to lay it. */
     const val KEEPS_LOSING = 3
@@ -718,15 +706,13 @@ object Panel {
         val rows = when (card) {
             is CardState.InPlace -> {
                 val info = card.info
-                listOf(KeyValue("TECHNOLOGY", "${info.facts.tech.label} · ISO-DEP")) + identifiers(info.facts) + offered(info.facts) + listOfNotNull(
+                listOf(KeyValue("TECHNOLOGY", technology(info.facts))) + identifiers(info.facts) + offered(info.facts) + memory(info) + listOfNotNull(
                     KeyValue("ATR", grouped(info.atr)),
                     info.facts.historical?.let { KeyValue("HISTORICAL", historical(it)) },
                     KeyValue("IN PLACE FOR", clock(now - card.sinceMs)),
                     lost,
                 )
             }
-            is CardState.NotIsoDep ->
-                listOf(KeyValue("CARD", "TAKES NO APDUS"), KeyValue("TECHNOLOGY", card.facts.tech.label)) + identifiers(card.facts) + offered(card.facts) + lost
             is CardState.Unfit ->
                 listOf(KeyValue("CARD", "NOT PASSED ON"), KeyValue("TECHNOLOGY", card.facts.tech.label)) + identifiers(card.facts) + offered(card.facts) + lost
             is CardState.Looking -> listOf(KeyValue("CARD", "LOOKING FOR IT"), lost)
@@ -734,18 +720,44 @@ object Panel {
             CardState.None -> listOf(KeyValue("CARD", "NONE"), lost)
         }
         val note = when {
-            card is CardState.NotIsoDep -> "This card has no ISO-DEP: $LINK_ISO_DEP_ONLY $NOT_CONNECTED"
             card is CardState.Unfit -> "This card said something the link can’t carry: ${card.why}. This phone tells no PC of it."
-            model.link is LinkState.Linked -> "The ATR is built by this app from what the card said, as a contactless PC/SC reader builds it."
-            else -> null
+            model.link !is LinkState.Linked -> null
+            card is CardState.InPlace && card.info.facts.served.storage -> STORAGE_NOTE
+            else -> "The ATR is built by this app from what the card said, as a contactless PC/SC reader builds it."
         }
         val facts = when (card) {
             is CardState.InPlace -> card.info.facts
-            is CardState.NotIsoDep -> card.facts
             is CardState.Unfit -> card.facts
             else -> null
         }
         return Content.Rows("THE CARD", rows = rows, note = listOfNotNull(note, facts?.let(::offeredNote)).joinToString(" ").ifEmpty { null })
+    }
+
+    /** A storage card's APDUs are the phone's to carry out, as a PC/SC reader's firmware does (§8.5). */
+    private const val STORAGE_NOTE = "This card takes no APDUs of its own: scripts reach its memory with PC/SC’s class FF commands, " +
+        "which this app carries out as a contactless PC/SC reader does. Its ATR is built so too."
+
+    /** The card's technology, and how the phone reaches it: its APDUs, or a storage card's commands (§8.2). */
+    private fun technology(facts: CardFacts) = "${facts.tech.label} · ${if (facts.served.storage) "STORAGE CARD" else "ISO-DEP"}"
+
+    /**
+     * What the phone reaches of a storage card's memory, by the class that serves it, and the
+     * longest frame that class sends; nothing for an ISO-DEP card.
+     */
+    private fun memory(info: CardInfo): List<KeyValue> {
+        val facts = info.facts
+        val memory = when (facts.served) {
+            Served.ISO_DEP -> return emptyList()
+            // Android's count of the blocks is a guess, which bounds nothing (§8.5): not shown as the card's.
+            Served.MIFARE_CLASSIC -> "BLOCKS OF 16 BYTES · SECTOR KEYS"
+            Served.MIFARE_ULTRALIGHT -> "PAGES OF 4 BYTES"
+            Served.NFC_V -> "BLOCKS, AS THE CARD SETS THEM"
+            Served.NFC_A, Served.NFC_B, Served.NFC_F -> "FRAMES ONLY, NO MEMORY COMMANDS"
+        }
+        return listOfNotNull(
+            KeyValue("MEMORY", memory),
+            info.frames?.let { KeyValue("LONGEST FRAME", "${count(it.maxFrame)} BYTES") },
+        )
     }
 
     /**
@@ -956,7 +968,7 @@ object Panel {
             is CardState.InPlace -> Bay(
                 BayLook.IN_PLACE,
                 "CARD IN PLACE",
-                "${card.info.facts.tech.label} · ISO-DEP · ${Hex.format(card.info.facts.uid)}",
+                "${card.info.facts.tech.label} · ${if (card.info.facts.served.storage) "STORAGE" else "ISO-DEP"} · ${Hex.format(card.info.facts.uid)}",
                 "ATR ${Hex.format(card.info.atr)}",
             )
             is CardState.Looking -> Bay(
@@ -966,8 +978,6 @@ object Panel {
                 // After a time out the card wasn't misplaced: no advice on laying it.
                 if (timedOut(model)) "" else "KEEP IT FLAT UNDER THE PHONE",
             )
-            is CardState.NotIsoDep ->
-                Bay(BayLook.EMPTY, "NOT AN ISO-DEP CARD", "${card.facts.tech.label} · ${Hex.format(card.facts.uid)}", "IT TAKES NO APDUS")
             is CardState.Unfit ->
                 Bay(BayLook.EMPTY, "CARD NOT PASSED ON", "${card.facts.tech.label} · ${Hex.format(card.facts.uid)}", "THE LINK CAN’T CARRY ITS DATA")
             CardState.Unreachable -> Bay(BayLook.EMPTY, "CARD NOT REACHED", "FOUND, BUT IT DIDN’T CONNECT", "TAKE IT AWAY AND LAY IT BACK")

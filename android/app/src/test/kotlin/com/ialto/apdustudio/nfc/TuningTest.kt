@@ -99,7 +99,6 @@ class TuningTest {
             CardMessage(CardWord.OUT, 1041),
             CardMessage(CardWord.IN, 1042, Cause.ARRIVED, Tech.A, Bytes.parse("08 A1 23 45")),
             CardMessage(CardWord.OUT, 1042),
-            CardMessage(CardWord.OTHER, 1043, tech = Tech.V),
         ).map(count::heard)
         assertEquals(
             listOf(
@@ -108,7 +107,6 @@ class TuningTest {
                 "out 1041 | 1 in, 1 out since the start | app 3000 ms, Android default",
                 "in 1042 arrived | 2 in, 1 out since the start | app 3000 ms, Android default",
                 "out 1042 | 2 in, 2 out since the start | app 3000 ms, Android default",
-                "other 1043 | 3 in, 2 out since the start | app 3000 ms, Android default",
             ),
             lines,
         )

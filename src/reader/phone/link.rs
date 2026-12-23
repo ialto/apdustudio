@@ -19,10 +19,12 @@ use std::time::Duration;
 /// The phone's limits for an activation, as its `card` gave them (§6.1, §9.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The longest command the phone sends to this card, in bytes (Android's
-    /// `IsoDep.getMaxTransceiveLength`).
+    /// The longest command the phone takes for this card, in bytes: for an ISO-DEP card,
+    /// Android's `IsoDep.getMaxTransceiveLength`; for a storage card, the longest transparent
+    /// exchange around its longest frame.
     pub max_command: usize,
-    /// Whether it sends extended APDUs to it (`IsoDep.isExtendedLengthApduSupported`).
+    /// Whether it takes extended APDUs for it: for an ISO-DEP card,
+    /// `IsoDep.isExtendedLengthApduSupported`; true for a storage card.
     pub extended: bool,
 }
 
@@ -55,12 +57,19 @@ impl Reader {
 pub const NFC_STUCK: &str =
     "The phone's NFC isn't answering: turn NFC off and on in the phone's settings.";
 
-/// A card the phone found, under the number of its activation (§8.2).
+/// A card the phone found, under the number of its activation (§8.2): an ISO-DEP card or a
+/// storage card, a card like any other to ApduStudio.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activation {
     /// The `card` of the phone's messages: numbers don't repeat while the app runs.
     pub number: u64,
-    pub kind: Kind,
+    /// The ATR the phone built (§8.3).
+    pub atr: Vec<u8>,
+    /// The limits of this activation (§9.2).
+    pub limits: Limits,
+    /// A storage card's longest frame; None for an ISO-DEP card. Only the words of a command
+    /// too long depend on it (§9.2).
+    pub max_frame: Option<usize>,
     /// The card's identifier as Android gives it (`Tag.getId()`): a long command that fails
     /// says what went through with the same one (§9.2).
     pub uid: Vec<u8>,
@@ -74,30 +83,10 @@ pub struct Activation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     pub tag: super::codec::Tag,
-    /// A type A card's historical bytes, all of them; None for type B or a card `other`.
+    /// An ISO-DEP card of type A's historical bytes, all of them; None for another card.
     pub historical: Option<Vec<u8>>,
-    /// What a type B card added to its answer to ATTRIB, when Android gave some.
+    /// What an ISO-DEP card of type B added to its answer to ATTRIB, when Android gave some.
     pub hi_layer_response: Option<Vec<u8>>,
-}
-
-/// What the card is to ApduStudio.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// A card that takes APDUs (ISO-DEP): the ATR the phone built (§8.3), and the limits of
-    /// this activation.
-    Apdu { atr: Vec<u8>, limits: Limits },
-    /// A card that doesn't (§8.1): its technology as `tech` names it, "NFC-F".
-    Other { tech: &'static str },
-}
-
-impl Kind {
-    /// The ATR of a card that takes APDUs.
-    pub fn atr(&self) -> Option<&[u8]> {
-        match self {
-            Kind::Apdu { atr, .. } => Some(atr),
-            Kind::Other { .. } => None,
-        }
-    }
 }
 
 /// The phone as it last reported itself: its reader, and the card activated now.

@@ -146,13 +146,29 @@ pub(super) struct Approval {
     reply: Sender<Result<(), String>>,
     /// When it was asked: it goes after `APPROVAL_WAIT`.
     asked: Instant,
+    /// What "for the session" would allow, to the card there when the approval was asked: one
+    /// laid on the phone meanwhile isn't allowed (`agent_answered`).
+    allowance: Option<Allowed>,
     /// The call's clock, stopped while the approval shows.
     _paused: Option<crate::mcp::Pause>,
 }
 
+/// What "for the session" would allow, and the words that say so.
+pub(super) struct ForSession {
+    /// The bytes a command starts with to be allowed: its CLA and INS; for PC/SC's `FF C2`,
+    /// whose P1 and P2 say which command it is, those too.
+    pub(super) key: Vec<u8>,
+    /// What the window's note says agents may send: "VERIFY (00 20)", "PC/SC TRANSPARENT
+    /// EXCHANGE (FF C2 00 01) with any frame".
+    pub(super) name: String,
+    /// The button's words, and its tooltip's.
+    pub(super) button: String,
+    pub(super) tip: String,
+}
+
 impl Approval {
-    /// What "for the session" would allow: one card command's CLA and INS, and its name.
-    pub(super) fn for_session(&self) -> Option<((u8, u8), String)> {
+    /// What "for the session" would allow: one card command's kind (`ForSession`).
+    pub(super) fn for_session(&self) -> Option<ForSession> {
         if self.script.is_some() {
             return None;
         }
@@ -162,9 +178,39 @@ impl Approval {
         if c.target != Target::Card || c.apdu.len() < 2 {
             return None;
         }
-        let name = guard::name(c.target, &c.apdu);
-        let name = name.strip_prefix("a command ").unwrap_or(&name).to_string();
-        Some(((c.apdu[0], c.apdu[1]), name))
+        // What it allows is every command of that kind, whatever its data.
+        let kind = guard::kind(c.target, &c.apdu);
+        let kind = kind.strip_prefix("a command ").unwrap_or(&kind).to_string();
+        Some(match &c.apdu[..] {
+            // A transparent exchange's frame is any frame of the card's family: the person
+            // reads that every one would go.
+            [0xFF, 0xC2, _, 0x01, ..] => ForSession {
+                key: c.apdu[..4].to_vec(),
+                name: format!("{kind} with any frame"),
+                button: format!("Allow {kind} for the session, any frame"),
+                tip: format!(
+                    "Every {kind} goes to this card without asking until ApduStudio closes, \
+                     whatever frame it carries: one that writes, locks or presents a password \
+                     included"
+                ),
+            },
+            [0xFF, 0xC2, _, _, ..] => ForSession {
+                key: c.apdu[..4].to_vec(),
+                button: format!("Allow {kind} for the session"),
+                tip: "This command, and the others with its CLA, INS, P1 and P2, go to this card \
+                      without asking until ApduStudio closes"
+                    .into(),
+                name: kind,
+            },
+            _ => ForSession {
+                key: c.apdu[..2].to_vec(),
+                button: format!("Allow {kind} for the session"),
+                tip: "This command, and the others with its CLA and INS, go to this card \
+                      without asking until ApduStudio closes"
+                    .into(),
+                name: kind,
+            },
+        })
     }
 
     /// Where a script runs, for the dialog: " on the card in ACS ACR122U 0".
@@ -221,7 +267,8 @@ impl Approval {
     }
 }
 
-/// A card command the person allowed for the session: its CLA and INS, to one reader's card.
+/// Card commands the person allowed for the session: those its key starts, to one reader's card,
+/// over one connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Allowed {
     reader: String,
@@ -229,7 +276,11 @@ struct Allowed {
     /// On a phone, the activation of the card when allowed (§8.2): another number, another
     /// card laid, or the same activated again. None for a PC/SC reader.
     activation: Option<u64>,
-    key: (u8, u8),
+    /// The connection to the card (`CardLink::id`): another connection asks again. A PC/SC
+    /// connection ends with its card, so another card of the same ATR asks again too.
+    connection: Option<u64>,
+    /// What the allowed commands start with (`ForSession::key`).
+    key: Vec<u8>,
 }
 
 /// The agents' side of the window.
@@ -1071,13 +1122,17 @@ impl ApduStudio {
                 self.transcript.note(Level::Error, text);
             }
             Some("summary") => {
-                let n = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
+                let n = |k: &str| {
+                    v.get(k)
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0)
+                };
+                // As the person's run says it: "1 command", warnings when there are some.
                 let text = format!(
-                    "End of the agent's run: {} commands, {} passed, {} warnings, {} failed{}",
-                    n("commands"),
-                    n("passed"),
-                    n("warnings"),
-                    n("failed"),
+                    "End of the agent's run: {}, {}{}",
+                    runner::count(n("commands"), "command"),
+                    runner::Run::counts(n("passed"), n("warnings"), n("failed")),
                     s("stopped")
                         .map(|w| format!(". Stopped: {w}"))
                         .unwrap_or_default()
@@ -1122,7 +1177,7 @@ impl ApduStudio {
             }
         }
         let phone = self.phone.phones.has(&a.to.reader);
-        let ap = Approval {
+        let mut ap = Approval {
             client,
             script: a.script,
             times: a.times,
@@ -1133,14 +1188,16 @@ impl ApduStudio {
             trust: false,
             reply: a.reply,
             asked: Instant::now(),
+            allowance: None,
             _paused: self.agent.current.as_ref().map(|c| c.cancel.pause()),
         };
-        if let Some((key, _)) = ap.for_session() {
-            let here = self.allowance(&ap.to, key);
+        if let Some(s) = ap.for_session() {
+            let here = self.allowance(&ap.to, s.key);
             if self.agent.approved.contains(&here) {
                 let _ = ap.reply.send(Ok(()));
                 return;
             }
+            ap.allowance = Some(here);
         }
         // In front of About and Phones, which hold no call: the person sees the approval at once.
         let at = self
@@ -1174,6 +1231,7 @@ impl ApduStudio {
                 trust: false,
                 reply,
                 asked: Instant::now(),
+                allowance: None,
                 _paused: None,
             }));
     }
@@ -1274,31 +1332,46 @@ impl ApduStudio {
             );
         }
         if session {
-            if let Some((key, name)) = ap.for_session() {
-                let allowed = self.allowance(&ap.to, key);
-                self.agent.approved.push(allowed);
-                self.transcript.note(
-                    Level::Info,
-                    format!(
-                        "Agents may send {name} to the card {} {} until ApduStudio closes, or \
-                         the card is taken out or changes.",
-                        if ap.phone { "on" } else { "in" },
-                        ap.to.reader
-                    ),
-                );
+            if let (Some(s), Some(asked)) = (ap.for_session(), ap.allowance.clone()) {
+                let on = if ap.phone { "on" } else { "in" };
+                // The card there now: on a phone, another laid while the approval showed has
+                // another activation (§8.2).
+                if self.allowance(&ap.to, s.key) == asked {
+                    self.agent.approved.push(asked);
+                    self.transcript.note(
+                        Level::Info,
+                        format!(
+                            "Agents may send {} to the card {on} {} until ApduStudio closes, the \
+                             connection ends, or the card is taken out or changes.",
+                            s.name, ap.to.reader
+                        ),
+                    );
+                } else {
+                    self.transcript.note(
+                        Level::Warning,
+                        format!(
+                            "The card {on} {} changed while the approval showed: {} isn't \
+                             allowed for the session, only this once, on the connection to the \
+                             card that was there.",
+                            ap.to.reader, s.name
+                        ),
+                    );
+                }
             }
         }
         let _ = ap.reply.send(Ok(()));
     }
 
-    /// What "for the session" allows: `key` (CLA, INS) to the card `to` holds now. On a
-    /// phone, the card is also told apart by the phone's count of cards laid on it: one taken
-    /// away and laid again, or another of the same product (the same ATR), asks again.
-    fn allowance(&self, to: &Destination, key: (u8, u8)) -> Allowed {
+    /// What "for the session" allows: the commands `key` starts (CLA and INS, and P1-P2 for
+    /// `FF C2`) to the card `to` holds now, over its connection. On a phone, the card is also
+    /// told apart by the phone's count of cards laid on it: one taken away and laid again, or
+    /// another of the same product (the same ATR), asks again.
+    fn allowance(&self, to: &Destination, key: Vec<u8>) -> Allowed {
         Allowed {
             reader: to.reader.clone(),
             atr: to.atr.clone(),
             activation: self.phone.phones.activation(&to.reader),
+            connection: to.connection,
             key,
         }
     }

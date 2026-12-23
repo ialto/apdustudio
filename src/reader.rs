@@ -251,7 +251,7 @@ pub struct Info {
     /// The fields, each placed in `source`, one after another.
     pub fields: Vec<crate::decode::Field>,
     pub source: Vec<u8>,
-    /// The ATR the reader built for the card, if it takes APDUs.
+    /// The ATR the reader built for the card.
     pub atr: Option<Vec<u8>>,
 }
 
@@ -321,6 +321,14 @@ pub trait CardLink: Send {
     /// Why this connection takes no CCID escape command, when it takes none (a phone's): an
     /// agent's escape command is then refused before the person is asked to approve it.
     fn refuses_escape(&self) -> Option<String> {
+        None
+    }
+    /// A number that tells this connection from every other the program made (`stall` gives
+    /// one to each), None for a link that has none. What the person allows an agent for the
+    /// session holds for that connection only: a PC/SC connection ends with its card (taken
+    /// out, it answers SCARD_W_REMOVED_CARD), so another card, even of the same ATR, needs
+    /// another connection, and is asked again.
+    fn id(&self) -> Option<u64> {
         None
     }
     /// What stops this connection's call in flight from another thread, when its link can be
@@ -890,6 +898,8 @@ pub mod fake {
         pub hangs: Vec<Vec<u8>>,
         /// How many times `release` was called.
         pub released: u64,
+        /// How many commands a hang holds now (`holding`).
+        pub held: usize,
         /// Readers a Direct connection holds: their state can't be read meanwhile, as on Windows.
         pub held_direct: Vec<String>,
         /// How many times the service stopped: a context opened before fails.
@@ -990,6 +1000,15 @@ pub mod fake {
                 .hangs
                 .push(apdu.to_vec());
             self
+        }
+
+        /// How many commands the reader holds now (`hang_on`): sent, not answered. `sent` lists
+        /// a command once it is answered only.
+        pub fn holding(&self) -> usize {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .held
         }
 
         /// The reader answers the commands it held (`hang_on`), and the next ones at once.
@@ -1379,6 +1398,19 @@ pub mod fake {
                 std::thread::sleep(delay);
             }
             if hangs {
+                /// Counts the command held while it is, however the hang ends.
+                struct Held<'a>(&'a Mutex<FakeState>);
+                impl Drop for Held<'_> {
+                    fn drop(&mut self) {
+                        self.0.lock().unwrap_or_else(PoisonError::into_inner).held -= 1;
+                    }
+                }
+                self.system
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .held += 1;
+                let _held = Held(&self.system.state);
                 loop {
                     if self.same_card().is_err() {
                         return Err(Error::InternalError);

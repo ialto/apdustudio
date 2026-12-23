@@ -503,7 +503,7 @@ impl<'a> Replay<'a> {
                 self.conns.remove(&conn);
                 let out = Outbox::default();
                 self.outboxes.insert(conn, out.clone());
-                let first_by = now + super::super::listener::Limits::V1.first_message;
+                let first_by = now + super::super::listener::Limits::SPEC.first_message;
                 let wire = Arc::new(Wire::new(Io {
                     c: Connection::new(phone, first_by),
                     out: Played {
@@ -926,8 +926,8 @@ fn a_transcript_the_pc_doesn_t_follow_fails() {
         ),
         // A field more than the PC sends.
         keepalive.replacen(
-            r#"{"pc": {"type": "hello", "version": 1,"#,
-            r#"{"pc": {"type": "hello", "extra": 1, "version": 1,"#,
+            r#"{"pc": {"type": "hello", "version": 2,"#,
+            r#"{"pc": {"type": "hello", "extra": 1, "version": 2,"#,
             1,
         ),
         // A message the PC sends, left out.

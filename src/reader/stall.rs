@@ -29,6 +29,7 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -307,6 +308,8 @@ struct Connection {
     stalled: Cell<Option<u64>>,
     /// The last command didn't go: its call was stopped before (`UNSENT`).
     unsent: Cell<bool>,
+    /// The connection's number (`CardLink::id`).
+    id: u64,
     direct: bool,
     /// What stops a call in flight, for a link that can be told to: its calls stall only once
     /// past the time it gives them.
@@ -359,6 +362,11 @@ impl Connection {
             thread: Some(thread),
             stalled: Cell::new(None),
             unsent: Cell::new(false),
+            id: {
+                /// The last number given to a connection.
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                LAST.fetch_add(1, Ordering::Relaxed) + 1
+            },
             direct,
             stopper,
             sender: None,
@@ -606,6 +614,10 @@ impl CardLink for Connection {
         )
         .ok()
         .flatten()
+    }
+
+    fn id(&self) -> Option<u64> {
+        Some(self.id)
     }
 
     fn refuses_escape(&self) -> Option<String> {

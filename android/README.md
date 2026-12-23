@@ -13,6 +13,30 @@ differ, and the day it last linked, on the phone's calendar; LIVE, or Back, leav
 speaks the link's protocol in full (the reader and the card, commands, cancel, Reset, keepalive,
 linking again) for the card laid on the phone.
 
+The phone serves every card it finds, through the first of Android's classes its tag offers:
+`IsoDep`, `MifareClassic`, `MifareUltralight`, then `NfcV`, `NfcA`, `NfcB`, `NfcF`
+(`docs/phone-link.md` §8.2). An ISO-DEP card's APDUs go to it as they come. A storage card takes
+none of its own: the app carries out the class `FF` commands of PC/SC part 3 that scripts send,
+as a contactless PC/SC reader's firmware does (§8.5 to §8.7), calling only what Android's class
+for the card has: READ BINARY and UPDATE BINARY on a MIFARE Classic card's blocks, a MIFARE
+Ultralight card's pages and an NFC-V card's blocks, LOAD KEYS and GENERAL AUTHENTICATE for MIFARE
+Classic, the transparent exchange of the frames a script builds for any but MIFARE Classic, and
+GET DATA for every card. The app makes up no command of its own. The keys LOAD KEYS loads stay
+in the phone's memory for the link only, and go with it, as do the sector authenticated and a
+transparent session: never in a log, a saved state or a crash report. A LOAD KEYS shows on the
+screen like any command, key included, as in ApduStudio's window: the keys are a test card's
+(§12). The app's own check that the card is there, every second, could disturb what a script has
+under way: it leaves it out while a sector is authenticated or a transparent session is open,
+until 30 s after the last command, and for 3 s after a transparent exchange outside a session.
+Once it runs again it may have started the card anew, so the sector is forgotten: reading it
+gives `69 82`, authenticate again.
+A storage card's command shares one NFC timeout among its calls and never ends as a time out:
+once that time has passed between two calls, the phone answers `6F 00` and makes no other; a
+card gone after it kept silent that long is lost, and reader mode goes off and on once to find
+it again (§9.3). After a call fails, the check of the card has 1 s, so that the command ends
+inside ApduStudio's deadline; with no answer in that time, the card is out and looked for again. Stopped before its last call, a command answers `interrupted`, without what it
+had read: a part of a memory never passes for the whole (§9.4).
+
 A card laid is told to the PC once it has stayed half a second: laying or lifting it, a phone may
 find and lose it within a second (as measured on a Pixel 6), and those flaps reach no PC, count no
 loss and make no sound. A card in place that the phone finds again is out, then told again once it
@@ -165,20 +189,29 @@ Everything runs on the JVM, without a phone:
   amber glass to their approved values: a change to the light theme leaves them as they are.
 - **The card side of the link** (`nfc/CardEngineTest`, on the fake card of the transcripts and a
   fake clock): activations and their numbers, a card told once it settled (one found and lost as
-  it is laid reaches no PC), `other` for NFC-F and NFC-V cards, class `FF` answered by the phone,
+  it is laid reaches no PC), storage cards told with `max_frame`, class `FF` answered by the phone,
+  a storage card's calls within one NFC timeout (`6F 00` once it passed between two, a failure
+  judged by the card's presence alone, reader mode off and on for a card gone after a silence),
+  its keys, its sector and its session gone with the link (an authentication that answers after
+  its link ended included), the sector gone after a failed write and once the phone's own check
+  ran, the check of the card left out while a sector, a session or a transparent exchange holds
+  and not for a MANAGE SESSION refused, a cancel between its calls or during the check after a
+  failed one, a call not connected with the card there,
   the optional `hi_layer_response` and `storage_classes` (left out rather than empty), the NFC
   timeout, shortened for a reading command soon after a failure and for no other, each failure's
   outcome with the card's news first, a time out, a call that never
   returns (one blocking a real thread, as the NFC service can), cancel through `close()` or before
   the NFC service, a card that doesn't connect again after it, a call queued behind a long one on
   its own deadline, Reset, the app away, NFC off; and what the faceplate shows of it, linked or
-  not: the card in place, then looked for, the losses of the last minute, a card that takes no
-  APDUs or doesn't connect, the classes Android offers for a card's memory (said to be Android's,
+  not: the card in place, then looked for, the losses of the last minute, a storage card and what
+  the phone reaches of its memory, a card that doesn't connect, the classes Android offers for a card's memory (said to be Android's,
   on this phone), a card whose answer doesn't fit a `card` message (`nfc/CardFactsTest`: which,
   and why), the phone's limits kept from an earlier run; a card gone out at the next check, every
   second or as a debug build sets it (`nfc/TuningTest`: its extras, out of range left out, its log
   of the cards and their counts).
-  The vectors `apdu`, `nfc_timeout`, `classify`, `atr` and `get_data` run in `link/VectorsTest`.
+  The vectors `apdu`, `nfc_timeout`, `classify`, `atr` and `get_data` run in `link/VectorsTest`,
+  and `storage` there too, through the card engine on the fake card: each step's calls, in order
+  and no others, then the phone's answer.
 - **The link itself** (`link/LinkSessionTest`): the reader and the card first, one request at a
   time, the link's commands kept for the faceplate, across an automatic link to the same PC (a
   command left without its answer dropped, the new requests told apart by the link's number),
@@ -236,7 +269,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 A debug build also plays the mockup's states with made-up data, to look at the faceplate
 without a card or a PC: `live`, `hold`, `lost`, `place`, `probe`, `pcs`, `pair`, `forget`,
-`linking`, `no_network`, `nfc_off`.
+`linking`, `no_network`, `nfc_off`, `nfc_v` and `memory` (storage cards in place).
 
 ```sh
 adb shell am start -n com.ialto.apdustudio.dev/com.ialto.apdustudio.MainActivity -e demo live
@@ -257,11 +290,21 @@ adb shell am start -S -n com.ialto.apdustudio.dev/com.ialto.apdustudio.MainActiv
 adb logcat -s ApduStudioCards
 ```
 
+Three things of storage cards are Android's and the card's, which only a card on a phone tells:
+
+- whether `NfcV.transceive` gives the card's answer with its flags byte first, as §8.6 reads it:
+  a transparent exchange of a read of one block shows the answer as Android gives it;
+- whether a MIFARE Classic sector stays authenticated between GENERAL AUTHENTICATE and a READ
+  BINARY sent seconds later, through Android's own check of the card, which the app's leaving out
+  its own doesn't stop: try with `presenceDelayMs` far apart and close;
+- whether a card that didn't answer a frame (`64 01`) is still there for `isConnected()`, or
+  Android reports it as a new tag: the log of the cards says which.
+
 ## The code
 
 | Folder | What |
 |---|---|
-| `nfc/` | `CardEngine`, the card as the link and the faceplate see it, behind the ports of `NfcPorts`, with a command's form, its NFC timeout and the outcome of a failure (`Apdu`); `AndroidNfc`, reader mode and each card's technologies, the one place that calls Android's NFC, on the thread of `NfcCalls`, written once over every technology with ISO-DEP as its first channel; each card's facts by technology (`CardFacts`); the PC/SC part 3 ATR and every class `FF` command (`Pcsc`); what Android says of the phone and its antenna |
+| `nfc/` | `CardEngine`, the card as the link and the faceplate see it, behind the ports of `NfcPorts`, with a command's form, its NFC timeout and the outcome of a failure (`Apdu`); `AndroidNfc`, reader mode and each card's technologies, the one place that calls Android's NFC, on the thread of `NfcCalls`, written once over every technology with ISO-DEP as its first channel; each card's facts by technology (`CardFacts`); the PC/SC part 3 ATR, GET DATA and an ISO-DEP card's class `FF` (`Pcsc`); a storage card's class `FF` commands, as a contactless PC/SC reader's firmware carries them out (`StorageCard`); what Android says of the phone and its antenna |
 | `link/` | The phone link of `docs/phone-link.md`: its JSON read strictly, its messages, lines and texts, the pairing code, the comparison value, the versions, and the PC's address, local only; the phone's key in the Android Keystore, TLS 1.3 pinned to the PC's key, the PCs kept, `PhoneLink`, which pairs, links, links again and forgets, and `LinkSession`, one link from `hello` to its end, with the log of its commands for the faceplate (`LinkLog`) |
 | `feedback/` | The tones and vibrations when a card comes or goes, and the settings kept between runs: those that turn them off, the theme |
 | `scan/` | The pairing code's scanner: the back camera through Camera2, each frame read by ZXing, then dropped |

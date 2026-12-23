@@ -2,8 +2,8 @@
 // Copyright 2026 Ialto
 
 //! The PC's addresses a phone on the same Wi-Fi reaches: those of its Wi-Fi and Ethernet
-//! adapters that are up, local IPv4 ones only (RFC 1918, 169.254/16: protocol version 1 is
-//! IPv4 only). ApduStudio listens there and nowhere else, and the pairing's code carries them,
+//! adapters that are up, local IPv4 ones only (RFC 1918, 169.254/16: the phone link is IPv4
+//! only). ApduStudio listens there and nowhere else, and the pairing's code carries them,
 //! four at most, the default route's first.
 //!
 //! What the system says of each adapter decides (`choose`, a pure function): on Windows its
@@ -92,7 +92,7 @@ pub const MAX_ADDRESSES: usize = 4;
 
 /// Whether ApduStudio listens on an address of a Wi-Fi or an Ethernet adapter: a local IPv4
 /// address (`listener::is_local`: RFC 1918, 169.254/16). Not a public address, nor an IPv6
-/// one: protocol version 1 is IPv4 only.
+/// one: the phone link is IPv4 only.
 pub fn private(ip: IpAddr) -> bool {
     ip.is_ipv4() && super::listener::is_local(ip)
 }

@@ -19,6 +19,7 @@ import com.ialto.apdustudio.link.Reset
 import com.ialto.apdustudio.link.Response
 import com.ialto.apdustudio.link.StorageClass
 import com.ialto.apdustudio.link.Tech
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +40,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.random.Random
 
 /**
  * The card under the phone, as the link sees it: reader mode, activations and their numbers
@@ -80,33 +80,41 @@ class CardEngine(
     enum class Seen { PRESENT, GONE, FAILED, LATE }
 
     /**
-     * A card found, under its number; [limits] and [shown] when it is connected through ISO-DEP;
-     * [atMs], when. [told]: announced, to the links and the faceplate; a card laid is, once it
-     * stayed [settleMs]. [replacing]: found again in place of a card told, which is lost if this
-     * one goes before it settled. [failedAtMs]: when a command failed with the card still there.
+     * A card found and connected through the class that serves it, under its number: [limits],
+     * those of its `card` message; [shown], an ISO-DEP card's, [frames] and [storage] a storage
+     * card's; [atMs], when. [told]: announced, to the links and the faceplate; a card laid is,
+     * once it stayed [settleMs]. [replacing]: found again in place of a card told, which is lost
+     * if this one goes before it settled. [failedAtMs]: when a command failed with the card still
+     * there.
      */
     private class Activation(
         val number: Long,
         val found: FoundCard,
-        val limits: Limits?,
+        val limits: Limits,
         val shown: NfcLimits?,
         val cause: Cause,
         val atMs: Long,
         val replacing: Boolean,
+        val frames: FrameLimits? = null,
+        val storage: StorageCard? = null,
     ) {
         var told = false
         var failedAtMs: Long? = null
+
+        /** Until when the phone leaves out its own check of this storage card (§8.2), on [nanoTime]'s clock. */
+        var quietUntilNs = 0L
     }
 
     /**
      * The command in flight: [queued] while it waits for the NFC service (behind a presence
-     * check, say), [port] while it is in `transceive`, [closed] once the phone closed that.
+     * check, say), [closer] while it is in a call to the card's class, [closed] once the phone
+     * closed that.
      */
     private class Flight {
         var cancelled = false
         var started = false
         var queued: Job? = null
-        var port: IsoDepPort? = null
+        var closer: (() -> Unit)? = null
         var closed = false
         /** Sent after a check of the card, a command failing before: a debug build notes how it went. */
         var checked = false
@@ -147,6 +155,12 @@ class CardEngine(
 
     private var next = firstNumber
     private val listeners = mutableListOf<(Message) -> Unit>()
+
+    /**
+     * The keys LOAD KEYS loaded, for the link only (§8.5): dropped as a link starts and as it
+     * ends, with a storage card's sector authenticated and its session (§8.7).
+     */
+    private val keys = Keys()
 
     /** Held by each piece of work that calls the NFC service: one at a time. */
     private val nfcCalls = Mutex()
@@ -198,10 +212,23 @@ class CardEngine(
     }
 
     override fun attach(listener: (Message) -> Unit): () -> Unit {
+        linkEnds()
         listener(ReaderMessage(_reader.value))
         current?.takeIf { it.told }?.let { listener(announce(it, Cause.ARRIVED)) }
         listeners += listener
-        return { listeners -= listener }
+        return {
+            listeners -= listener
+            linkEnds()
+        }
+    }
+
+    /** A link ended, or another began: what was the link's goes (§8.5, §8.7). */
+    private fun linkEnds() {
+        keys.clear()
+        current?.let { activation ->
+            activation.storage?.linkEnded()
+            activation.quietUntilNs = 0
+        }
     }
 
     override suspend fun command(command: Command): Response {
@@ -241,8 +268,6 @@ class CardEngine(
         val activation = current?.takeIf { it.told }
         if (_reader.value != ReaderState.READY || activation == null) return@withLock Response(reset.id, Outcome.NO_CARD, null, 0)
         if (activation.number != reset.card) return@withLock Response(reset.id, Outcome.STALE, null, 0)
-        // A card that takes no APDUs has no activation that a reset can name, as for a command.
-        if (activation.limits == null) return@withLock Response(reset.id, Outcome.NO_CARD, null, 0)
         val start = nanoTime()
         fun response(outcome: Outcome) = Response(reset.id, outcome, null, (nanoTime() - start) / 1000)
         presence?.cancel()
@@ -272,6 +297,8 @@ class CardEngine(
     /** Whether the card is still there: `card` `out` if it isn't (§8.2). */
     suspend fun checkPresence() = nfcCalls.withLock {
         val activation = current ?: return@withLock checkUnfit()
+        // The check may start a storage card anew: the sector it had authenticated goes (§8.5).
+        activation.storage?.presenceChecked()
         when (val present = call(SERVICE_MS) { activation.found.tag.isPresent() }) {
             is Call.Done -> if (!present.value) cardOut() else if (!activation.told) tell(activation)
             is Call.Failed -> cardOut()
@@ -287,12 +314,11 @@ class CardEngine(
         if (_reader.value != ReaderState.READY || activation == null) return refused(Outcome.NO_CARD)
         if (activation.number != command.card) return refused(Outcome.STALE)
         val limits = activation.limits
-        val port = activation.found.isoDep
-        // A card that takes no APDUs has no activation that a command can name.
-        if (limits == null || port == null) return refused(Outcome.NO_CARD)
         val apdu = command.apdu.toByteArray()
-        if (Pcsc.isClassFf(apdu)) return Response(command.id, Outcome.OK, Bytes(classFf(activation.found, apdu)), 0)
         if (apdu.size > limits.maxCommand || (ApduForm.of(apdu).extended && !limits.extended)) return refused(Outcome.TOO_LONG)
+        activation.storage?.let { storage -> return runStorage(command, apdu, activation, storage, flight) }
+        val port = activation.found.isoDep ?: return refused(Outcome.NO_CARD)
+        if (Pcsc.isClassFf(apdu)) return Response(command.id, Outcome.OK, Bytes(Pcsc.answerIsoDep(apdu, activation.found.facts)), 0)
 
         // A card that a command failed on is often being lifted: it may still answer, then be
         // gone, and a command to a card gone takes its whole time. So for a while the phone checks
@@ -338,9 +364,9 @@ class CardEngine(
         flight.shortenedTo = shortened
         val nfcTimeout = shortened ?: asked
         val start = nanoTime()
-        flight.port = port
+        flight.closer = port::close
         val result = call((nfcTimeout + TRANSCEIVE_MARGIN_MS).toLong()) { port.transceive(apdu, nfcTimeout) }
-        flight.port = null
+        flight.closer = null
         val after = nanoTime() - start
         fun response(outcome: Outcome, answer: ByteArray? = null) =
             Response(command.id, outcome, answer?.let(::Bytes), after / 1000, nfcTimeout = shortened.takeIf { outcome == Outcome.TIMEOUT })
@@ -407,14 +433,121 @@ class CardEngine(
         Call.Stuck -> Seen.LATE
     }
 
-    private fun classFf(found: FoundCard, apdu: ByteArray): ByteArray =
-        Pcsc.answerClassFf(apdu, found.facts)
+    /**
+     * A command for a storage card (§8.5 to §8.7): the phone answers it itself, calling the
+     * card's class as [storage] needs, within the command's NFC timeout (§9.3). It ends `ok`
+     * with the phone's answer, a call that failed with the card still there saying so in its
+     * status word; or as the card or the NFC service ends it ([StorageEnded]).
+     */
+    private suspend fun runStorage(command: Command, apdu: ByteArray, activation: Activation, storage: StorageCard, flight: Flight): Response {
+        val port = activation.found.storage ?: return Response(command.id, Outcome.NO_CARD, null, 0)
+        val reach = Reach(activation, port, flight, ApduForm.nfcTimeout(command.timeout, apdu))
+        val answer = try {
+            storage.answer(apdu, reach)
+        } catch (e: StorageOutOfTime) {
+            // The NFC timeout passed between two calls: no other, the card still there (§9.3).
+            Pcsc.sw(0x6F00)
+        } catch (e: StorageEnded) {
+            when (e.outcome) {
+                // The NFC service holds a newer tag for the card: told at once, before the response (§9.4).
+                Outcome.STALE -> {
+                    cardOut()
+                    take(settle = false)
+                }
+                Outcome.LOST -> {
+                    cardOut()
+                    // Gone after a silence as long as the NFC timeout: it may only have kept silent,
+                    // and one phone finds it again only this way (§9.3).
+                    if (e.cycle) scope.launch { nfcCalls.withLock { if (current == null) restartReaderMode() } }
+                }
+                // Not connected, the card still there: connected again, a new activation (§9.3).
+                Outcome.FAILED, Outcome.INTERRUPTED -> if (current === activation) connectAgain(activation)
+                Outcome.NFC_STUCK -> stuck()
+                else -> Unit
+            }
+            return Response(command.id, e.outcome, null, reach.us)
+        }
+        // Closed as the card answered: the activation has ended all the same (§9.4).
+        if (flight.closed && current === activation) connectAgain(activation)
+        // What the script has under way, the phone's own check leaves alone for a while (§8.2).
+        activation.quietUntilNs = nanoTime() + storage.quietMs * 1_000_000
+        return Response(command.id, Outcome.OK, Bytes(answer), reach.us)
+    }
 
-    /** Closes the connection a command is in: its `transceive` ends (§9.4). */
+    /**
+     * The calls of one storage card's command (§9.3): together within its [nfcTimeout], each
+     * with the class's limit in force, never beyond what is left of that; and Android's
+     * exceptions read by the card's presence alone: a call failing with the card still there
+     * doesn't end the command, and none ends it as a time out. [us]: the calls that reached the
+     * card, together.
+     */
+    private inner class Reach(
+        private val activation: Activation,
+        private val port: StoragePort,
+        private val flight: Flight,
+        private val nfcTimeout: Int,
+    ) : StorageReach {
+        var us = 0L
+            private set
+        private var first: Long? = null
+
+        override suspend fun <T> call(timerUs: Long?, work: suspend StoragePort.(limitMs: Int?) -> T): T? {
+            if (flight.cancelled) {
+                // Stopped before any call: nothing went to the card. Between two: no other call,
+                // and the activation ends, as when a call is closed (§9.4).
+                if (first == null) throw StorageEnded(Outcome.CANCELLED)
+                flight.closed = true
+                port.close()
+                throw StorageEnded(Outcome.INTERRUPTED)
+            }
+            if (flight.closed) throw StorageEnded(Outcome.INTERRUPTED)
+            val start = nanoTime()
+            val since = first ?: start.also { first = it }
+            val elapsedMs = ((start - since) / 1_000_000).toInt()
+            // Once the NFC timeout has passed, no other call (§9.3).
+            if (elapsedMs >= nfcTimeout) throw StorageOutOfTime()
+            val limit = port.ownTimeoutMs?.let { own ->
+                // A timer longer than the class's own limit raises it, to the millisecond above (§8.7).
+                val raised = timerUs?.let { ((it + 999) / 1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }?.takeIf { it > own } ?: own
+                minOf(raised, nfcTimeout - elapsedMs).coerceAtLeast(1)
+            }
+            flight.closer = port::close
+            val result = this@CardEngine.call((nfcTimeout + TRANSCEIVE_MARGIN_MS - elapsedMs).toLong()) { port.work(limit) }
+            flight.closer = null
+            val end = nanoTime()
+            us += (end - start) / 1000
+            if (result is Call.Stuck) throw StorageEnded(Outcome.NFC_STUCK)
+            if (flight.closed) {
+                // The card answered as the phone closed the call: the answer stands, and no call follows.
+                return (result as? Call.Done)?.value ?: throw StorageEnded(Outcome.INTERRUPTED)
+            }
+            val failure = when (result) {
+                is Call.Done -> return result.value
+                is Call.Failed -> result.failure
+                Call.Stuck -> throw StorageEnded(Outcome.NFC_STUCK)
+            }
+            if (failure == NfcFailure.STALE) throw StorageEnded(Outcome.STALE)
+            // Within a short deadline, so that the command stays inside ApduStudio's (§9.3). No
+            // answer in time: the card is out, and looked for again, as after a time out; the
+            // NFC service is stuck only past a call's own deadline, which the cycle would find.
+            val present = when (val check = this@CardEngine.call(WARY_CHECK_MS) { activation.found.tag.isPresent() }) {
+                is Call.Done -> check.value
+                is Call.Failed -> false
+                Call.Stuck -> throw StorageEnded(Outcome.LOST, cycle = true)
+            }
+            // A card gone after it kept silent as long as the NFC timeout: lost, and looked for again.
+            if (!present) throw StorageEnded(Outcome.LOST, cycle = failure != NfcFailure.NOT_CONNECTED && Classify.timedOut(end - since, nfcTimeout))
+            // Not connected: nothing went to the card, which is connected again (§9.3).
+            if (failure == NfcFailure.NOT_CONNECTED) throw StorageEnded(Outcome.FAILED)
+            return null
+        }
+    }
+
+    /** Closes the connection a command is in: its call to the card's class ends (§9.4). */
     private fun close(flight: Flight) {
-        val port = flight.port ?: return
+        val closer = flight.closer ?: return
         flight.closed = true
-        port.close()
+        closer()
     }
 
     /** Reader mode found a card: a reset waiting takes it, or it is announced. */
@@ -434,7 +567,7 @@ class CardEngine(
         if (_reader.value != ReaderState.READY) return
         // The card before it left, came back or gave its place: no loss to count. Found again,
         // the faceplate looks for it while the new one settles.
-        val replacing = current?.let { (it.told && it.limits != null) || it.replacing } == true
+        val replacing = current?.let { it.told || it.replacing } == true
         cardOut(lost = false)
         if (replacing && settle && settleMs > 0) _status.update { it.copy(card = CardState.Looking(nowMs())) }
         dropUnfit()
@@ -461,24 +594,33 @@ class CardEngine(
      * current, which ended; false if it couldn't be connected.
      */
     private suspend fun activate(card: FoundCard, cause: Cause, settle: Boolean = true, replacing: Boolean = false): Boolean {
-        val port = card.isoDep?.takeIf { card.facts.tech == Tech.A || card.facts.tech == Tech.B }
-        var limits: Limits? = null
-        var shown: NfcLimits? = null
-        if (port != null) {
-            when (call(SERVICE_MS) { port.connect() }) {
-                Call.Stuck -> {
-                    stuck()
-                    return false
-                }
-                is Call.Failed -> return false
-                is Call.Done -> {
-                    limits = Limits(port.maxTransceiveLength.coerceIn(MIN_COMMAND, Codec.MAX_COMMAND), port.extended)
-                    shown = NfcLimits(port.maxTransceiveLength, port.extended, port.defaultTimeoutMs)
-                }
-            }
-            _limits.value = limits
+        val isoDep = card.isoDep?.takeIf { card.facts.served == Served.ISO_DEP && (card.facts.tech == Tech.A || card.facts.tech == Tech.B) }
+        val storage = card.storage?.takeIf { card.facts.served.storage }
+        val connected = when {
+            isoDep != null -> call(SERVICE_MS) { isoDep.connect() }
+            storage != null -> call(SERVICE_MS) { storage.connect() }
+            else -> return false
         }
-        val activation = Activation(next++, card, limits, shown, cause, nowMs(), replacing)
+        when (connected) {
+            Call.Stuck -> {
+                stuck()
+                return false
+            }
+            is Call.Failed -> return false
+            is Call.Done -> Unit
+        }
+        val activation = if (isoDep != null) {
+            val limits = Limits(isoDep.maxTransceiveLength.coerceIn(MIN_COMMAND, Codec.MAX_COMMAND), isoDep.extended)
+            // The phone's limits are ISO-DEP's: a storage card's go in its `card` message only (§6.1).
+            _limits.value = limits
+            Activation(next++, card, limits, NfcLimits(isoDep.maxTransceiveLength, isoDep.extended, isoDep.defaultTimeoutMs), cause, nowMs(), replacing)
+        } else {
+            val frames = FrameLimits(storage!!.maxTransceiveLength.coerceIn(1, Codec.MAX_FRAME), storage.ownTimeoutMs)
+            // The longest command: the longest transparent exchange, whose frame is the longest (§8.7).
+            val limits = Limits(frames.maxFrame + EXCHANGE_AROUND, true)
+            val interpreter = StorageCard(card.facts, frames.maxFrame, keys)
+            Activation(next++, card, limits, null, cause, nowMs(), replacing, frames, interpreter)
+        }
         current = activation
         restartedForConnect = false
         // A card laid is told once it stayed (§8.2): the flaps of laying it reach no PC. A card
@@ -495,16 +637,12 @@ class CardEngine(
         emit(message)
         val shown = activation.shown
         _status.update { s ->
-            val state = if (shown != null) {
-                // Activated again without leaving, the card is in place since it came.
-                val since = (s.card as? CardState.InPlace)?.sinceMs?.takeIf { activation.cause == Cause.RESET } ?: activation.atMs
-                CardState.InPlace(CardInfo(activation.found.facts, message.atr!!.toByteArray(), shown), since, activation.number)
-            } else {
-                CardState.NotIsoDep(activation.found.facts)
-            }
-            s.copy(card = state, limits = shown ?: s.limits)
+            // Activated again without leaving, the card is in place since it came.
+            val since = (s.card as? CardState.InPlace)?.sinceMs?.takeIf { activation.cause == Cause.RESET } ?: activation.atMs
+            val info = CardInfo(activation.found.facts, message.atr!!.toByteArray(), shown, activation.frames)
+            s.copy(card = CardState.InPlace(info, since, activation.number), limits = shown ?: s.limits)
         }
-        if (shown != null && activation.cause == Cause.ARRIVED) _events.tryEmit(CardEvent.ARRIVED)
+        if (activation.cause == Cause.ARRIVED) _events.tryEmit(CardEvent.ARRIVED)
     }
 
     private fun nowMs() = nanoTime() / 1_000_000
@@ -516,7 +654,8 @@ class CardEngine(
 
     /**
      * A card not told yet is checked once it stayed [settleMs], and told if it is there; then
-     * every [presenceMs] (a second) the card is checked, while no command is in flight (§8.2).
+     * every [presenceMs] (a second) the card is checked, while no command is in flight and no
+     * storage card holds what a script has under way (§8.2).
      */
     private fun watch() {
         presence?.cancel()
@@ -527,10 +666,17 @@ class CardEngine(
             }
             while (true) {
                 delay(presenceMs)
-                if (flight == null) checkPresence()
+                if (flight == null && !quiet()) checkPresence()
             }
         }
     }
+
+    /**
+     * The card is a storage card whose sector, session or transparent exchange the phone's own
+     * check might disturb (§8.2): a card that left meanwhile is found lost at the next command, or
+     * by the check once the time has passed.
+     */
+    private fun quiet(): Boolean = current?.let { it.storage != null && nanoTime() < it.quietUntilNs } == true
 
     /** Whether the card that didn't fit is still there; it goes from the faceplate once it left. */
     private suspend fun checkUnfit() {
@@ -590,7 +736,7 @@ class CardEngine(
             return
         }
         emit(CardMessage(CardWord.OUT, activation.number))
-        if (lost && activation.limits != null) {
+        if (lost) {
             lose()
         } else {
             _status.update { it.copy(card = CardState.None) }
@@ -662,16 +808,16 @@ class CardEngine(
     /** The `card` message of [activation] (§6.1). */
     private fun announce(activation: Activation, cause: Cause): CardMessage {
         val card = activation.found.facts
-        val inside = activation.limits != null
+        val isoDep = card.served == Served.ISO_DEP
         fun of(tech: Tech, bytes: ByteArray?) = bytes?.takeIf { card.tech == tech }?.let(::Bytes)
         return CardMessage(
-            state = if (inside) CardWord.IN else CardWord.OTHER,
+            state = CardWord.IN,
             card = activation.number,
-            cause = cause.takeIf { inside },
+            cause = cause,
             tech = card.tech,
             uid = Bytes(card.uid),
-            atr = if (inside) Bytes(atr(card)) else null,
-            historical = if (inside) of(Tech.A, card.historical ?: ByteArray(0)) else null,
+            atr = Bytes(Pcsc.atr(card)),
+            historical = if (isoDep) of(Tech.A, card.historical ?: ByteArray(0)) else null,
             atqa = of(Tech.A, card.atqa),
             sak = of(Tech.A, card.sak),
             applicationData = of(Tech.B, card.applicationData),
@@ -681,17 +827,11 @@ class CardEngine(
             dsfid = of(Tech.V, card.dsfid),
             responseFlags = of(Tech.V, card.responseFlags),
             limits = activation.limits,
+            maxFrame = activation.frames?.maxFrame,
             // Optional facts: left out rather than sent empty (§6.1).
-            hiLayerResponse = if (inside) of(Tech.B, card.hiLayerResponse?.takeIf { it.isNotEmpty() }) else null,
+            hiLayerResponse = if (isoDep) of(Tech.B, card.hiLayerResponse?.takeIf { it.isNotEmpty() }) else null,
             storageClasses = StorageClass.entries.filter { it in card.storage }.ifEmpty { null },
         )
-    }
-
-    /** The ATR the phone builds for a card that takes APDUs (§8.3). */
-    private fun atr(card: CardFacts): ByteArray = if (card.tech == Tech.A) {
-        Pcsc.atrTypeA(card.historical ?: ByteArray(0))
-    } else {
-        Pcsc.atrTypeB(card.applicationData ?: ByteArray(4), card.protocolInfo ?: ByteArray(3))
     }
 
     private sealed interface Call<out T> {
@@ -736,9 +876,10 @@ class CardEngine(
         const val WARY_MS = 2_000L
 
         /**
-         * The deadline of that check: with the `transceive` after it, within the NFC timeout plus
-         * 2 s, the command stays inside ApduStudio's deadline, the NFC timeout plus 5 s (§9.3).
-         * Past it, the card is out, as after a time out, and looked for again.
+         * The deadline of that check, and of the check after a storage card's call failed: with
+         * the call before or after it, within the NFC timeout plus 2 s, the command stays inside
+         * ApduStudio's deadline, the NFC timeout plus 5 s (§9.3). Past it, the card is out, as
+         * after a time out, and looked for again.
          */
         const val WARY_CHECK_MS = 1_000L
 
@@ -756,5 +897,8 @@ class CardEngine(
 
         /** The shortest command: CLA, INS, P1, P2. */
         private const val MIN_COMMAND = 4
+
+        /** What the longest transparent exchange puts around its frame: a storage card's `max_command` is `max_frame` and this (§6.1). */
+        const val EXCHANGE_AROUND = 30
     }
 }

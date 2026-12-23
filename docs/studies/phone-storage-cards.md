@@ -1,7 +1,9 @@
 # Storage cards and FeliCa cards through the phone
 
-**Status:** decided on 2026-12-19, READ BINARY and UPDATE BINARY for NFC-V cards on 2026-12-23;
-not implemented.
+**Status:** decided on 2026-12-19, READ BINARY and UPDATE BINARY for NFC-V cards on 2026-12-23.
+Specified in version 2 of [the phone link](../phone-link.md) (§8.3 to §8.7), which settles the
+details and rules where the two differ (see [What the specification
+changed](#what-the-specification-changed)).
 
 Version 1 of the [phone link](../phone-link.md) serves cards that take APDUs (ISO-DEP, over
 NFC-A and NFC-B). The phone finds the others too, and reports them as `card` `other`: type A
@@ -479,15 +481,16 @@ The supplement's TRANSPARENT EXCHANGE [S15], restricted to what Android can do:
 - **Time**: a frame gets the time its family needs, not the command's `timeout`, which is made
   for APDUs (10 s by default) and would make every frame the card ignores cost as much. Without a
   timer object, the phone leaves Android's own limit for the class (618 ms for `NfcA` and 255 ms
-  for `NfcF` on the Pixel 6, see [Measurements](#measurements)). With one, it sets
-  `setTimeout` to the timer's value, rounded up to the millisecond, for `NfcA` and `NfcF`; `NfcB`
-  and `NfcV` have no `setTimeout` [S6] [S8], so a timer object there gives `6A 81`. Either way,
-  never more than the command's `timeout`. A library that knows its family (a FeliCa library from
+  for `NfcF` on the Pixel 6, see [Measurements](#measurements)). With one longer than that limit,
+  it sets `setTimeout` to the timer's value, rounded up to the millisecond, for `NfcA` and `NfcF`;
+  `NfcB` and `NfcV` have no `setTimeout` [S6] [S8], so a timer object changes nothing there (see
+  [What the specification changed](#what-the-specification-changed)). Either way, never more than
+  the command's `timeout`. A library that knows its family (a FeliCa library from
   the PMm, say) gives the time; the phone knows none. The phone's own deadline (the protocol's
   §9.3) allows for Android's limit, which it can't read for `NfcB` and `NfcV`, so as not to take
   a slow card for a hung NFC service.
-- **MANAGE SESSION**: start and end (`81`, `82`) are accepted and change nothing; Android's
-  presence checks go on during the session, which part 3's reader would stop [S15]. The version
+- **MANAGE SESSION**: start and end (`81`, `82`) are accepted; during the session the app leaves
+  out its own presence check, as part 3's reader would [S15], while Android's go on. The version
   (`80`) gives the supplement's version the phone follows, `01 00 00`. The field off and on, a
   timer between them, and the parameters: `6A 81`.
 - **SWITCH PROTOCOL** is refused (`6A 81`): Android activates a card once, in the technology the
@@ -546,6 +549,31 @@ reader that follows the supplement.
 - **Through a PC/SC reader**: the same script reaches the same card through a PC/SC reader whose
   firmware maps the same commands. Readers differ there as they do for ISO-DEP cards: which
   commands they map, which supplement they follow, which names they give.
+
+### What the specification changed
+
+Writing version 2 of the protocol, on 2026-12-23, with the supplement's text at hand [S15]:
+
+- **Version 1 isn't kept.** It was never released, so no phone or PC needs it: version 2 replaces
+  it, and `card` `other` goes, every card found being served.
+- **A timer is accepted for every class**, where this study refused it for `NfcB` and `NfcV`. A
+  PC/SC reader waits next to nothing without one (302 µs), so a script written for a reader
+  always gives one: refusing it would refuse the script. For the same reason a timer shorter than
+  Android's own limit changes nothing: a script computes it for the card alone, and Android's
+  limit counts the phone's own work too.
+- **The end of an NFC-V card's memory**: the phone asks for the number of blocks after any error
+  but `10`, and after a silence, not only past block 255. Cards differ in how they answer for a
+  missing block. The number is a byte's, 256 at most: past block 255, the phone counts on a larger
+  card leaving it out, as the ones read about do [S16]. That is to check in ISO/IEC 15693-3, and
+  with a large card.
+- **The flags object** (`90`) is taken with `00 00` only: the frames a phone sends have no
+  prologue to leave out.
+- **A MIFARE Classic card says itself which blocks it has**: `getBlockCount` is Android's guess
+  from the card's type, and some cards have more. The app bounds a block's number at 255 only.
+- **The app's own presence check** waits while a sector is authenticated or a transparent session
+  is open: on Android, `isConnected()` asks the NFC service, which may speak to the card.
+- **A command of several frames** that a Stop cuts gives no data, even if the card answered the
+  frame under way: a part of the memory never passes for the whole.
 
 ## The guard
 
@@ -676,6 +704,42 @@ for A and B polled alone and for all four:
   it: whether its Android lists `MifareClassic` for one wasn't seen.
 - No NFC-V card was at hand: NFC-V's figures are still to measure.
 
+**A MIFARE Classic card, through version 2**, on 2026-12-23: a 1K card on a Pixel 11 Pro linked
+over Wi-Fi, by scripts sending part 3's commands from the PC.
+
+- Android lists `MifareClassic` for it, and the ATR names it as part 3 says.
+- Its 16 sectors opened and its 64 blocks were read: about 25 ms a block and 20 to 50 ms an
+  authentication, the link included. What was read is what another app had read of the same card,
+  for the six sectors compared.
+- **An authenticated sector stays so over a pause.** A block read 0, 1, 3 and 10 s after its
+  authentication was answered each time, one try each, the app leaving out its own check as §8.5
+  of the protocol says and Android's going on. Nothing to change.
+- After an authentication the card refuses, the next one is answered: Android finds the card
+  again by itself.
+- A block written with its own bytes by UPDATE BINARY: `90 00` in 49 ms, and the same bytes read
+  after, the sector authenticated once.
+
+**A MIFARE Ultralight card**, the same day, on the same phone: its 16 pages read by four commands
+of 16 bytes, 26 to 92 ms each, the check bytes of its UID right. A page written with its own
+bytes: `90 00` in 54 ms, and the same bytes read after.
+
+**An NFC-V card**, the same day, on the same phone: 52 blocks of 4 bytes.
+
+- **The answer of `NfcV.transceive` begins with the card's flags**, as §8.6 of the protocol
+  supposes: Get System Information, sent as a frame, came back with `00` before its data.
+- The 208 bytes of its memory, asked by one READ BINARY with Le `00`, came in 757 ms, block by
+  block: about 15 ms a block.
+- At its end, it does what the protocol says: the last block is read; 16 bytes asked from the last
+  block but one give 8 and `62 82`; the first block past the end gives `6A 82`.
+- A block written with its own bytes by UPDATE BINARY: `90 00` in 89 ms, and the same bytes read
+  after.
+
+**An NFC-F card of the FeliCa family**, the same day, on the same phone, only read: a script's 79
+frames, each in a transparent exchange with a timer of 300 ms, were all answered, 16 to 51 ms each
+with the link, 2.5 s in all. They asked the card's systems, went through its services, and read a
+block of each one open to all. The answer of `NfcF.transceive` begins with its length byte, as
+§8.7 of the protocol supposes, and the ATR names the family.
+
 ## Options weighed
 
 | Subject | Chosen | Set aside | Why |
@@ -692,12 +756,17 @@ for A and B polled alone and for all four:
 
 ## Still to measure
 
-A MIFARE Classic card on a phone that declares `com.nxp.mifare`; an NFC-V card (whether the answer
-of `NfcV.transceive` begins with the card's flags, which Android's page doesn't say; what cards of
-several makers answer for a block they don't have, and to a write; the time of reading 256 bytes
-block by block); Android's own time limit for `NfcB` and `NfcV`; what Android's presence checks send
-a memory card, and whether they disturb an authenticated MIFARE Classic sector; the same on a phone
-of another maker.
+NFC-V cards of other makers: what they answer for a block they don't have, and to a write;
+Android's own time limit for `NfcB` and `NfcV`; what Android's presence checks send a memory card;
+whether an authenticated MIFARE Classic sector outlives a pause on a phone of another maker too.
+
+What a MIFARE Ultralight card does after a frame it refuses: it may go idle while Android's tag
+object still looks connected, and the next commands then give `6F 00` until it is found again.
+
+Past block 255 of an NFC-V card: what a card without the extended commands answers to `30` (error
+`01`, another error, or nothing), and whether a card of more than 256 blocks leaves its number of
+blocks out of Get System Information, as the ones read about do [S16]. Version 2 counts on it: a
+card that said 256 instead would have its memory end there.
 
 ## Sources
 

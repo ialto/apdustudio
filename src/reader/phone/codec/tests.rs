@@ -157,13 +157,18 @@ fn the_version_vectors() {
         };
         assert_eq!(got, want, "{v}");
     }
-    assert_eq!(choose_version(&[1], VERSIONS), Ok(1));
+    assert_eq!(choose_version(&[2], VERSIONS), Ok(2));
+    assert_eq!(
+        choose_version(&[1], VERSIONS),
+        Err(Update::App),
+        "version 1 is gone"
+    );
 }
 
 /// The messages of the transcripts that are meant to be protocol errors: (file, line).
 const MALFORMED: &[(&str, usize)] = &[("bad-message-from-pc", 7)];
 
-/// The lines of a later version that version 1 can't read whole, whose `type` and `versions`
+/// The lines of a later version that version 2 can't read whole, whose `type` and `versions`
 /// it reads first (§7).
 const OPENED_ONLY: &[(&str, usize)] = &[("version-hello-unreadable", 3)];
 
@@ -218,13 +223,13 @@ fn the_card_s_optional_facts() {
     let card = |extra: &str| {
         decode_phone(
             format!(
-                r#"{{"type":"card","state":"other","card":5,"tech":"A","uid":"08 B2 34 56","atqa":"04 00","sak":"00"{extra}}}"#
+                r#"{{"type":"card","state":"in","card":5,"cause":"arrived","tech":"A","uid":"08 B2 34 56","atqa":"44 00","sak":"00","atr":"3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 03 00 00 00 00 68","max_command":283,"extended":true,"max_frame":253{extra}}}"#
             )
             .as_bytes(),
         )
     };
     let classes = |extra: &str| match card(extra) {
-        Ok(Phone::Card(Card::Other { tag, .. })) => tag.storage_classes,
+        Ok(Phone::Card(Card::In { tag, .. })) => tag.storage_classes,
         other => panic!("{extra}: {other:?}"),
     };
     assert_eq!(classes(""), []);
@@ -396,7 +401,7 @@ fn each_end_sends_its_own_words() {
     // version's versions, required with it only.
     assert!(pc(r#"{"type":"error","code":"version","text":"x"}"#).is_err());
     assert_eq!(
-        pc(r#"{"type":"error","code":"version","text":"","versions":[1]}"#),
+        pc(r#"{"type":"error","code":"version","text":"","versions":[2]}"#),
         Ok(Pc::Error(LinkError::new(Code::Version, "")))
     );
     // Messages of the other end.
@@ -461,7 +466,7 @@ fn fields_that_dont_apply_are_left_aside() {
     }
     // A token in hello, historical bytes for type B, an ATQA for an NFC-V card.
     assert!(phone(
-        r#"{"type":"hello","versions":[1],"app":"0.1.0","device":"Pixel 6","token":null}"#
+        r#"{"type":"hello","versions":[2],"app":"0.1.0","device":"Pixel 6","token":null}"#
     )
     .is_ok());
     let b = phone(
@@ -477,11 +482,11 @@ fn fields_that_dont_apply_are_left_aside() {
         ),
         "{b:?}"
     );
-    assert!(phone(r#"{"type":"card","state":"other","card":8,"tech":"V","uid":"A1 23 45 67 89 AB 41 F0","dsfid":"00","response_flags":"00","atqa":1}"#).is_ok());
+    assert!(phone(r#"{"type":"card","state":"in","card":8,"cause":"arrived","tech":"V","uid":"A1 23 45 67 89 AB 41 F0","dsfid":"00","response_flags":"00","atqa":1,"atr":"3B 8F 80 01 80 4F 0C A0 00 00 03 06 0B 00 00 00 00 00 00 63","max_command":283,"extended":true,"max_frame":253}"#).is_ok());
     // A pair's token is 16 bytes.
     let pair = |token: &str| {
         phone(&format!(
-            r#"{{"type":"pair","versions":[1],"app":"0.1.0","device":"Pixel 6","token":"{token}"}}"#
+            r#"{{"type":"pair","versions":[2],"app":"0.1.0","device":"Pixel 6","token":"{token}"}}"#
         ))
     };
     assert!(pair(&to_hex(&[0xA1; 16])).is_ok());
@@ -505,6 +510,25 @@ fn every_message_is_written_so_it_reads_back() {
         tech,
         storage_classes: Vec::new(),
     };
+    // A storage card, its ATR made up as §8.3 lays one out.
+    let storage = |card, tag, max_frame: usize| {
+        Phone::Card(Card::In {
+            card,
+            cause: Cause::Arrived,
+            tag,
+            atr: vec![
+                0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, 0x0B, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x63,
+            ],
+            historical: None,
+            limits: Limits {
+                max_command: max_frame + 30,
+                extended: true,
+            },
+            hi_layer_response: None,
+            max_frame: Some(max_frame),
+        })
+    };
     let phones = [
         Phone::Pair {
             hello: hello.clone(),
@@ -526,6 +550,7 @@ fn every_message_is_written_so_it_reads_back() {
             historical: Some(vec![0x41, 0x50, 0x44, 0x55]),
             limits,
             hi_layer_response: None,
+            max_frame: None,
         }),
         Phone::Card(Card::In {
             card: 4,
@@ -543,31 +568,35 @@ fn every_message_is_written_so_it_reads_back() {
             historical: None,
             limits,
             hi_layer_response: Some(vec![0xA1, 0x23]),
+            max_frame: None,
         }),
-        Phone::Card(Card::Other {
-            card: 1,
-            tag: Tag {
+        storage(
+            1,
+            Tag {
                 storage_classes: vec![StorageClass::MifareUltralight, StorageClass::MifareClassic],
                 ..tag(Tech::B {
                     application_data: [0xA1, 0x23, 0x45, 0x67],
                     protocol_info: vec![0x00, 0x81, 0x71, 0x00],
                 })
             },
-        }),
-        Phone::Card(Card::Other {
-            card: 2,
-            tag: tag(Tech::F {
+            1,
+        ),
+        storage(
+            2,
+            tag(Tech::F {
                 pmm: [0xA1; 8],
                 system_code: [0xA1, 0x23],
             }),
-        }),
-        Phone::Card(Card::Other {
-            card: 3,
-            tag: tag(Tech::V {
+            255,
+        ),
+        storage(
+            3,
+            tag(Tech::V {
                 dsfid: 0,
                 response_flags: 0,
             }),
-        }),
+            FRAME_MAX,
+        ),
         Phone::Card(Card::Out { card: 3 }),
         Phone::Response(Response {
             id: 9,
@@ -600,7 +629,7 @@ fn every_message_is_written_so_it_reads_back() {
         assert_eq!(decode_phone(body(&line)), Ok(m));
     }
     let welcome = Welcome {
-        version: 1,
+        version: 2,
         app: "1.5.0".into(),
         pc: "DESKTOP-1".into(),
         port: 7816,

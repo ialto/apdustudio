@@ -33,7 +33,7 @@ use super::codec::{
     self, Bye, Card, Cause, Code, Hello, Lines, LinkError, Next, Opening, Outcome, Pc, Phone,
     ReaderState, Response, Show, Update, Welcome, LINE_MAX, VERSIONS,
 };
-use super::link::{self, Activation, Answer, Facts, Failure, Gone, Kind, PhoneLink, Reader, View};
+use super::link::{self, Activation, Answer, Facts, Failure, Gone, PhoneLink, Reader, View};
 use super::listener::{Accepted, Ask, Host, Question, Reach, Serve, Unsettled};
 use super::pairing::{Told, Turn, PAIRING_TIME};
 use super::tls::Fingerprint;
@@ -215,8 +215,9 @@ enum Stage {
     First { by: Instant },
     /// The phone asked to pair: the person is asked (§4.2). No ping before the link (§11.1).
     Asking(Asking),
-    /// A link: the phone is paired, and its `hello` answered.
-    Link(Link),
+    /// A link: the phone is paired, and its `hello` answered. Boxed: it holds the card's
+    /// activation, the stage's largest part by far.
+    Link(Box<Link>),
     /// Closed: nothing more is read or sent.
     Closed,
 }
@@ -743,9 +744,7 @@ impl Connection {
             }
             // The phone sent the new activation before its response.
             (Asked::Reset(card), Outcome::Ok, None) => match &link.card {
-                Some(a) if a.number != card && matches!(a.kind, Kind::Apdu { .. }) => {
-                    Ok(Reply::Reset(a.number))
-                }
+                Some(a) if a.number != card => Ok(Reply::Reset(a.number)),
                 _ => {
                     return self.protocol(
                         who,
@@ -1100,7 +1099,7 @@ impl Connection {
             }
         );
         let welcome = cx.welcome(version);
-        self.stage = Stage::Link(Link {
+        self.stage = Stage::Link(Box::new(Link {
             name,
             place: cx.place(),
             began: false,
@@ -1111,7 +1110,7 @@ impl Connection {
             gone: HashMap::new(),
             pending: None,
             last_id: 0,
-        });
+        }));
         vec![
             Do::Link,
             Do::Send(if paired {
@@ -1424,7 +1423,7 @@ fn reader(state: ReaderState) -> Reader {
 /// takes another's place without `out` ended it by a reset when its cause says so; otherwise
 /// the card left.
 fn activation(link: &mut Link, card: Card) {
-    let (number, kind, facts, cause) = match card {
+    let (number, atr, limits, max_frame, facts, cause) = match card {
         Card::In {
             card,
             cause,
@@ -1433,27 +1432,18 @@ fn activation(link: &mut Link, card: Card) {
             historical,
             limits,
             hi_layer_response,
+            max_frame,
         } => (
             card,
-            Kind::Apdu { atr, limits },
+            atr,
+            limits,
+            max_frame,
             Facts {
                 tag,
                 historical,
                 hi_layer_response,
             },
             cause,
-        ),
-        Card::Other { card, tag } => (
-            card,
-            Kind::Other {
-                tech: tag.tech.name(),
-            },
-            Facts {
-                tag,
-                historical: None,
-                hi_layer_response: None,
-            },
-            Cause::Arrived,
         ),
         Card::Out { card } => {
             if link.card.as_ref().is_some_and(|a| a.number == card) {
@@ -1473,7 +1463,9 @@ fn activation(link: &mut Link, card: Card) {
     link.gone.remove(&number);
     link.card = Some(Activation {
         number,
-        kind,
+        atr,
+        limits,
+        max_frame,
         uid: facts.tag.uid.clone(),
         facts: Some(Box::new(facts)),
     });

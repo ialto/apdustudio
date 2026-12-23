@@ -28,15 +28,18 @@ class CodecTest {
     fun eachMessageIsWrittenAsItIsRead() {
         val limits = Limits(65_279, true)
         val fromPhone = listOf(
-            PairMessage(listOf(1), "0.1.0", "Pixel 6", limits, b("3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B")),
-            PhoneHello(listOf(1), "0.1.0", "Pixel 6", null),
+            PairMessage(listOf(2), "0.1.0", "Pixel 6", limits, b("3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B")),
+            PhoneHello(listOf(2), "0.1.0", "Pixel 6", null),
             ReaderMessage(ReaderState.NFC_STUCK),
             CardMessage(
                 CardWord.IN, 1041, Cause.ARRIVED, Tech.A, uid = b("08 A1 23 45"), atr = b("3B 84 80 01 41 50 44 55 05"),
                 historical = b("41 50 44 55"), atqa = b("04 00"), sak = b("20"), limits = limits,
             ),
             CardMessage(CardWord.IN, 1042, Cause.RESET, Tech.B, uid = b("A1 23 45 67"), atr = b("3B 88 80 01 A1 23 45 67 00 81 71 00 E0"), applicationData = b("A1 23 45 67"), protocolInfo = b("00 81 71"), limits = limits),
-            CardMessage(CardWord.OTHER, 1043, tech = Tech.V, uid = b("A1 23 45 67 89 AB 41 F0"), dsfid = b("00"), responseFlags = b("00")),
+            CardMessage(
+                CardWord.IN, 1043, Cause.ARRIVED, Tech.V, uid = b("A1 23 45 67 89 AB 41 F0"), atr = b("3B 8F 80 01 80 4F 0C A0 00 00 03 06 0B 00 00 00 00 00 00 63"),
+                dsfid = b("00"), responseFlags = b("00"), limits = Limits(283, true), maxFrame = 253,
+            ),
             CardMessage(CardWord.OUT, 1043),
             Response(1, Outcome.OK, b("90 00"), 1_850),
             Response(2, Outcome.INTERRUPTED, null, 0),
@@ -46,7 +49,7 @@ class CodecTest {
             ErrorMessage(ErrorCode.PROTOCOL, "A line longer than 262144 bytes."),
         )
         for (m in fromPhone) assertEquals(m, Codec.parse(Codec.write(m), End.PHONE))
-        val info = PcInfo(1, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20", "10.0.0.5"))
+        val info = PcInfo(2, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20", "10.0.0.5"))
         val fromPc = listOf(
             PcHello(info),
             Paired(info),

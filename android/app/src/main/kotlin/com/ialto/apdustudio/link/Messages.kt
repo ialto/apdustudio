@@ -53,7 +53,7 @@ interface Word {
 
 enum class ReaderState(override val word: String) : Word { READY("ready"), AWAY("away"), NFC_OFF("nfc_off"), NFC_STUCK("nfc_stuck") }
 
-enum class CardWord(override val word: String) : Word { IN("in"), OTHER("other"), OUT("out") }
+enum class CardWord(override val word: String) : Word { IN("in"), OUT("out") }
 
 enum class Cause(override val word: String) : Word { ARRIVED("arrived"), RESET("reset") }
 
@@ -129,6 +129,8 @@ data class CardMessage(
     val dsfid: Bytes? = null,
     val responseFlags: Bytes? = null,
     val limits: Limits? = null,
+    /** A storage card's longest frame (§8.5): its presence says the card is one; an ISO-DEP card has none. */
+    val maxFrame: Int? = null,
     /** Optional: a type B card's answer to ATTRIB beyond its first byte, never empty. */
     val hiLayerResponse: Bytes? = null,
     /** Optional: the classes this end knows among those given, never empty. */
@@ -209,6 +211,9 @@ object Codec {
     const val MAX_INTEGER = (1L shl 53) - 1
     const val MAX_COMMAND = 65_544
     const val MAX_ANSWER = 65_538
+
+    /** A storage card's longest frame: with the 30 bytes a transparent exchange puts around it, [MAX_COMMAND] (§6.1). */
+    const val MAX_FRAME = 65_514
 
     fun parse(line: ByteArray, from: End): Message = parse(Json.utf8(line), from)
 
@@ -291,17 +296,19 @@ object Codec {
         val state = f.word("state", CardWord.entries)
         val card = f.integer("card", 1)
         if (state == CardWord.OUT) return CardMessage(state, card)
-        val tech = f.word("tech", if (state == CardWord.IN) listOf(Tech.A, Tech.B) else Tech.entries)
+        // `max_frame` says a storage card, of any technology; an ISO-DEP card is A or B (§6.1).
+        val maxFrame = if (f.has("max_frame")) f.integer("max_frame", 1, MAX_FRAME.toLong()).toInt() else null
+        val isoDep = maxFrame == null
+        val tech = f.word("tech", if (isoDep) listOf(Tech.A, Tech.B) else Tech.entries)
         val uid = if (tech == Tech.F || tech == Tech.V) f.bytes("uid", 8, 8) else f.bytes("uid", 0, 10)
-        val inside = state == CardWord.IN
         return CardMessage(
             state = state,
             card = card,
-            cause = if (inside) f.word("cause", Cause.entries) else null,
+            cause = f.word("cause", Cause.entries),
             tech = tech,
             uid = uid,
-            atr = if (inside) f.bytes("atr", 5, 20) else null,
-            historical = if (inside && tech == Tech.A) f.bytes("historical", 0, MAX_COMMAND) else null,
+            atr = f.bytes("atr", 5, 20),
+            historical = if (isoDep && tech == Tech.A) f.bytes("historical", 0, MAX_COMMAND) else null,
             atqa = if (tech == Tech.A) f.bytes("atqa", 2, 2) else null,
             sak = if (tech == Tech.A) f.bytes("sak", 1, 1) else null,
             applicationData = if (tech == Tech.B) f.bytes("application_data", 4, 4) else null,
@@ -310,8 +317,9 @@ object Codec {
             systemCode = if (tech == Tech.F) f.bytes("system_code", 2, 2) else null,
             dsfid = if (tech == Tech.V) f.bytes("dsfid", 1, 1) else null,
             responseFlags = if (tech == Tech.V) f.bytes("response_flags", 1, 1) else null,
-            limits = if (inside) Limits(f.integer("max_command", 4, MAX_COMMAND.toLong()).toInt(), f.boolean("extended")) else null,
-            hiLayerResponse = if (inside && tech == Tech.B && f.has("hi_layer_response")) f.bytes("hi_layer_response", 1, Int.MAX_VALUE) else null,
+            limits = Limits(f.integer("max_command", 4, MAX_COMMAND.toLong()).toInt(), f.boolean("extended")),
+            maxFrame = maxFrame,
+            hiLayerResponse = if (isoDep && tech == Tech.B && f.has("hi_layer_response")) f.bytes("hi_layer_response", 1, Int.MAX_VALUE) else null,
             storageClasses = if (f.has("storage_classes")) f.openWords("storage_classes", 1, 8, StorageClass.entries).ifEmpty { null } else null,
         )
     }
@@ -372,6 +380,7 @@ object Codec {
                 put("system_code", message.systemCode)
                 put("dsfid", message.dsfid)
                 put("response_flags", message.responseFlags)
+                put("max_frame", message.maxFrame)
                 limits(message.limits)
                 put("hi_layer_response", message.hiLayerResponse)
                 put("storage_classes", message.storageClasses?.map { it.word })

@@ -444,11 +444,16 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                them (a box in the approval of one of them). Any other command \
                (one that writes, verifies a PIN or authenticates, of a proprietary class, a \
                CCID escape) waits for your answer, which names the reader: Send, Allow for the \
-               session (its CLA and INS, to that card in that reader, until ApduStudio closes \
-               or the card is taken out), or Refuse. A .apdu script is asked once, before \
-               it runs. The time you take to answer doesn't count in the agent's time limit, \
-               which is the card's; an approval waits 10 minutes at most, then goes, and \
-               nothing is sent."),
+               session (its CLA and INS, P1 and P2 too for PC/SC's FF C2, to that card in that \
+               reader, until ApduStudio closes, the connection ends or the card is taken out), \
+               or Refuse. The \
+               approval shows each command whole, and each frame of a transparent exchange: \
+               allowed for the session, a transparent exchange lets any frame go. A .apdu \
+               script is asked once, before it runs. The time you take to answer doesn't count \
+               in the agent's time limit, which is the card's; an approval waits 10 minutes at \
+               most, then goes, and nothing is sent. Given late, an approval may find that the \
+               phone has forgotten the MIFARE Classic sector it authenticated: the command then \
+               answers 69 82, and the sector needs authenticating again."),
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
                commands only, unless --allow \"80 60\" (the commands of a pattern) or \
                --dangerously-allow-all-commands (every one: the agent is told that nothing \

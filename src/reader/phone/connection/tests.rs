@@ -13,15 +13,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 
 // The phone's messages, as the transcripts in tests/phone-link write them.
-const HELLO: &str = r#"{"type": "hello", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}"#;
-const HELLO_NEWER: &str = r#"{"type": "hello", "versions": [2, 3], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}"#;
-const PAIR: &str = r#"{"type": "pair", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}"#;
+const HELLO: &str = r#"{"type": "hello", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}"#;
+const HELLO_NEWER: &str = r#"{"type": "hello", "versions": [3, 4], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true}"#;
+const PAIR: &str = r#"{"type": "pair", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}"#;
 const READER: &str = r#"{"type": "reader", "state": "ready"}"#;
 const CARD: &str = r#"{"type": "card", "state": "in", "card": 1041, "cause": "arrived", "tech": "A", "uid": "08 A1 23 45", "atr": "3B 84 80 01 41 50 44 55 05", "historical": "41 50 44 55", "atqa": "04 00", "sak": "20", "max_command": 65279, "extended": true}"#;
 const RESPONSE_7: &str =
     r#"{"type": "response", "id": 7, "outcome": "ok", "answer": "90 00", "us": 5000}"#;
 // The PC's hello, as the transcripts write it.
-const PC_HELLO: &str = r#"{"type": "hello", "version": 1, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}"#;
+const PC_HELLO: &str = r#"{"type": "hello", "version": 2, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}"#;
 
 const PHONE: Fingerprint = Fingerprint([0xE0; 32]);
 const STRANGER: Fingerprint = Fingerprint([0x5A; 32]);
@@ -159,7 +159,7 @@ impl Context for Desk {
     }
 }
 
-/// A connection of `phone` whose handshake ended at `t0`, with version 1's 5 s.
+/// A connection of `phone` whose handshake ended at `t0`, with the phone link's 5 s.
 fn after_handshake(phone: Fingerprint) -> (Connection, Instant) {
     let t0 = Instant::now();
     (Connection::new(phone, t0 + Duration::from_secs(5)), t0)
@@ -242,7 +242,7 @@ fn a_paired_phone_s_hello_gets_the_pc_s_and_the_link_begins() {
     assert_eq!(log.say, None);
     assert_eq!(
         log.log,
-        "Pixel 6 linked: ApduStudio for Android 0.1.0, version 1 of the phone link."
+        "Pixel 6 linked: ApduStudio for Android 0.1.0, version 2 of the phone link."
     );
     // reader first, then the card; nothing to answer.
     assert_eq!(give(&mut c, READER, t0, &desk), first_reader());
@@ -446,10 +446,10 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
         panic!("{dos:?}")
     };
     assert_eq!(e.code, Code::Version);
-    assert_eq!(e.versions, Some(vec![1]));
+    assert_eq!(e.versions, Some(vec![2]));
     assert_eq!(
         e.text,
-        "ApduStudio speaks version 1 of the phone link; this phone's app needs 2 or 3: update \
+        "ApduStudio speaks version 2 of the phone link; this phone's app needs 3 or 4: update \
          ApduStudio."
     );
     let n = &told(&dos)[0];
@@ -458,7 +458,7 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
     assert_eq!(
         n.say.as_deref(),
         Some(
-            "ApduStudio speaks version 1 of the phone link; Pixel 6's app needs 2 or 3: update \
+            "ApduStudio speaks version 2 of the phone link; Pixel 6's app needs 3 or 4: update \
              ApduStudio."
         )
     );
@@ -469,7 +469,7 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
     // which goes to the log file only, cleaned.
     let (mut c, t0) = after_handshake(STRANGER);
     let pair = PAIR
-        .replace("[1]", "[4]")
+        .replace("[2]", "[4]")
         .replace("Pixel 6", "Pixel\u{202E} 8");
     let dos = give(&mut c, &pair, t0, &Desk::pairing());
     assert_eq!(error(&dos).0, Code::Version);
@@ -478,7 +478,7 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
     assert_eq!(
         n.say.as_deref(),
         Some(
-            "ApduStudio speaks version 1 of the phone link; the app of the phone asking to pair \
+            "ApduStudio speaks version 2 of the phone link; the app of the phone asking to pair \
              needs 4: update ApduStudio."
         )
     );
@@ -502,9 +502,9 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
     // The versions are read before the rest, which a later version may write otherwise:
     // fields gone, of another type, too long.
     for line in [
-        r#"{"type": "hello", "versions": [2]}"#,
-        r#"{"type": "hello", "versions": [2], "app": 2, "device": ["Pixel", 6], "extended": "yes"}"#,
-        r#"{"type": "pair", "versions": [2], "device": "Pixel 6", "token": {"code": 7}}"#,
+        r#"{"type": "hello", "versions": [3]}"#,
+        r#"{"type": "hello", "versions": [3], "app": 2, "device": ["Pixel", 6], "extended": "yes"}"#,
+        r#"{"type": "pair", "versions": [3], "device": "Pixel 6", "token": {"code": 7}}"#,
     ] {
         let (mut c, t0) = after_handshake(PHONE);
         let dos = give(&mut c, line, t0, &Desk::paired());
@@ -515,7 +515,7 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
     let (mut c, t0) = after_handshake(STRANGER);
     let dos = give(
         &mut c,
-        r#"{"type": "pair", "versions": [2], "device": 6}"#,
+        r#"{"type": "pair", "versions": [3], "device": 6}"#,
         t0,
         &Desk::pairing(),
     );
@@ -524,8 +524,8 @@ fn the_versions_are_judged_first_and_the_person_told_what_to_update() {
     // With a version in common, the message is read whole: what it lacks is a protocol
     // error. Versions that can't be read are one too.
     for line in [
-        r#"{"type": "hello", "versions": [1]}"#,
-        r#"{"type": "hello", "versions": [1, 2], "app": 2, "device": "Pixel 6"}"#,
+        r#"{"type": "hello", "versions": [2]}"#,
+        r#"{"type": "hello", "versions": [2, 3], "app": 2, "device": "Pixel 6"}"#,
         r#"{"type": "hello", "versions": "2", "app": "0.1.0", "device": "Pixel 6"}"#,
         r#"{"type": "hello", "versions": [], "app": "0.1.0", "device": "Pixel 6"}"#,
         r#"{"type": "hello", "versions": [2], "versions": [2]}"#,
@@ -593,8 +593,8 @@ fn the_phone_is_judged_by_the_connection_s_key_at_its_first_message() {
 }
 
 // The PC's paired, as the transcripts write it, and a pair with another token.
-const PC_PAIRED: &str = r#"{"type": "paired", "version": 1, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}"#;
-const PAIR_WRONG: &str = r#"{"type": "pair", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "token": "91 0B 44 D7 6E 02 B8 3A C5 71 E9 0D 26 8F 4A B3"}"#;
+const PC_PAIRED: &str = r#"{"type": "paired", "version": 2, "app": "1.5.0", "pc": "DESKTOP-1", "port": 7816, "addresses": ["192.168.1.20", "10.0.0.5"]}"#;
+const PAIR_WRONG: &str = r#"{"type": "pair", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "token": "91 0B 44 D7 6E 02 B8 3A C5 71 E9 0D 26 8F 4A B3"}"#;
 
 fn secs(t0: Instant, s: u64) -> Instant {
     t0 + Duration::from_secs(s)
@@ -643,7 +643,7 @@ fn a_phone_pairs_once_the_person_accepts() {
     );
     assert_eq!(
         told(&dos)[0].log,
-        "Pixel 6 paired and linked: ApduStudio for Android 0.1.0, version 1 of the phone link."
+        "Pixel 6 paired and linked: ApduStudio for Android 0.1.0, version 2 of the phone link."
     );
     assert_eq!(told(&dos)[0].linked, Some(PHONE));
     assert!(c.linked() && !closes(&dos));
@@ -965,7 +965,7 @@ fn another_device_s_third_wrong_code_stops_the_pairing_while_asking() {
 /// stays open, the phone scans again, is asked again, and the person accepts.
 #[test]
 fn a_phone_that_stops_while_asking_may_pair_again() {
-    const PAIR_LIMITS: &str = r#"{"type": "pair", "versions": [1], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}"#;
+    const PAIR_LIMITS: &str = r#"{"type": "pair", "versions": [2], "app": "0.1.0", "device": "Pixel 6", "max_command": 65279, "extended": true, "token": "3C 7A 19 E2 05 8B 41 D6 0F 93 27 AE 5C 18 F4 6B"}"#;
     let desk = Desk::open();
     let t0 = Instant::now();
     let mut c = Connection::new(PHONE, secs(t0, 5));
@@ -1369,15 +1369,17 @@ fn the_link_keeps_the_reader_and_the_card_as_the_phone_reports_them() {
     assert_eq!(a.number, 1041);
     assert_eq!(a.uid, [0x08, 0xA1, 0x23, 0x45]);
     assert_eq!(
-        a.kind,
-        Kind::Apdu {
-            atr: vec![0x3B, 0x84, 0x80, 0x01, 0x41, 0x50, 0x44, 0x55, 0x05],
-            limits: link::Limits {
-                max_command: 65_279,
-                extended: true
-            }
+        a.atr,
+        [0x3B, 0x84, 0x80, 0x01, 0x41, 0x50, 0x44, 0x55, 0x05]
+    );
+    assert_eq!(
+        a.limits,
+        link::Limits {
+            max_command: 65_279,
+            extended: true
         }
     );
+    assert_eq!(a.max_frame, None);
     // The card leaves: its activation ended, removed.
     give(
         &mut c,
@@ -1399,10 +1401,15 @@ fn the_link_keeps_the_reader_and_the_card_as_the_phone_reports_them() {
     assert_eq!(c.gone().get(&1042), Some(&Gone::Reset));
     assert_eq!(c.view().card.unwrap().number, 1043);
     assert_eq!(c.view().left, 1, "a reset isn't a card that left");
-    // A card that doesn't take APDUs, by its technology's name; the one before left.
-    let nfc_f = r#"{"type": "card", "state": "other", "card": 1044, "tech": "F", "uid": "F0 41 A1 23 45 67 89 AB", "pmm": "A1 23 45 67 89 AB CD EF", "system_code": "A1 23"}"#;
+    // A storage card, an NFC-F one, with the ATR and the limits the phone gives it; the one
+    // before left.
+    let nfc_f = r#"{"type": "card", "state": "in", "card": 1044, "cause": "arrived", "tech": "F", "uid": "F0 41 A1 23 45 67 89 AB", "pmm": "A1 23 45 67 89 AB CD EF", "system_code": "A1 23", "atr": "3B 8F 80 01 80 4F 0C A0 00 00 03 06 11 00 3B 00 00 00 00 42", "max_command": 285, "extended": true, "max_frame": 255}"#;
     assert_eq!(give(&mut c, nfc_f, t0, &desk), vec![Do::Changed]);
-    assert_eq!(c.view().card.unwrap().kind, Kind::Other { tech: "NFC-F" });
+    let a = c.view().card.unwrap();
+    assert_eq!(
+        (a.atr.len(), a.max_frame, a.limits.max_command),
+        (20, Some(255), 285)
+    );
     assert_eq!(c.gone().get(&1043), Some(&Gone::Removed));
     assert_eq!(c.view().left, 2, "another card in its place: the card left");
     // The app leaves the screen.
@@ -1786,13 +1793,12 @@ impl PhoneLink for Failing {
             reader: Some(Reader::Ready),
             card: Some(Activation {
                 number: 1041,
-                kind: Kind::Apdu {
-                    atr: vec![0x3B, 0x80, 0x80, 0x01, 0x01],
-                    limits: link::Limits {
-                        max_command: 261,
-                        extended: false,
-                    },
+                atr: vec![0x3B, 0x80, 0x80, 0x01, 0x01],
+                limits: link::Limits {
+                    max_command: 261,
+                    extended: false,
                 },
+                max_frame: None,
                 uid: vec![0x08, 0xA1, 0x23, 0x45],
                 facts: None,
             }),
@@ -1935,7 +1941,7 @@ fn note(notes: &Receiver<Notice>) -> Notice {
 
 #[test]
 fn over_tls_a_paired_phone_links_and_stopping_listening_says_bye() {
-    let (l, pc, phone, notes, links) = listening(Limits::V1);
+    let (l, pc, phone, notes, links) = listening(Limits::SPEC);
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(HELLO);
     let Some(Pc::Hello(w)) = p.read() else {
@@ -1944,7 +1950,7 @@ fn over_tls_a_paired_phone_links_and_stopping_listening_says_bye() {
     assert_eq!(
         w,
         Welcome {
-            version: 1,
+            version: 2,
             app: crate::app::APP_VERSION.into(),
             pc: pc_name(),
             port: l.port(),
@@ -1977,7 +1983,7 @@ fn over_tls_a_paired_phone_links_and_stopping_listening_says_bye() {
 /// the first message's deadline pass, and the phone would wait for its hello until then.
 #[test]
 fn over_tls_a_hello_that_comes_with_the_handshake_s_end_is_answered() {
-    let (l, pc, phone, notes, _) = listening(Limits::V1);
+    let (l, pc, phone, notes, _) = listening(Limits::SPEC);
     let asked = Instant::now();
     let mut p = Linked::connect_saying(l.port(), &phone, pc.fingerprint, HELLO);
     assert!(matches!(p.read(), Some(Pc::Hello(_))));
@@ -1998,7 +2004,7 @@ fn over_tls_a_hello_that_comes_with_the_handshake_s_end_is_answered() {
 #[test]
 fn over_tls_a_phone_forgotten_on_the_pc_is_told_so_and_closed() {
     let phones = Phones::default();
-    let (l, pc, phone, notes, links) = listening_with(&phones, Limits::V1);
+    let (l, pc, phone, notes, links) = listening_with(&phones, Limits::SPEC);
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(HELLO);
     assert!(matches!(p.read(), Some(Pc::Hello(_))));
@@ -2022,7 +2028,7 @@ fn over_tls_a_phone_forgotten_on_the_pc_is_told_so_and_closed() {
 fn over_tls_a_first_message_sent_a_byte_at_a_time_is_cut_off_at_its_deadline() {
     let limits = Limits {
         first_message: Duration::from_millis(800),
-        ..Limits::V1
+        ..Limits::SPEC
     };
     let (l, pc, phone, notes, _) = listening(limits);
     let p = Linked::connect(l.port(), &phone, pc.fingerprint);
@@ -2067,13 +2073,13 @@ fn over_tls_a_first_message_sent_a_byte_at_a_time_is_cut_off_at_its_deadline() {
 
 #[test]
 fn over_tls_no_version_in_common_is_said_to_both_ends() {
-    let (l, pc, phone, notes, _) = listening(Limits::V1);
+    let (l, pc, phone, notes, _) = listening(Limits::SPEC);
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(HELLO_NEWER);
     let Some(Pc::Error(e)) = p.read() else {
         panic!("an error")
     };
-    assert_eq!((e.code, e.versions), (Code::Version, Some(vec![1])));
+    assert_eq!((e.code, e.versions), (Code::Version, Some(vec![2])));
     assert_eq!(p.read(), None);
     let n = note(&notes);
     assert_eq!(n.update, Some(Update::ApduStudio));
@@ -2082,7 +2088,7 @@ fn over_tls_no_version_in_common_is_said_to_both_ends() {
 
 #[test]
 fn over_tls_a_new_link_of_the_same_phone_replaces_the_old() {
-    let (l, pc, phone, notes, links) = listening(Limits::V1);
+    let (l, pc, phone, notes, links) = listening(Limits::SPEC);
     let mut old = Linked::connect(l.port(), &phone, pc.fingerprint);
     old.send(HELLO);
     assert!(matches!(old.read(), Some(Pc::Hello(_))));
@@ -2110,7 +2116,7 @@ fn over_tls_a_new_link_of_the_same_phone_replaces_the_old() {
 /// The ping comes 5 s after the PC last sent, however much the phone sends meanwhile.
 #[test]
 fn over_tls_the_pc_pings_while_the_phone_keeps_sending() {
-    let (l, pc, phone, _notes, _) = listening(Limits::V1);
+    let (l, pc, phone, _notes, _) = listening(Limits::SPEC);
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(HELLO);
     assert!(matches!(p.read(), Some(Pc::Hello(_))));
@@ -2170,7 +2176,7 @@ fn over_tls_a_phone_pairs_once_the_person_accepts() {
         notes: told,
         links: links.clone(),
     };
-    let l = Listener::start_with(Bind::Loopback, 0, &pc, host, serve(), Limits::V1).unwrap();
+    let l = Listener::start_with(Bind::Loopback, 0, &pc, host, serve(), Limits::SPEC).unwrap();
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(PAIR);
     let ask = asks
@@ -2196,7 +2202,7 @@ fn over_tls_a_phone_pairs_once_the_person_accepts() {
     let Some(Pc::Paired(w)) = p.read() else {
         panic!("paired")
     };
-    assert_eq!(w.version, 1);
+    assert_eq!(w.version, 2);
     assert!(note(&notes).log.starts_with("Pixel 6 paired and linked"));
     p.send(READER);
     assert!(links.has(&phone.fingerprint));
@@ -2220,7 +2226,7 @@ fn over_tls_a_stopped_command_is_cancelled_and_ends_as_the_phone_says() {
     use crate::reader::{stall, CardLink, Disp, Error, Proto, Share};
     use std::sync::atomic::{AtomicBool, Ordering};
     let phones = Phones::default();
-    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::V1);
+    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::SPEC);
     let reader = "Phone Pixel 6 (NFC)";
     let pcsc = crate::reader::fake::FakeSystem::with_card("PC/SC Reader 0", &[0x3B, 0x00]);
     let mut s = (crate::reader::phone::opener(pcsc.raw_opener(), phones.clone()))().unwrap();
@@ -2315,7 +2321,7 @@ fn over_tls_a_stopped_command_is_cancelled_and_ends_as_the_phone_says() {
 #[test]
 fn over_tls_a_command_stopped_before_it_goes_is_never_sent() {
     let phones = Phones::default();
-    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::V1);
+    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::SPEC);
     let reader = "Phone Pixel 6 (NFC)";
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(HELLO);
@@ -2353,7 +2359,7 @@ fn over_tls_a_command_stopped_before_it_goes_is_never_sent() {
 #[test]
 fn over_tls_a_call_s_time_starts_once_its_turn_comes() {
     let phones = Phones::default();
-    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::V1);
+    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::SPEC);
     let reader = "Phone Pixel 6 (NFC)";
     let mut p = Linked::connect(l.port(), &phone, pc.fingerprint);
     p.send(HELLO);
@@ -2405,7 +2411,7 @@ fn over_tls_a_call_s_time_starts_once_its_turn_comes() {
 fn over_tls_a_command_tells_the_phone_who_sends_it_and_its_exchange_s_number() {
     use crate::reader::{Origin, Proto, Sender, Share};
     let phones = Phones::default();
-    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::V1);
+    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::SPEC);
     let reader = "Phone Pixel 6 (NFC)";
     let pcsc = crate::reader::fake::FakeSystem::with_card("PC/SC Reader 0", &[0x3B, 0x00]);
     let mut s = (crate::reader::phone::opener(pcsc.raw_opener(), phones.clone()))().unwrap();
@@ -2476,7 +2482,7 @@ fn over_tls_a_command_tells_the_phone_who_sends_it_and_its_exchange_s_number() {
 fn over_tls_a_linked_phone_is_a_reader_its_card_answers_and_a_link_s_end_fails_the_call() {
     use crate::reader::{Proto, Share};
     let phones = Phones::default();
-    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::V1);
+    let (l, pc, phone, _notes, _) = listening_with(&phones, Limits::SPEC);
     let reader = "Phone Pixel 6 (NFC)";
     let pcsc = crate::reader::fake::FakeSystem::with_card("PC/SC Reader 0", &[0x3B, 0x00]);
     let mut s = (crate::reader::phone::opener(pcsc.raw_opener(), phones.clone()))().unwrap();

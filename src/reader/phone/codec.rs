@@ -9,9 +9,9 @@
 //!
 //! A field this end doesn't know is ignored, whatever its value, and so is one that doesn't
 //! apply to the message's case (a `card` `out` with an `atr`), so that a later edition of
-//! version 1 can add optional fields (§5.1). A card's technology stays its own (`Tech`): in
-//! version 1 an NFC-F or NFC-V card is `other`, and a later version may add storage and FeliCa
-//! cards without changing this message.
+//! version 2 can add optional fields (§5.1). Version 2 alone is spoken: version 1, which served
+//! ISO-DEP cards only, was never released (§7). A card is an ISO-DEP card or a storage card, the
+//! second told by its `max_frame` (§6.1); its technology stays its own (`Tech`).
 
 use std::fmt;
 use std::io;
@@ -24,11 +24,14 @@ use super::link::{Limits, Origin};
 pub const LINE_MAX: usize = 262_144;
 
 /// The versions of the link this ApduStudio speaks (§7).
-pub const VERSIONS: &[u64] = &[1];
+pub const VERSIONS: &[u64] = &[2];
 
 /// The longest command: 65,535 bytes of data in extended form, with the header and both
 /// lengths (§6.1, §6.2).
 pub const COMMAND_MAX: usize = 65_544;
+
+/// A storage card's longest frame, `max_frame` (§6.1).
+pub const FRAME_MAX: usize = 65_514;
 
 /// The longest answer: 65,536 bytes and the status word (§6.1).
 pub const ANSWER_MAX: usize = 65_538;
@@ -186,7 +189,7 @@ pub struct Hello {
     pub app: String,
     /// The phone's model as Android gives it, as sent: clean it before it reaches a person.
     pub device: String,
-    /// The phone's limits, once it knows them (its first card that takes APDUs).
+    /// The phone's limits, once it knows them (its first ISO-DEP card).
     pub limits: Option<Limits>,
 }
 
@@ -221,22 +224,23 @@ pub enum ReaderState {
 /// A `card` message (§6.1, §8.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Card {
-    /// A card that takes APDUs (ISO-DEP), activated: of type A or B.
+    /// A card activated: an ISO-DEP card, of type A or B, or a storage card, of any type.
     In {
         card: u64,
         cause: Cause,
         tag: Tag,
         /// The ATR as the phone built it (§8.3).
         atr: Vec<u8>,
-        /// A type A card's historical bytes, all of them; None for type B.
+        /// An ISO-DEP card of type A's historical bytes, all of them; None for another card.
         historical: Option<Vec<u8>>,
         limits: Limits,
-        /// What a type B card adds to its answer to ATTRIB, when Android gives some
-        /// (`hi_layer_response`, optional); None for type A.
+        /// What an ISO-DEP card of type B adds to its answer to ATTRIB, when Android gives some
+        /// (`hi_layer_response`, optional); None for another card.
         hi_layer_response: Option<Vec<u8>>,
+        /// A storage card's longest frame (`max_frame`), whose presence says that the card is
+        /// one; None for an ISO-DEP card.
+        max_frame: Option<usize>,
     },
-    /// A card that doesn't take APDUs: no command reaches it in version 1.
-    Other { card: u64, tag: Tag },
     /// The card of that number left, or its activation ended.
     Out { card: u64 },
 }
@@ -284,10 +288,9 @@ pub enum Tech {
         application_data: [u8; 4],
         protocol_info: Vec<u8>,
     },
-    /// NFC-F, the FeliCa family (JIS X 6319-4): the PMm and the system code. `other` only in
-    /// version 1.
+    /// NFC-F, the FeliCa family (JIS X 6319-4): the PMm and the system code. A storage card.
     F { pmm: [u8; 8], system_code: [u8; 2] },
-    /// NFC-V (ISO/IEC 15693): the DSFID and the response flags. `other` only in version 1.
+    /// NFC-V (ISO/IEC 15693): the DSFID and the response flags. A storage card.
     V { dsfid: u8, response_flags: u8 },
 }
 
@@ -451,15 +454,10 @@ const READER_STATES: &[(&str, ReaderState)] = &[
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     In,
-    Other,
     Out,
 }
 
-const CARD_STATES: &[(&str, State)] = &[
-    ("in", State::In),
-    ("other", State::Other),
-    ("out", State::Out),
-];
+const CARD_STATES: &[(&str, State)] = &[("in", State::In), ("out", State::Out)];
 
 const CAUSES: &[(&str, Cause)] = &[("arrived", Cause::Arrived), ("reset", Cause::Reset)];
 
@@ -569,7 +567,7 @@ pub struct Opening {
 /// Reads `type` and `versions` of a `pair` or `hello`, and nothing else that must be right
 /// (§7): a phone of a later version may write the rest otherwise, and must still hear that no
 /// version is in common, and which side to update. None for a line that isn't a JSON object
-/// whose `type` is `pair` or `hello` with `versions` as version 1 writes them: `decode_phone`
+/// whose `type` is `pair` or `hello` with `versions` as version 2 writes them: `decode_phone`
 /// then says what is wrong.
 pub fn opening(line: &[u8]) -> Option<Opening> {
     let members = object(line).ok()?;
@@ -928,35 +926,33 @@ fn card(f: &Fields) -> Result<Card, ProtocolError> {
     let card = f.int("card", 1..=INT_MAX)?;
     Ok(match f.word("state", CARD_STATES)? {
         State::Out => Card::Out { card },
-        State::Other => Card::Other {
-            card,
-            tag: tag(f, f.word("tech", TECHS)?)?,
-        },
         State::In => {
             let letter = f.word("tech", TECHS)?;
-            if matches!(letter, Letter::F | Letter::V) {
-                return Err(f.err(
-                    "tech",
-                    "an NFC-F or NFC-V card is other in version 1, never in",
-                ));
-            }
+            // Its presence says a storage card; an NFC-F or NFC-V card is always one (§6.1).
+            let max_frame = if f.has("max_frame") || matches!(letter, Letter::F | Letter::V) {
+                Some(f.int("max_frame", 1..=FRAME_MAX as u64)? as usize)
+            } else {
+                None
+            };
+            let iso_dep = max_frame.is_none();
             Card::In {
                 card,
                 cause: f.word("cause", CAUSES)?,
                 tag: tag(f, letter)?,
                 atr: f.bytes("atr", 5..=20)?,
                 historical: match letter {
-                    Letter::A => Some(f.bytes("historical", 0..=usize::MAX)?),
+                    Letter::A if iso_dep => Some(f.bytes("historical", 0..=usize::MAX)?),
                     _ => None,
                 },
                 limits: limits(f)?,
-                // Optional; for type B only, ignored on another card (§5.1).
+                // Optional; for an ISO-DEP card of type B only, ignored on another (§5.1).
                 hi_layer_response: match letter {
-                    Letter::B if f.has("hi_layer_response") => {
+                    Letter::B if iso_dep && f.has("hi_layer_response") => {
                         Some(f.bytes("hi_layer_response", 1..=usize::MAX)?)
                     }
                     _ => None,
                 },
+                max_frame,
             }
         }
     })
@@ -1288,6 +1284,7 @@ impl Phone {
                         historical,
                         limits,
                         hi_layer_response,
+                        max_frame,
                     } => {
                         o.text("state", "in");
                         o.int("card", *card);
@@ -1301,11 +1298,9 @@ impl Phone {
                         if let Some(hi) = hi_layer_response.as_deref().filter(|h| !h.is_empty()) {
                             o.bytes("hi_layer_response", hi);
                         }
-                    }
-                    Card::Other { card, tag } => {
-                        o.text("state", "other");
-                        o.int("card", *card);
-                        o.tag(tag);
+                        if let Some(max_frame) = max_frame {
+                            o.int("max_frame", *max_frame as u64);
+                        }
                     }
                     Card::Out { card } => {
                         o.text("state", "out");

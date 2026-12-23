@@ -289,6 +289,11 @@ fn a_command_goes_to_the_card_and_class_ff_to_the_phone() {
     );
     assert_eq!(
         l.transmit(&[0xFF, 0xCA, 0x02, 0x00, 0x00], 258),
+        Ok(vec![0x6B, 0x00])
+    );
+    // An ISO-DEP card has no other class FF command (§8.4).
+    assert_eq!(
+        l.transmit(&[0xFF, 0xB0, 0x00, 0x00, 0x10], 258),
         Ok(vec![0x6A, 0x81])
     );
     // The card got only what is for it.
@@ -410,6 +415,142 @@ fn a_command_too_long_is_refused_before_it_is_sent() {
     assert_eq!(thousands(999), "999");
 }
 
+/// A storage card through a phone is a card like any other (phone link §8.1): its ATR as §8.3
+/// builds it, GET DATA answered by the phone, the other class FF commands carried out on the
+/// card (here the fake card's script), and a command longer than the phone takes for this card
+/// refused before it is sent, in §9.2's words.
+#[test]
+fn a_storage_card_is_served_through_a_phone() {
+    use super::codec::Tech;
+    let c = TypeA {
+        uid: vec![0xA1, 0x23, 0x45, 0x67, 0x89, 0xAB, 0x41, 0xF0],
+        historical: Vec::new(),
+    };
+    let reader = Simulated::reader_for(&c);
+    let read = [0xFF, 0xB0, 0x00, 0x04, 0x04];
+    reader.answer(&read, &[0x41, 0x50, 0x44, 0x55, 0x90, 0x00]);
+    let v = Tech::V {
+        dsfid: 0x00,
+        response_flags: 0x00,
+    };
+    let p = Arc::new(Simulated::new(c, reader.clone()).storage(v, 253, [0x00, 0x00]));
+    let phones = Phones::default();
+    phones.add_simulated("V", p);
+    let (mut s, _) = system(&phones);
+    let name = "Phone V (NFC)".to_string();
+    // §8.3's NFC-V example.
+    let atr = vec![
+        0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, 0x0B, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x63,
+    ];
+    let st = s.reader_states(std::slice::from_ref(&name)).unwrap();
+    assert_eq!((st[0].state, &st[0].atr), (State::PRESENT, &atr));
+    let mut l = s.connect(&name, Share::Shared, Proto::Any).unwrap();
+    let status = l.status().unwrap();
+    assert_eq!((status.protocol, status.atr), (Some(Protocol::T1), atr));
+    let send = |l: &mut Box<dyn CardLink>, apdu: &[u8]| {
+        card::transmit(l.as_mut(), apdu, 256).map(|(answer, _)| answer)
+    };
+    assert_eq!(
+        send(&mut l, &[0xFF, 0xCA, 0x00, 0x00, 0x00]).unwrap(),
+        [0xA1, 0x23, 0x45, 0x67, 0x89, 0xAB, 0x41, 0xF0, 0x90, 0x00]
+    );
+    assert_eq!(
+        send(&mut l, &[0xFF, 0xCA, 0xF6, 0x00, 0x00]).unwrap(),
+        [0x00, 0x90, 0x00]
+    );
+    assert_eq!(
+        send(&mut l, &[0xFF, 0xCA, 0x01, 0x00, 0x00]).unwrap(),
+        [0x6A, 0x81],
+        "no historical bytes"
+    );
+    assert_eq!(
+        send(&mut l, &read).unwrap(),
+        [0x41, 0x50, 0x44, 0x55, 0x90, 0x00]
+    );
+    // A command of another class: the card takes no APDU (§8.5).
+    assert_eq!(
+        send(&mut l, &[0x00, 0xB0, 0x00, 0x00, 0x04]).unwrap(),
+        [0x68, 0x00]
+    );
+    assert_eq!(
+        reader.sent_to("phone"),
+        [read.to_vec()],
+        "GET DATA and the APDU reached no card"
+    );
+    // 283 bytes at most, extended length taken.
+    let mut long = vec![0xFF, 0xD6, 0x00, 0x00, 0x00, 0x01, 0x15];
+    long.extend(vec![0xAB; 0x115]);
+    let e = send(&mut l, &long).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "This command has 284 bytes; the phone takes 283 at most for this card \
+         (SCARD_E_INVALID_PARAMETER, 0x80100004)"
+    );
+    assert_eq!(reader.sent_to("phone").len(), 1, "never sent");
+}
+
+/// The simulated phone answers class FF as the phone link's vectors `get_data` say (§8.4).
+#[test]
+fn the_simulated_phone_answers_the_get_data_vectors() {
+    use super::codec::{Tag, Tech};
+    use super::link::Facts;
+    type J = serde_json::Value;
+    let folder = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/phone-link");
+    let text = std::fs::read_to_string(folder.join("vectors.jsonl")).expect("vectors.jsonl");
+    let hex = |v: &J, key: &str| -> Vec<u8> {
+        v[key]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).expect("hex"))
+            .collect()
+    };
+    let byte = |v: &J, key: &str| hex(v, key).first().copied().unwrap_or(0);
+    let mut n = 0;
+    for line in text
+        .lines()
+        .filter(|l| l.contains(r#""vector": "get_data""#))
+    {
+        let v: J = serde_json::from_str(line).expect("a vector");
+        let tech = match v["tech"].as_str() {
+            Some("A") => Tech::A {
+                atqa: hex(&v, "atqa").try_into().unwrap_or([0x04, 0x00]),
+                sak: v.get("sak").map_or(0x20, |_| byte(&v, "sak")),
+            },
+            Some("B") => Tech::B {
+                application_data: hex(&v, "application_data").try_into().unwrap_or([0; 4]),
+                protocol_info: hex(&v, "protocol_info"),
+            },
+            Some("F") => Tech::F {
+                pmm: hex(&v, "pmm").try_into().unwrap_or([0; 8]),
+                system_code: hex(&v, "system_code").try_into().unwrap_or([0; 2]),
+            },
+            Some("V") => Tech::V {
+                dsfid: byte(&v, "dsfid"),
+                response_flags: byte(&v, "response_flags"),
+            },
+            _ => panic!("{line}"),
+        };
+        let facts = Facts {
+            tag: Tag {
+                uid: hex(&v, "uid"),
+                tech,
+                storage_classes: Vec::new(),
+            },
+            historical: v.get("historical").map(|_| hex(&v, "historical")),
+            hi_layer_response: v
+                .get("hi_layer_response")
+                .map(|_| hex(&v, "hi_layer_response")),
+        };
+        let iso_dep = v["iso_dep"].as_bool().unwrap_or(true);
+        let got = simulated::reader_answer(&facts, iso_dep, &hex(&v, "apdu"));
+        assert_eq!(got, Some(hex(&v, "answer")), "{line}");
+        n += 1;
+    }
+    assert!(n >= 67, "{n} vectors");
+}
+
 /// The person at the phone stops the link: the reader is no longer available, said so.
 #[test]
 fn the_link_ended_on_the_phone_is_said() {
@@ -470,7 +611,9 @@ fn direct_reaches_the_phone_and_escape_commands_are_refused() {
     );
 }
 
-/// A phone's command that doesn't come back is given up as a PC/SC reader's (`stall`).
+/// A phone's command that doesn't come back is given up as a PC/SC reader's (`stall`). It is
+/// stopped once the card holds it: stopped before, the phone drops it, and the call ends at
+/// once (`a_stopped_command_on_the_demo_phone_never_reaches_the_card`).
 #[test]
 fn a_phone_that_doesnt_answer_stalls_as_a_reader() {
     let phones = Phones::default();
@@ -481,7 +624,8 @@ fn a_phone_that_doesnt_answer_stalls_as_a_reader() {
     let mut l = s
         .connect("Phone Demo (NFC)", Share::Shared, Proto::Any)
         .unwrap();
-    let r = stall::stop_when(stall::once_sent(), || l.transmit(&SELECT, 258));
+    let card = reader.clone();
+    let r = stall::stop_when(move || card.holding() > 0, || l.transmit(&SELECT, 258));
     assert_eq!(r, Err(stall::STALLED));
     assert_eq!(s.stalls().len(), 1);
     assert_eq!(s.stalls()[0].reader, "Phone Demo (NFC)");
@@ -688,13 +832,12 @@ impl PhoneLink for Fails {
             reader: Some(link::Reader::Ready),
             card: Some(Activation {
                 number: 1041,
-                kind: Kind::Apdu {
-                    atr: vec![0x3B, 0x80, 0x80, 0x01, 0x01],
-                    limits: Limits {
-                        max_command: 261,
-                        extended: false,
-                    },
+                atr: vec![0x3B, 0x80, 0x80, 0x01, 0x01],
+                limits: Limits {
+                    max_command: 261,
+                    extended: false,
                 },
+                max_frame: None,
                 uid: vec![0x08, 0xA1, 0x23, 0x45],
                 facts: None,
             }),
@@ -799,12 +942,18 @@ fn a_phone_reader_s_state_and_what_connecting_gives() {
     phones.add_simulated("Pixel 6", shows.clone());
     let (mut s, _) = system(&phones);
     let name = "Phone Pixel 6 (NFC)".to_string();
-    let set = |reader: Option<link::Reader>, card: Option<Kind>| {
+    // A card with this ATR, and the longest frame a storage card's class sends it.
+    let set = |reader: Option<link::Reader>, card: Option<(Vec<u8>, Option<usize>)>| {
         *shows.0.lock().unwrap() = View {
             reader,
-            card: card.map(|kind| Activation {
+            card: card.map(|(atr, max_frame)| Activation {
                 number: 1041,
-                kind,
+                atr,
+                limits: Limits {
+                    max_command: max_frame.map_or(261, |f| f + 30),
+                    extended: max_frame.is_some(),
+                },
+                max_frame,
                 uid: vec![0x08, 0xA1, 0x23, 0x45],
                 facts: None,
             }),
@@ -850,29 +999,15 @@ fn a_phone_reader_s_state_and_what_connecting_gives() {
         Some(Error::NoSmartcard),
         Some("No card is on the phone: lay one on it, then Reconnect."),
     );
-    set(
-        Some(link::Reader::Ready),
-        Some(Kind::Other { tech: "NFC-V" }),
-    );
-    gives(
-        State::PRESENT | State::MUTE,
-        Some(Error::UnsupportedCard),
-        Some(
-            "This NFC-V card doesn't take APDUs: this version of the phone link takes ISO-DEP \
-             cards only, and ApduStudio can't use it through a phone.",
-        ),
-    );
+    // A storage card is a card like any other (§8.1): present, with its ATR, over T=1.
+    let nfc_v = vec![
+        0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, 0x0B, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x63,
+    ];
+    set(Some(link::Reader::Ready), Some((nfc_v.clone(), Some(253))));
+    gives(State::PRESENT, None, None);
     let atr = vec![0x3B, 0x80, 0x80, 0x01, 0x01];
-    set(
-        Some(link::Reader::Ready),
-        Some(Kind::Apdu {
-            atr: atr.clone(),
-            limits: Limits {
-                max_command: 261,
-                extended: false,
-            },
-        }),
-    );
+    set(Some(link::Reader::Ready), Some((atr.clone(), None)));
     gives(State::PRESENT, None, None);
     let st = s.reader_states(std::slice::from_ref(&name)).unwrap();
     assert_eq!(st[0].atr, atr, "with the ATR as the phone gave it");
@@ -891,14 +1026,15 @@ fn a_phone_reader_s_state_and_what_connecting_gives() {
     // The card activated again: the connection is bound to the activation before.
     set(
         Some(link::Reader::Ready),
-        Some(Kind::Apdu {
-            atr: vec![0x3B, 0x80, 0x80, 0x01, 0x01],
-            limits: Limits {
-                max_command: 261,
-                extended: false,
-            },
-        }),
+        Some((vec![0x3B, 0x80, 0x80, 0x01, 0x01], None)),
     );
     shows.0.lock().unwrap().card.as_mut().unwrap().number = 1042;
     assert_eq!(l.status().err(), Some(Error::RemovedCard));
+    // The storage card's state and connection: its ATR, T=1.
+    set(Some(link::Reader::Ready), Some((nfc_v.clone(), Some(253))));
+    let st = s.reader_states(std::slice::from_ref(&name)).unwrap();
+    assert_eq!((st[0].state, &st[0].atr), (State::PRESENT, &nfc_v));
+    let l = s.connect(&name, Share::Shared, Proto::Any).unwrap();
+    let status = l.status().unwrap();
+    assert_eq!((status.protocol, status.atr), (Some(Protocol::T1), nfc_v));
 }

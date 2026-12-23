@@ -27,7 +27,7 @@ class LinkSessionTest {
     private val store = MemoryPcStore()
     private val nfc = FakeNfc()
     private val card = FieldCard.typeA()
-    private val info = PcInfo(1, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20"))
+    private val info = PcInfo(2, "1.5.0", "DESKTOP-1", 7816, listOf("192.168.1.20"))
     private val pc = KeptPc(PhoneLinkFiles.fingerprint("pc-cert.pem"), "DESKTOP-1", 7816, listOf("192.168.1.20"), WALL, null)
 
     private val select = "00 A4 04 00 06 F0 41 50 44 55 01 00"
@@ -201,7 +201,7 @@ class LinkSessionTest {
     @Test
     fun noVersionInCommonClearsTheExchanges() = runTest {
         val (phone, connection) = withAnExchange()
-        connection.pc(ErrorMessage(ErrorCode.VERSION, "x", listOf(2)))
+        connection.pc(ErrorMessage(ErrorCode.VERSION, "x", listOf(3)))
         runCurrent()
         phone.endedForGood(Told.Case.UPDATE_APP)
     }
