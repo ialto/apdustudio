@@ -688,6 +688,16 @@ client introduces itself (Claude Code, antigravity-client, Codex...).
 | `exchanges` | The session's exchanges, from a given number |
 | `reference` | The JavaScript API's declarations (`apdustudio.d.ts`), all or one module's, for an agent that can't read the web or run `init` |
 
+Each answer comes as text, and, but for `disconnect`, `reference`, an error and a `.apdu`
+script's `describe`, as a structured part (`structuredContent`) that holds as much: some
+clients give the agent that part alone. There, `run` and `eval` give their JSON lines as
+objects (`lines`) and what the script wrote on its error output (`errors`), `send` the
+follow-up's exchanges (`legs`) and the command and answer decoded (`decoded`), `connect` the
+share mode, the protocol and the ATR decoded, `readers` the libraries' reading commands, the
+person's `--allow` and a busy reader's unanswered command; the words the text adds (a
+connection made on the way, a time limit passed, a command a reader hasn't answered, the
+window open or closed) are in `notes`.
+
 **Task prompts.** Four prompts start a task with its method: `explore_card` (find what a card
 holds, with reading commands, and report it in a table), `write_library` (a JavaScript library
 and a decoder for a card, tried on it, with a test script), `test_script` (a session's
@@ -706,7 +716,9 @@ a card), a call that needs the card is answered at once that it didn't start, an
 their run or command goes on, it waits up to 5 seconds, then is answered the same. The
 exchanges say so, and the agent calls again later. `readers`, `exchanges`, `describe` and
 `reference` go meanwhile; About and the Phones dialog don't hold a call, and a phone that asks
-to pair holds it as a question does.
+to pair holds it as a question does. Minimized, the window serves the agents all the same: when
+a command waits for the person's answer, or a phone asks to pair, its taskbar button flashes
+until they come to it, and the window stays where it is.
 
 **Reading only, by default.** Commands that read go at once: SELECT, READ BINARY, READ RECORD,
 GET DATA, GET CHALLENGE and GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET
@@ -730,8 +742,11 @@ the same approval, and an agent reaches phones through the window only.
 
 Test cards only: the commands, the answers and what a script prints (keys included) reach the
 agent's model. `run` stops after 300 seconds, `eval` and `send` after 60, unless their
-`timeout` says otherwise. The agent's scripts ask no question: `params` gives the values, the
-defaults the rest.
+`timeout` says otherwise. That limit is the card's: the time the person takes to answer an
+approval in the window doesn't count. An approval waits for them 10 minutes at most, then goes:
+nothing is sent, and the agent reads why and to call again once they are there. Whatever
+happens, a command of a call that stopped or passed its time limit never goes, approved or not.
+The agent's scripts ask no question: `params` gives the values, the defaults the rest.
 
 **A reader that doesn't answer** holds no call. A card may keep its reader waiting, and a reader
 may stop answering, until the card is taken out; PC/SC documents no way to end that wait. When the

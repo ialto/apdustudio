@@ -440,3 +440,61 @@ fn the_example_library_declares_its_reading_command() {
         )
         .is_some());
 }
+
+/// The time a call's clock is stopped (an approval shows) doesn't count in its time limit, and
+/// pauses nest.
+#[test]
+fn a_call_s_clock_stops_while_paused() {
+    let c = Cancel::default();
+    let _watchdog = c.after(Duration::from_millis(200));
+    let p = c.pause();
+    let inner = c.pause();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(inner);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!c.cancelled(), "paused: the time doesn't count");
+    drop(p);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !c.cancelled(),
+        "the time out of the pauses is under the limit"
+    );
+    let end = Instant::now() + Duration::from_secs(5);
+    while !c.timed_out() {
+        assert!(Instant::now() < end, "the clock went again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(c.cancelled());
+}
+
+/// A note goes to the text and, in the same place, to the structured part's notes: a client
+/// that gives the agent that part alone tells it too. A reply without one keeps it in its text.
+#[test]
+fn a_note_goes_to_the_text_and_the_structured_part_alike() {
+    let mut r = Reply {
+        text: "the answer".into(),
+        data: Some(json!({ "sw": "9000" })),
+        error: false,
+    };
+    r.note("(the window is open)", true);
+    r.note("a late answer", false);
+    r.note("another", false);
+    assert_eq!(
+        r.text,
+        "(the window is open)\nthe answer\n\na late answer\n\nanother"
+    );
+    assert_eq!(
+        r.data,
+        Some(json!({
+            "sw": "9000",
+            "notes": ["(the window is open)", "a late answer", "another"],
+        }))
+    );
+    let json = r.to_json();
+    assert_eq!(json["structuredContent"]["notes"][1], "a late answer");
+
+    let mut r = Reply::error("refused");
+    r.note("a late answer", false);
+    assert_eq!(r.text, "refused\n\na late answer");
+    assert!(r.data.is_none());
+}

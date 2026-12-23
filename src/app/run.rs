@@ -171,7 +171,7 @@ impl ApduStudio {
     /// button) ends the run, after the command on its way if any: given up half a second
     /// later if the reader doesn't answer it (`reader::stall`).
     pub(super) fn step_run(&mut self, stop: bool) {
-        let end = Instant::now() + self.opts.run_share;
+        let end = Instant::now() + self.run_share(self.opts.run_share);
         self.step_run_once(stop);
         while self.running && !self.stop_requested {
             let left = end.saturating_duration_since(Instant::now());

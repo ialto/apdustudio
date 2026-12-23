@@ -22,6 +22,9 @@
 //! calls answer at once that the reader is busy (`STALLED`), a new connection to that reader
 //! is refused, and the service's other calls go through a new context. Once the reader
 //! answers, the connection works again, and the answer is kept to be told (`answered_late`).
+//!
+//! A command or an escape command of a call already stopped doesn't go (`UNSENT`): an agent's
+//! command the person approved after its call ended, say.
 
 use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
@@ -40,6 +43,14 @@ use super::{
 /// hasn't answered a command ApduStudio stopped waiting for. ApduStudio never calls
 /// SCardCancel, so the service never gives this code itself (`card::error_text`).
 pub const STALLED: Error = Error::Cancelled;
+
+/// What a command or an escape command gives when its call was stopped before it went: the
+/// code a phone gives a command stopped before it reached the card. Its words are `UNSENT_TEXT`.
+pub const UNSENT: Error = Error::Cancelled;
+
+/// Why a command didn't go (`UNSENT`).
+pub const UNSENT_TEXT: &str =
+    "Not sent: the call was stopped, or passed its time limit, before the command went";
 
 /// How often a wait looks whether its call was stopped.
 const POLL: Duration = Duration::from_millis(20);
@@ -93,6 +104,14 @@ pub fn stop_when<T>(stopped: impl Fn() -> bool + 'static, f: impl FnOnce() -> T)
     }
     let _scope = Scope;
     f()
+}
+
+/// For tests: a stop raised as the command goes, as one that comes while the reader holds it.
+/// It isn't raised yet when the command is about to go (`may_send`), and is from then on.
+#[cfg(test)]
+pub fn once_sent() -> impl Fn() -> bool + 'static {
+    let looked = Cell::new(false);
+    move || looked.replace(true)
 }
 
 /// Whether the call this thread serves is stopped.
@@ -286,6 +305,8 @@ struct Connection {
     thread: Option<JoinHandle<()>>,
     /// The call ApduStudio stopped waiting for, while the reader hasn't answered it.
     stalled: Cell<Option<u64>>,
+    /// The last command didn't go: its call was stopped before (`UNSENT`).
+    unsent: Cell<bool>,
     direct: bool,
     /// What stops a call in flight, for a link that can be told to: its calls stall only once
     /// past the time it gives them.
@@ -337,6 +358,7 @@ impl Connection {
             jobs: Some(jobs),
             thread: Some(thread),
             stalled: Cell::new(None),
+            unsent: Cell::new(false),
             direct,
             stopper,
             sender: None,
@@ -344,6 +366,19 @@ impl Connection {
             context,
             shared,
         })
+    }
+
+    /// Whether a command may go: Err while the reader is busy (`STALLED`), or when the call
+    /// this thread serves was stopped (`UNSENT`). Looked at just before the command is handed
+    /// to the connection's thread.
+    fn may_send(&self) -> Result<(), Error> {
+        self.unsent.set(false);
+        self.ready()?;
+        if stopped() {
+            self.unsent.set(true);
+            return Err(UNSENT);
+        }
+        Ok(())
     }
 
     /// Err while the reader hasn't answered the call ApduStudio stopped waiting for.
@@ -495,6 +530,7 @@ impl CardLink for Connection {
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
         let cmd = apdu.to_vec();
         let sender = self.sender;
+        self.may_send()?;
         self.call(
             || command_text(apdu),
             bytes,
@@ -513,6 +549,7 @@ impl CardLink for Connection {
 
     fn control(&mut self, code: u32, data: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
         let data = data.to_vec();
+        self.may_send()?;
         self.call(
             || format!("the escape command (control code 0x{code:X})"),
             bytes,
@@ -559,6 +596,9 @@ impl CardLink for Connection {
     }
 
     fn explain(&self, e: Error) -> Option<String> {
+        if e == UNSENT && self.unsent.get() {
+            return Some(UNSENT_TEXT.into());
+        }
         self.call(
             || "the error's words".into(),
             nothing,
@@ -628,6 +668,31 @@ mod tests {
         assert!(l.disconnect(Disp::Reset).is_ok());
         assert_eq!(f.sent().last(), Some(&Sent::Disconnect(Disp::Reset)));
         assert!(s.stalls().is_empty() && s.answered_late().is_empty());
+    }
+
+    /// A call already stopped sends nothing: a command or an escape command the person approved
+    /// after an agent's call ended or passed its time limit doesn't go, and says why. The
+    /// connection goes on for the next call.
+    #[test]
+    fn a_stopped_call_s_command_does_not_go() {
+        let f = FakeSystem::with_card("R", &[0x3B, 0x00]);
+        f.answer(&READ, &[0x90, 0x00]);
+        let mut s = (f.opener())().expect("the service");
+        let mut l = s.connect("R", Share::Shared, Proto::Any).expect("a card");
+        let before = f.sent().len();
+        let (stop, stopped) = flag();
+        stop.store(true, Ordering::Relaxed);
+        let (sent, escape, words) = stop_when(stopped, || {
+            let sent = l.transmit(&READ, 256);
+            let words = sent.as_ref().err().and_then(|e| l.explain(*e));
+            (sent, l.control(0x0031_3520, &[0x01], 256), words)
+        });
+        assert_eq!(sent, Err(UNSENT));
+        assert_eq!(escape, Err(UNSENT));
+        assert_eq!(words.as_deref(), Some(UNSENT_TEXT));
+        assert!(f.sent()[before..].is_empty(), "sent: {:?}", f.sent());
+        assert!(l.stall().is_none() && s.stalls().is_empty());
+        assert_eq!(l.transmit(&READ, 256), Ok(vec![0x90, 0x00]));
     }
 
     /// A stopped call stops waiting; the connection is busy until the reader answers, then
@@ -706,7 +771,7 @@ mod tests {
         f.state.lock().unwrap().delay = Duration::from_millis(150);
         let mut s = (f.opener())().expect("the service");
         let mut l = s.connect("R", Share::Shared, Proto::Any).expect("a card");
-        let r = stop_when(|| true, || l.transmit(&READ, 256));
+        let r = stop_when(once_sent(), || l.transmit(&READ, 256));
         assert_eq!(r, Ok(vec![0x90, 0x00]));
         assert!(l.stall().is_none());
     }
@@ -719,7 +784,10 @@ mod tests {
         f.hang_on(&READ);
         let mut s = (f.opener())().expect("the service");
         let mut l = s.connect("R", Share::Shared, Proto::Any).expect("a card");
-        assert_eq!(stop_when(|| true, || l.transmit(&READ, 256)), Err(STALLED));
+        assert_eq!(
+            stop_when(once_sent(), || l.transmit(&READ, 256)),
+            Err(STALLED)
+        );
         let Err((l, e)) = l.disconnect(Disp::Leave) else {
             panic!("a stalled connection can't disconnect");
         };

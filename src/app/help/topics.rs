@@ -429,7 +429,9 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                CLI, VS Code, Claude Desktop."),
             P("While this window is open, the agent works here, with its connection, library \
                folders and decoders: its calls and their exchanges show in the exchanges, the \
-               status bar names it, and Esc or Stop stops its call. You come first: while the \
+               status bar names it, and Esc or Stop stops its call. Minimized, the window \
+               serves it all the same: a command that waits for your answer flashes its \
+               taskbar button, and the window stays where it is. You come first: while the \
                window waits for your answer (a script's form or question, a wait for a card), \
                an agent's call that needs the card is told at once that it didn't start; while \
                your run or command goes on, it waits up to 5 s, then is told the same. Its \
@@ -444,7 +446,9 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                CCID escape) waits for your answer, which names the reader: Send, Allow for the \
                session (its CLA and INS, to that card in that reader, until ApduStudio closes \
                or the card is taken out), or Refuse. A .apdu script is asked once, before \
-               it runs."),
+               it runs. The time you take to answer doesn't count in the agent's time limit, \
+               which is the card's; an approval waits 10 minutes at most, then goes, and \
+               nothing is sent."),
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
                commands only, unless --allow \"80 60\" (the commands of a pattern) or \
                --dangerously-allow-all-commands (every one: the agent is told that nothing \

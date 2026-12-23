@@ -882,6 +882,8 @@ pub mod fake {
         pub default_answer: Vec<u8>,
         /// How long each APDU takes to answer (a slow card).
         pub delay: Duration,
+        /// How many APDUs reached the reader, answered or not yet (`sent` holds the answered).
+        pub begun: usize,
         /// APDUs the fake panics on, as a driver's bug would.
         pub panics: Vec<Vec<u8>>,
         /// APDUs the reader doesn't answer until `release` (`hang_on`).
@@ -1080,6 +1082,14 @@ pub mod fake {
                 r.card = card;
                 r.inserted += 1;
             }
+        }
+
+        /// How many APDUs reached the reader, those it hasn't answered yet included.
+        pub fn begun(&self) -> usize {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .begun
         }
 
         pub fn sent(&self) -> Vec<Sent> {
@@ -1346,11 +1356,12 @@ pub mod fake {
             self.same_card()?;
             self.system.failing(Op::Transmit)?;
             let (delay, panics, hangs, released) = {
-                let s = self
+                let mut s = self
                     .system
                     .state
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
+                s.begun += 1;
                 (
                     s.delay,
                     s.panics.iter().any(|a| a == apdu),

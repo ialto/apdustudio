@@ -617,6 +617,11 @@ The whole design, with these differences.
   within the link's own deadline (`docs/phone-link.md`, §9.4), then half a second more, before
   it gives up as for PC/SC. Not covered yet: a connect or a reader list that PC/SC doesn't
   answer.
+- A command of a call already stopped never goes: the connection looks at the call's stop just
+  before it hands the command to its thread, and answers `Not sent` (`reader::stall::UNSENT`),
+  on every reader alike. An agent's call stops its clock while the person reads its approval
+  (`Cancel::pause`): its time limit is the card's. The approval has a bound of its own, 10
+  minutes (`APPROVAL_WAIT`), after which the window withdraws it and the agent is told why.
 - The end of the standard input cancels nothing: the calls already read are served, then the
   server exits. A client may write its requests and close its input (`printf ... |
   apdustudio-cli mcp`, a test bench), and MCP's own shutdown closes the input first, then stops

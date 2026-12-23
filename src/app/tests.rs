@@ -96,6 +96,15 @@ fn last_reply(a: &ApduStudio) -> Option<(Result<Vec<u8>, String>, Verdict)> {
     }
 }
 
+/// Waits until `n` commands reached the reader, answered or not: the last is on its way.
+fn on_its_way(f: &FakeSystem, n: usize) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while f.begun() < n {
+        assert!(Instant::now() < end, "the command never reached the reader");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn transmits(f: &FakeSystem) -> usize {
     f.sent()
         .iter()
@@ -1148,7 +1157,7 @@ fn escape_during_a_slow_command_stops_after_it() {
     a.start_run();
     a.settle();
     a.step_run(false);
-    assert!(a.worker.busy(), "the first command is on its way");
+    on_its_way(&f, 1);
     a.step_run(true);
     assert!(a.running, "the run waits for the command on its way");
     a.settle();
@@ -2470,6 +2479,174 @@ fn closing_with_unsaved_changes_asks_first_even_behind_a_dialog() {
     // Asked once, however many times the person clicks.
     frame_closing(&mut a);
     assert_eq!(a.dialogs.len(), 2);
+}
+
+// ------------------------------------------------------- a window that doesn't show
+
+/// One pass as eframe runs it for a window that doesn't show when `minimized`: `App::logic`
+/// alone, no frame. What the window asks of its viewport. `closing`: the person closes it (from
+/// the taskbar, when minimized).
+fn unseen_pass(
+    a: &mut ApduStudio,
+    ctx: &egui::Context,
+    minimized: bool,
+    closing: bool,
+) -> Vec<egui::ViewportCommand> {
+    let mut input = egui::RawInput::default();
+    let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    info.minimized = Some(minimized);
+    info.occluded = Some(false);
+    if closing {
+        info.events.push(egui::ViewportEvent::Close);
+    }
+    let out = ctx.run_logic(&input, |ctx| a.unseen(ctx));
+    out.viewport_commands.into_values().flatten().collect()
+}
+
+/// Passes of a minimized window until the agent's call is answered: its answer, and what the
+/// window asked of its viewport meanwhile.
+fn unseen_reply(
+    a: &mut ApduStudio,
+    ctx: &egui::Context,
+    rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+) -> (crate::mcp::Reply, Vec<egui::ViewportCommand>) {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut commands = Vec::new();
+    loop {
+        commands.extend(unseen_pass(a, ctx, true, false));
+        if let Ok(v) = rx.try_recv() {
+            return (crate::mcp::Reply::from_json(&v), commands);
+        }
+        assert!(Instant::now() < end, "never answered: {}", a.status);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+const FLASH: egui::ViewportCommand =
+    egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational);
+
+/// eframe draws no frame for a minimized window: an agent's call waited until the person opened
+/// it again. It is answered all the same; a pass of a window that shows leaves it to the frame
+/// that follows.
+#[test]
+fn a_minimized_window_answers_the_agents() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let ctx = egui::Context::default();
+    let rx = a.agent_test_call("exchanges", serde_json::json!({}));
+    unseen_pass(&mut a, &ctx, false, false);
+    assert!(
+        rx.try_recv().is_err(),
+        "a window that shows answers in its frame"
+    );
+    let (r, _) = unseen_reply(&mut a, &ctx, &rx);
+    assert!(!r.error, "{}", r.text);
+    let read = [0x00, 0xB0, 0x00, 0x00, 0x04];
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": "00 B0 00 00 04" }));
+    let (r, commands) = unseen_reply(&mut a, &ctx, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        f.sent().contains(&Sent::Transmit(read.to_vec())),
+        "{:?}",
+        f.sent()
+    );
+    assert!(
+        commands.is_empty(),
+        "a reading call asks nothing: {commands:?}"
+    );
+}
+
+/// An approval asked in a minimized window flashes its taskbar button, once, and the window
+/// stays down; the flashing stops when the agent gives up.
+#[test]
+fn a_minimized_window_flashes_for_an_approval_and_stays_down() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let ctx = egui::Context::default();
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut commands = Vec::new();
+    while !a.dialogs.front().is_some_and(|d| d.is_agent()) {
+        assert!(Instant::now() < end, "no approval asked: {}", a.status);
+        commands.extend(unseen_pass(&mut a, &ctx, true, false));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(commands, [FLASH]);
+    assert!(
+        unseen_pass(&mut a, &ctx, true, false).is_empty(),
+        "one flash for one question"
+    );
+    a.agent_test_cancel();
+    let (r, commands) = unseen_reply(&mut a, &ctx, &rx);
+    assert!(r.error, "{}", r.text);
+    assert_eq!(
+        commands,
+        [egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Reset
+        )]
+    );
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+}
+
+/// A run goes on in a minimized window, to its end, at the pace of a window that shows.
+#[test]
+fn a_run_goes_on_in_a_minimized_window() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let ctx = egui::Context::default();
+    a.scenario = script(&"card: 00 84 00 00 08\n".repeat(30));
+    a.start_run();
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut passes = 0;
+    while a.running {
+        assert!(Instant::now() < end, "the run never ended: {}", a.status);
+        unseen_pass(&mut a, &ctx, true, false);
+        passes += 1;
+    }
+    assert_eq!(transmits(&f), 30);
+    // A hidden window's passes come every tenth of a second: each takes as long for the run
+    // (`HIDDEN_SHARE`), where a shown window's frame takes a few milliseconds.
+    assert!(passes <= 10, "{passes} passes for 30 commands");
+}
+
+/// Closed from the taskbar while minimized, a window with unsaved changes asked nothing: eframe
+/// closed it. It opens now to ask; with nothing to ask, it closes.
+#[test]
+fn closing_a_minimized_window_with_unsaved_changes_opens_it_to_ask() {
+    let f = FakeSystem::default();
+    let ctx = egui::Context::default();
+    let mut a = app_with(&f);
+    a.scenario = script("card: 00 84 00 00 08\n");
+    a.scenario_modified = true;
+    let commands = unseen_pass(&mut a, &ctx, true, true);
+    for c in [
+        egui::ViewportCommand::CancelClose,
+        egui::ViewportCommand::Minimized(false),
+    ] {
+        assert!(commands.contains(&c), "{c:?} in {commands:?}");
+    }
+    assert!(matches!(
+        a.dialogs.front(),
+        Some(Dialog::Confirm {
+            what: dialogs::Confirm::QuitDiscarding,
+            ..
+        })
+    ));
+
+    let mut a = app_with(&f);
+    let mut closed = false;
+    for i in 0..200 {
+        if unseen_pass(&mut a, &ctx, true, i == 0).contains(&egui::ViewportCommand::Close) {
+            closed = true;
+            break;
+        }
+        a.settle();
+    }
+    assert!(closed, "the window closes");
+    assert!(a.dialogs.is_empty());
 }
 
 #[test]
@@ -4052,12 +4229,12 @@ fn stop_at_once(f: &FakeSystem, before: impl FnOnce(&mut ApduStudio)) -> ApduStu
 }
 
 /// A stop's reason holds for the command it gave up, however late the reader thread gets to
-/// it: a command the reader thread starts after the stop was given up all the same, and a look
-/// sent before the command, answered after the stop, saw no stall yet. A JavaScript run gives
-/// its wait up once, where a `.apdu` run gives it up again each frame until it ends.
+/// it: a command the reader thread gets to after the stop doesn't go at all, and a look sent
+/// before the command, answered after the stop, saw no stall yet. A JavaScript run gives its
+/// wait up once, where a `.apdu` run gives it up again each frame until it ends.
 #[test]
 fn a_stop_s_reason_holds_for_the_command_it_gave_up_however_late_it_starts() {
-    // The reader thread busy a moment: the command starts after the stop.
+    // The reader thread busy a moment: the command would start after the stop, and doesn't.
     let f = hanging_reader();
     let a = stop_at_once(&f, |a| {
         a.worker.call_quiet(
@@ -4065,8 +4242,10 @@ fn a_stop_s_reason_holds_for_the_command_it_gave_up_however_late_it_starts() {
             |_: &mut ApduStudio, _| {},
         );
     });
-    stall_told(&a, "when the run was stopped");
-    f.release();
+    assert_eq!(f.begun(), 0, "nothing reached the reader: {:?}", f.sent());
+    let m = messages(&a);
+    assert!(!m.iter().any(|m| m.contains("hasn't answered")), "{m:?}");
+    assert!(a.stalls.is_empty(), "no stall");
 
     // The look the run takes before its command, its answer applied after the stop: it ran
     // before the stall, and the next look tells it.
@@ -4260,6 +4439,7 @@ fn an_agent_s_stall_after_the_person_s_esc_is_the_agent_s() {
     let mut a = connected(&f);
     a.command_text = "00 84 00 00 08".into();
     a.do_transmit();
+    on_its_way(&f, 1);
     a.give_up_waiting("when Esc was pressed");
     a.settle();
     assert_eq!(
@@ -4455,6 +4635,120 @@ fn an_approval_the_person_stops_says_who() {
     assert_eq!(a.status, "Test Agent's send stopped.");
 }
 
+/// The person's time to read an approval doesn't count in the call's time limit, which is the
+/// card's: the approval stays while they read, and the command goes once they approve. (`send`
+/// asks before its clock starts; `eval` and `run` ask on the way.)
+#[test]
+fn an_approval_stops_the_clock_of_the_call_s_time_limit() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "eval",
+        serde_json::json!({
+            "code": "reader().send('00 20 00 80 08 31 32 33 34 35 36 37 38').sw",
+            "timeout": 0.5
+        }),
+    );
+    approval_asked(&mut a);
+    let end = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < end {
+        a.pump();
+        a.serve_agents();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(rx.try_recv().is_err(), "the call goes on");
+    assert!(
+        a.dialogs.front().is_some_and(|d| d.is_agent()),
+        "the approval still shows"
+    );
+    approve(&mut a, true, false);
+    let r = agent_reply(&mut a, &rx);
+    assert!(!r.error, "{}", r.text);
+    assert!(!r.text.contains("time limit"), "{}", r.text);
+    assert_eq!(transmits(&f), 1, "the command went");
+}
+
+/// An approval the person doesn't answer goes after `APPROVAL_WAIT`: nothing is sent, the agent
+/// reads why and what to do, and the exchanges say it.
+#[test]
+fn an_approval_nobody_answers_goes_after_ten_minutes_and_sends_nothing() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    approval_asked(&mut a);
+    a.agent_test_age_approvals(super::agent::APPROVAL_WAIT - Duration::from_secs(5));
+    a.serve_agents();
+    assert!(a.dialogs.front().is_some_and(|d| d.is_agent()), "not yet");
+    a.agent_test_age_approvals(Duration::from_secs(5));
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text.contains(
+            "ApduStudio didn't send 00 20 00 80 08 31 32 33 34 35 36 37 38, VERIFY (00 20): the \
+             person didn't answer its approval in ApduStudio's window in 10 minutes. Call again \
+             once they are there to approve it."
+        ),
+        "{}",
+        r.text
+    );
+    assert!(!a.dialogs.iter().any(|d| d.is_agent()), "the approval went");
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+    let warnings = a.transcript.notes(Level::Warning);
+    assert!(
+        warnings.iter().any(|w| w.starts_with(
+            "Withdrawn after 10 minutes without an answer, for Test Agent: 00 20 00 80 08"
+        ) && w.ends_with("Nothing was sent.")),
+        "{warnings:?}"
+    );
+}
+
+/// Whatever happens, a command of a call already stopped doesn't go: one the person approves
+/// after the call ended, say.
+#[test]
+fn a_command_approved_after_its_call_stopped_does_not_go() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    let ap = asked_approval(&mut a);
+    a.agent_test_time_out();
+    a.agent_answered(ap, true, false);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(r.text.contains("Not sent"), "{}", r.text);
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+}
+
+/// An approval of a call already stopped goes at once: its time limit came as it was asked,
+/// before the approval stopped its clock. Nothing is sent, and the agent reads why.
+#[test]
+fn an_approval_of_a_call_already_stopped_goes_at_once() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let rx = a.agent_test_call(
+        "send",
+        serde_json::json!({ "command": "00 20 00 80 08 31 32 33 34 35 36 37 38" }),
+    );
+    approval_asked(&mut a);
+    a.agent_test_time_out();
+    a.serve_agents();
+    assert!(!a.dialogs.iter().any(|d| d.is_agent()), "the approval went");
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("the call passed its time limit before the person answered"),
+        "{}",
+        r.text
+    );
+    assert_eq!(transmits(&f), 0, "nothing went to the card");
+}
+
 #[test]
 fn esc_stops_the_agent_s_call() {
     let f = FakeSystem::with_card(READER, &ATR);
@@ -4524,6 +4818,15 @@ fn apdustudio_cli_mcp_attaches_to_the_window_through_the_channel() {
         r.text.contains("< 01 02 03 04 05 06 07 08 90 00"),
         "{}",
         r.text
+    );
+    // Through the window, the structured part comes whole, the note in front.
+    let d = r.data.as_ref().expect("a structured part");
+    assert_eq!(d["response"], "01 02 03 04 05 06 07 08 90 00");
+    assert!(
+        d["notes"][0]
+            .as_str()
+            .is_some_and(|n| n.starts_with("(ApduStudio's window is open")),
+        "{d}"
     );
     assert_eq!(a.agent.client.as_deref(), Some("Claude Code"));
     assert!(a

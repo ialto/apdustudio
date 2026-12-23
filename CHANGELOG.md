@@ -76,6 +76,38 @@ major number.
 
 ### Fixed
 
+- An agent's client that gives the agent a tool's structured part alone (`structuredContent`),
+  when there is one, hid most of what ApduStudio answered: `run` gave there only its exit code,
+  not its exchanges, messages, checks and summary, nor the script's error; `eval` only its
+  value; `send` neither the follow-up of 61xx and 6Cxx, nor the decoding, nor why no answer
+  came; `connect` neither the protocol nor the ATR decoded. The structured part now holds what
+  the text says, the lines as objects (`lines`), and the words the text adds in `notes`: a
+  connection made on the way, a time limit passed, a command a reader hasn't answered, the
+  window open or closed. The text doesn't change. The README says what each tool gives there.
+- A minimized window served no agent: a call waited, without an answer, until the window was
+  opened again (26 minutes for an `exchanges`, once). eframe draws nothing for a window that
+  doesn't show, and the window did all its work as it drew. That work goes on now whether the
+  window shows or not, within about a tenth of a second (eframe's pace for a hidden window): the
+  agents' calls, the phones, a run, the looks at the reader and the log. A question for the
+  person (an agent's approval, a phone that asks to pair, a script's form) flashes the window's
+  taskbar button when the window isn't in front, until they come to it; the window stays where
+  it is. Closed from the taskbar while minimized with unsaved changes, the window closed without
+  asking: it opens now to ask.
+- An agent's command approved after its call ended went to the card. An agent's `run`, with a
+  time limit of 240 seconds, asked to approve an UPDATE BINARY while nobody was at the window:
+  the call passed its limit and didn't end, the approval stayed, and approved ten minutes later,
+  the command went to the reader. Now:
+  - the time the person takes to answer an approval doesn't count in the call's time limit,
+    which is the card's: the clock stops while an approval shows (`send` asked before its clock
+    started already; `run` and `eval` ask on the way);
+  - an approval waits for the person 10 minutes at most: then it goes, nothing is sent, the
+    agent reads why and to call again once they are there, and the exchanges say it. The
+    client's cancel still withdraws it at once, and so does the time limit of a call that came
+    as the approval was asked;
+  - whatever happens, a command or an escape command of a call already stopped, or past its time
+    limit, doesn't go: each reader's connection looks just before the command goes, and says
+    "Not sent". This holds for every stop: Esc or Stop in the window, or `run --timeout`, before
+    the reader got the command, keeps it from going too.
 - A run went on after its connection was lost. With the card taken away at the 83rd of 300
   iterations, each of the 435 commands that followed failed at once with `SCARD_W_REMOVED_CARD`,
   and the exchanges didn't tell the card's leaving among the run's. A run now stops at the first

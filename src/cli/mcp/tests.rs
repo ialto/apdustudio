@@ -280,6 +280,14 @@ fn connect_decodes_the_atr_and_with_all_commands_every_command_goes() {
         r.text
     );
     assert!(r.text.contains("ATR 3B 00"), "{}", r.text);
+    // The structured part says it all too: a client may give the agent that part alone.
+    let d = r.data.as_ref().unwrap();
+    assert_eq!(d["reader"], "Other Reader 1");
+    assert_eq!(d["share"], "Exclusive");
+    let protocol = d["protocol"].as_str().unwrap();
+    assert!(r.text.contains(&format!("protocol {protocol})")), "{d}");
+    let decoded = d["decoded"].as_str().unwrap();
+    assert!(!decoded.is_empty() && r.text.ends_with(decoded), "{d}");
     let r = call(&mut s, "connect", json!({ "reader": "Test" }));
     assert!(r.text.contains("ATR 3B 02 14 50"), "{}", r.text);
     // The earlier connection ended, its card left.
@@ -335,6 +343,21 @@ export default function ({ n }) {
     );
     assert!(r.text.contains(r#""text":"refused""#), "{}", r.text);
     assert_eq!(transmits(&f), vec![CHALLENGE.to_vec()]);
+    // The structured part holds the lines too, and the connection made on the way.
+    let d = r.data.as_ref().unwrap();
+    let lines = d["lines"].as_array().unwrap();
+    assert_eq!(
+        lines.len(),
+        r.text.lines().filter(|l| l.starts_with('{')).count()
+    );
+    assert!(lines.iter().any(|l| l["type"] == "exchange"), "{d}");
+    assert!(lines.iter().any(|l| l["text"] == "refused"), "{d}");
+    assert!(
+        d["notes"][0]
+            .as_str()
+            .is_some_and(|n| n.starts_with("Connected to Test Reader 0")),
+        "{d}"
+    );
 
     let r = call(
         &mut s,
@@ -358,6 +381,11 @@ export default function ({ n }) {
     assert!(!r.error, "{}", r.text);
     assert_eq!(r.data.as_ref().unwrap()["value"], "8");
     assert!(r.text.contains(r#""type":"exchange""#), "{}", r.text);
+    let lines = r.data.as_ref().unwrap()["lines"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(lines.iter().any(|l| l["type"] == "exchange"), "{lines:?}");
     let r = call(&mut s, "eval", json!({ "code": "x.length * 2" }));
     assert_eq!(r.data.as_ref().unwrap()["value"], "16", "{}", r.text);
     let r = call(
@@ -484,6 +512,16 @@ fn a_library_s_reading_commands_go_once_the_person_trusts_them() {
     assert!(r.text.contains("not trusted yet"), "{}", r.text);
     // The interindustry class can't be declared: VERIFY stays asked.
     assert!(r.text.contains("interindustry classes"), "{}", r.text);
+    let d = r.data.as_ref().unwrap();
+    assert_eq!(
+        d["declared"],
+        json!([{ "name": "READ RECORD (class 84)", "trusted": false }])
+    );
+    let problem = d["problems"][0].as_str().unwrap();
+    assert!(
+        problem.contains("interindustry classes") && r.text.contains(problem),
+        "{d}"
+    );
     assert!(transmits(&f).is_empty());
 
     s.trusted = vec!["84 B2".into()];
@@ -523,6 +561,7 @@ fn the_commands_the_person_allows_go_without_the_window() {
         "{}",
         r.text
     );
+    assert_eq!(r.data.unwrap()["allowed"], json!(["80 60", "8? D6 ?? 01"]));
     assert_eq!(transmits(&f).len(), 2);
 }
 
@@ -862,6 +901,17 @@ fn readers_and_the_notes_under_it_say_the_same_of_a_late_answer() {
         r.text
     );
     assert!(!r.text.contains("answered at last"), "{}", r.text);
+    let reader = &r.data.as_ref().unwrap()["readers"][0];
+    assert_eq!(reader["busy"], true);
+    let (what, ago) = (
+        reader["unanswered"].as_str().unwrap(),
+        reader["sent_ago"].as_str().unwrap(),
+    );
+    assert!(
+        r.text
+            .contains(&format!("busy: it hasn't answered {what}, sent {ago} ago")),
+        "{reader}"
+    );
 
     // The next call tells the answer, and lists the reader as it is now.
     let r = call(&mut s, "readers", json!({}));
@@ -870,6 +920,13 @@ fn readers_and_the_notes_under_it_say_the_same_of_a_late_answer() {
             .contains("Test Reader 0 answered at last the command 00 B0 00 00 02"),
         "{}",
         r.text
+    );
+    assert!(
+        r.data.as_ref().unwrap()["notes"][0]
+            .as_str()
+            .is_some_and(|n| n.contains("answered at last the command 00 B0 00 00 02")),
+        "{:?}",
+        r.data
     );
     assert!(r.text.contains("0  Test Reader 0  (no card)"), "{}", r.text);
     assert!(!r.text.contains("busy:"), "{}", r.text);
@@ -991,7 +1048,7 @@ fn person_s_stall(w: &mut Window) -> (Box<dyn CardLink>, Stall) {
         .system()
         .connect(READER, Share::Shared, Proto::Any)
         .expect("a card");
-    let r = stall::stop_when(|| true, || link.transmit(&READ, 256));
+    let r = stall::stop_when(stall::once_sent(), || link.transmit(&READ, 256));
     assert_eq!(r, Err(stall::STALLED));
     let stalls = w.system().stalls();
     assert_eq!(stalls.len(), 1, "{stalls:?}");
@@ -1140,7 +1197,7 @@ fn alone_every_stalled_command_is_the_agent_s() {
         .expect("the service")
         .connect(READER, Share::Shared, Proto::Any)
         .expect("a card");
-    let r = stall::stop_when(|| true, || link.transmit(&READ, 256));
+    let r = stall::stop_when(stall::once_sent(), || link.transmit(&READ, 256));
     assert_eq!(r, Err(stall::STALLED));
 
     let r = call(&mut s, "readers", json!({}));
@@ -1187,6 +1244,35 @@ fn send_stops_waiting_at_its_time_limit() {
         "{}",
         r.text
     );
+    // The structured part says why too: the error, the time limit, the reader left waiting.
+    let d = r.data.as_ref().unwrap();
+    assert!(
+        d["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("No answer: The reader didn't answer in ")),
+        "{d}"
+    );
+    let notes: Vec<&str> = d["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        notes[0].starts_with("Connected to Test Reader 0"),
+        "{notes:?}"
+    );
+    assert_eq!(
+        notes[1],
+        "The command passed its time limit (0.2 s): timeout sets another."
+    );
+    assert!(
+        notes[2].contains("ApduStudio stopped waiting when the call passed its time limit"),
+        "{notes:?}"
+    );
+    for n in &notes {
+        assert!(r.text.contains(n), "{n}");
+    }
     let r = call(&mut s, "send", json!({ "command": "00 B0", "timeout": 0 }));
     assert!(
         r.text.starts_with("timeout is a number of seconds above 0"),
@@ -1447,4 +1533,97 @@ fn without_the_window_a_skipped_line_keeps_a_reader_s_numbers_and_the_tool_s_tog
     let told: Vec<u64> = f.senders().iter().map(|s| s.exchange).collect();
     assert_eq!(told, sent);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// send's structured part holds what its text says: the follow-up's exchanges, the command and
+/// the answer decoded, the connection made on the way.
+#[test]
+fn send_s_structured_part_holds_the_follow_up_and_the_decodings() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&CHALLENGE, &[0x61, 0x08]);
+    f.answer(
+        &[0x00, 0xC0, 0x00, 0x00, 0x08],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x00],
+    );
+    let mut s = session(&f, false);
+    let r = call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    assert!(!r.error, "{}", r.text);
+    let d = r.data.as_ref().unwrap();
+    assert_eq!(
+        d["legs"],
+        json!([
+            { "sent": "00 84 00 00 08", "reply": "61 08" },
+            { "sent": "00 C0 00 00 08", "reply": "01 02 03 04 05 06 07 08 90 00" },
+        ])
+    );
+    for part in ["command", "answer"] {
+        let text = d["decoded"][part].as_str().unwrap();
+        assert!(!text.is_empty() && r.text.contains(text), "{part}: {d}");
+    }
+    assert!(d["decoded"]["command"]
+        .as_str()
+        .unwrap()
+        .contains("GET CHALLENGE"));
+    assert!(
+        d["notes"][0]
+            .as_str()
+            .is_some_and(|n| n.starts_with("Connected to Test Reader 0")),
+        "{d}"
+    );
+}
+
+/// run's structured part says why a run stopped: the script's error, its time limit.
+#[test]
+fn run_s_structured_part_says_why_the_run_stopped() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let dir = folder("run-why-stopped");
+    let throws = dir.join("throws.js");
+    std::fs::write(
+        &throws,
+        "export default function () { throw new Error(\"no such file in the card\"); }\n",
+    )
+    .unwrap();
+    let forever = dir.join("forever.js");
+    std::fs::write(&forever, "export default function () { for (;;) {} }\n").unwrap();
+    let mut s = session(&f, false);
+    call(&mut s, "connect", json!({}));
+
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": throws.display().to_string() }),
+    );
+    assert!(r.error, "{}", r.text);
+    let d = r.data.as_ref().unwrap();
+    let told = serde_json::to_string(d).unwrap();
+    assert!(told.contains("no such file in the card"), "{d}");
+    assert_eq!(d["exit"], json!(SCRIPT_ERROR));
+
+    let r = call(
+        &mut s,
+        "run",
+        json!({ "script": forever.display().to_string(), "timeout": 0.3 }),
+    );
+    let d = r.data.as_ref().unwrap();
+    assert!(
+        d["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "The run passed its time limit (0.3 s): timeout sets another."),
+        "{d}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// exchanges' structured part says that the first exchanges are no longer kept.
+#[test]
+fn exchanges_say_in_their_structured_part_which_are_no_longer_kept() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut s = session(&f, false);
+    s.dropped = 3;
+    let r = call(&mut s, "exchanges", json!({ "from": 2 }));
+    let note = "Exchanges 1 to 3 are no longer kept: the session keeps its last 10000.";
+    assert!(r.text.starts_with(note), "{}", r.text);
+    assert_eq!(r.data.unwrap()["notes"], json!([note]));
 }

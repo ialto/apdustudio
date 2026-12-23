@@ -239,7 +239,25 @@ pub struct ApduStudio {
 
     frames: u32,
     shot_requested: bool,
+    /// The last pass drew nothing: the window doesn't show (minimized), and eframe runs its
+    /// work alone (`unseen`).
+    hidden: bool,
+    /// The questions for the person the window held at the last pass: a new one flashes the
+    /// taskbar button (`call_attention`).
+    asking: usize,
 }
+
+/// The keys of a frame the window's work answers; none in a pass that draws nothing.
+#[derive(Default, Clone, Copy)]
+struct Keys {
+    esc: bool,
+    f1: bool,
+    f5: bool,
+}
+
+/// The time a run takes in a pass of a window that doesn't show: eframe runs such a pass every
+/// 100 ms at most, and draws nothing, so the run goes about as fast as in a window that shows.
+const HIDDEN_SHARE: Duration = Duration::from_millis(100);
 
 /// The scenario panel's measures on the last frame: what the list must leave below it (its
 /// frame, the gap and the row editor), and where things were, for the tests.
@@ -443,6 +461,8 @@ impl ApduStudio {
             decoders: decoders::DecoderState::default(),
             agent: agent::AgentState::default(),
             phone: phones::PhoneState::new(phones),
+            hidden: false,
+            asking: 0,
             frames: 0,
             shot_requested: false,
         };
@@ -688,6 +708,10 @@ impl ApduStudio {
                     text: text.into(),
                     what: dialogs::Confirm::QuitDiscarding,
                 });
+                if self.hidden {
+                    // Closed from the taskbar while minimized: the window opens to ask.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                }
             } else {
                 self.begin_quit();
             }
@@ -788,23 +812,76 @@ impl ApduStudio {
         }
     }
 
-    /// One frame: answers from the reader thread, the run, the keys, then the window.
+    /// One frame: the window's work with the frame's keys (`tick`), then the window.
     pub(super) fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.hidden = false;
+        let keys = ctx.input(|i| Keys {
+            esc: i.key_pressed(egui::Key::Escape),
+            f1: i.key_pressed(egui::Key::F1),
+            f5: i.key_pressed(egui::Key::F5),
+        });
+        self.tick(&ctx, keys);
+        self.main_window(ui);
+        self.help_window(&ctx);
+        self.decoders_window(&ctx);
+        self.show_dialog(&ctx);
+        self.handle_screenshot(&ctx);
+    }
+
+    /// A pass that draws nothing: eframe runs no frame for a window that doesn't show
+    /// (minimized), only `App::logic`. The window's work goes on there all the same: the
+    /// agents' calls are answered, the phones served, the run goes on, a close is asked.
+    /// Nothing when the window shows: its frame follows, and does that work.
+    pub(super) fn unseen(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            return;
+        }
+        self.hidden = true;
+        // The keys are the last frame's: none is pressed again.
+        self.tick(ctx, Keys::default());
+    }
+
+    /// How long a run's pass takes: `share` in a window that shows, `HIDDEN_SHARE` in one that
+    /// doesn't.
+    pub(super) fn run_share(&self, share: Duration) -> Duration {
+        if self.hidden {
+            HIDDEN_SHARE
+        } else {
+            share
+        }
+    }
+
+    /// A new question for the person (an agent's approval, a phone that asks to pair, their
+    /// script's form) flashes the window's taskbar button until they come to it, when the
+    /// window isn't in front: minimized, or behind another program. The window stays where it
+    /// is. The flashing stops once no question is left.
+    fn call_attention(&mut self, ctx: &egui::Context) {
+        let asking = self.dialogs.iter().filter(|d| d.asks().is_some()).count();
+        if asking > self.asking {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        } else if asking == 0 && self.asking > 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Reset,
+            ));
+        }
+        self.asking = asking;
+    }
+
+    /// The window's work, in a frame or in a pass that draws nothing: answers from the reader
+    /// thread, the agents' calls, the phones, a close asked, the run, the waits and the looks
+    /// at the reader, the decoders, then the keys.
+    fn tick(&mut self, ctx: &egui::Context, keys: Keys) {
+        let Keys { esc, f1, f5 } = keys;
         self.pump();
         self.serve_agents();
-        self.phones_tick(&ctx);
-        let (esc, f1, f5) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::Escape),
-                i.key_pressed(egui::Key::F1),
-                i.key_pressed(egui::Key::F5),
-            )
-        });
-        self.close_asked(&ctx);
+        self.phones_tick(ctx);
+        self.close_asked(ctx);
         // Esc answers a dialog first, and closes an open list (a combo box's): it stops
         // nothing behind them. Closing stops the run.
-        let popup = egui::Popup::is_any_open(&ctx);
+        let popup = egui::Popup::is_any_open(ctx);
         let esc = (esc && self.dialogs.is_empty() && !popup) || self.quitting.is_some();
         if self.running {
             if self.js_run.is_some() {
@@ -855,16 +932,17 @@ impl ApduStudio {
             self.reload_js_if_saved();
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-
-        self.main_window(ui);
-        self.help_window(&ctx);
-        self.decoders_window(&ctx);
-        self.show_dialog(&ctx);
-        self.handle_screenshot(&ctx);
+        self.call_attention(ctx);
     }
 }
 
 impl eframe::App for ApduStudio {
+    /// Before each frame, and alone for a window that doesn't show (minimized): its work goes
+    /// on there (`unseen`).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.unseen(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }

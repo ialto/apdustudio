@@ -17,7 +17,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -74,7 +74,9 @@ and reference answer meanwhile.";
 pub struct Reply {
     /// What the model reads.
     pub text: String,
-    /// The same, structured, when it helps a program (`structuredContent`).
+    /// The same, structured (`structuredContent`). Some clients give the agent this part alone
+    /// when there is one: it holds all that the text says, in fields, the words the text adds
+    /// in `notes` (`Reply::note`).
     pub data: Option<Value>,
     /// The tool failed: the model should read why.
     pub error: bool,
@@ -93,6 +95,27 @@ impl Reply {
             text: text.into(),
             data: None,
             error: true,
+        }
+    }
+
+    /// Adds `note` to the text, before it or after it, and to the structured part's `notes`
+    /// when there is one, in the same place: a client that gives the agent that part alone
+    /// tells it too.
+    pub fn note(&mut self, note: &str, before: bool) {
+        self.text = if before {
+            format!("{note}\n{}", self.text)
+        } else {
+            format!("{}\n\n{note}", self.text.trim_end())
+        };
+        if let Some(Value::Object(d)) = &mut self.data {
+            if let Value::Array(notes) = d.entry("notes").or_insert_with(|| json!([])) {
+                let note = json!(note.trim_end());
+                if before {
+                    notes.insert(0, note);
+                } else {
+                    notes.push(note);
+                }
+            }
         }
     }
 
@@ -137,7 +160,22 @@ struct CancelState {
     cancelled: AtomicBool,
     timed_out: AtomicBool,
     hook: Mutex<Option<Box<dyn Fn() + Send>>>,
+    paused: Mutex<Paused>,
 }
+
+/// When the clock of `Cancel::after` stops (`Cancel::pause`).
+#[derive(Default)]
+struct Paused {
+    /// The pauses going on.
+    depth: u32,
+    /// Since when, while one goes on.
+    since: Option<Instant>,
+    /// The time stopped by those that ended.
+    total: Duration,
+}
+
+/// How often a stopped clock looks whether it goes again.
+const PAUSED_POLL: Duration = Duration::from_millis(50);
 
 impl Cancel {
     pub fn cancelled(&self) -> bool {
@@ -176,22 +214,82 @@ impl Cancel {
         }
     }
 
-    /// Cancels the call after `limit`, unless the returned watchdog is dropped first.
+    /// Cancels the call after `limit`, unless the returned watchdog is dropped first. The time
+    /// the clock is stopped (`pause`) doesn't count.
     pub fn after(&self, limit: Duration) -> Watchdog {
         let (tx, rx) = mpsc::channel::<()>();
         let me = self.clone();
-        std::thread::spawn(move || {
-            if let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
-                me.0.timed_out.store(true, Ordering::Relaxed);
-                me.cancel();
+        let (start, before) = (Instant::now(), self.stopped_for());
+        std::thread::spawn(move || loop {
+            let stopped = me.stopped_for().saturating_sub(before);
+            let used = start.elapsed().saturating_sub(stopped);
+            let wait = if me.paused() {
+                PAUSED_POLL
+            } else if used >= limit {
+                me.time_out();
+                return;
+            } else {
+                limit - used
+            };
+            if !matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Timeout)) {
+                return;
             }
         });
         Watchdog(Some(tx))
+    }
+
+    /// Stops the call as its time limit does (`after`).
+    pub fn time_out(&self) {
+        self.0.timed_out.store(true, Ordering::Relaxed);
+        self.cancel();
+    }
+
+    /// Stops the clock of `after` until the returned pause is dropped: while the person reads an
+    /// approval, the time limit, which is the card's, waits.
+    pub fn pause(&self) -> Pause {
+        let mut p = self.paused_state();
+        p.depth += 1;
+        if p.depth == 1 {
+            p.since = Some(Instant::now());
+        }
+        Pause(self.clone())
+    }
+
+    fn paused_state(&self) -> std::sync::MutexGuard<'_, Paused> {
+        self.0
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn paused(&self) -> bool {
+        self.paused_state().depth > 0
+    }
+
+    /// How long the clock has been stopped in all, the pause going on included.
+    fn stopped_for(&self) -> Duration {
+        let p = self.paused_state();
+        p.total + p.since.map_or(Duration::ZERO, |t| t.elapsed())
     }
 }
 
 /// Ends `Cancel::after`'s wait when dropped.
 pub struct Watchdog(#[allow(dead_code)] Option<mpsc::Sender<()>>);
+
+/// The clock of `Cancel::after` stopped, until this is dropped (`Cancel::pause`).
+pub struct Pause(Cancel);
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        let mut p = self.0.paused_state();
+        p.depth = p.depth.saturating_sub(1);
+        if p.depth == 0 {
+            if let Some(t) = p.since.take() {
+                p.total += t.elapsed();
+            }
+        }
+    }
+}
 
 /// What serves the tools: the terminal program, or the window through it.
 pub trait Tools {

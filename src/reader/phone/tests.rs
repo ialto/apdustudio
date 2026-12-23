@@ -481,7 +481,7 @@ fn a_phone_that_doesnt_answer_stalls_as_a_reader() {
     let mut l = s
         .connect("Phone Demo (NFC)", Share::Shared, Proto::Any)
         .unwrap();
-    let r = stall::stop_when(|| true, || l.transmit(&SELECT, 258));
+    let r = stall::stop_when(stall::once_sent(), || l.transmit(&SELECT, 258));
     assert_eq!(r, Err(stall::STALLED));
     assert_eq!(s.stalls().len(), 1);
     assert_eq!(s.stalls()[0].reader, "Phone Demo (NFC)");
@@ -512,7 +512,7 @@ fn a_stopped_command_on_the_demo_phone_never_reaches_the_card() {
         .connect("Phone Demo (NFC)", Share::Shared, Proto::Any)
         .unwrap();
     let t = std::time::Instant::now();
-    let r = stall::stop_when(|| true, || l.transmit(&SELECT, 258));
+    let r = stall::stop_when(stall::once_sent(), || l.transmit(&SELECT, 258));
     assert_eq!(r, Err(Error::Cancelled));
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     assert!(l.stall().is_none() && s.stalls().is_empty(), "not stalled");

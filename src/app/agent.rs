@@ -91,11 +91,31 @@ struct Current {
     aside: bool,
 }
 
+impl Current {
+    /// Why the call stopped, as an approval it asked is answered.
+    fn stopped_why(&self) -> &'static str {
+        if self.cancel.timed_out() {
+            TIMED_OUT_UNANSWERED
+        } else if self.by_agent {
+            CANCELLED_BY_AGENT
+        } else {
+            STOPPED_BY_PERSON
+        }
+    }
+}
+
 /// The answer of an approval still asked when the person stops the agent's call.
 const STOPPED_BY_PERSON: &str =
     "the person stopped the call in ApduStudio's window before answering";
 /// The answer of an approval still asked when the agent cancels its call.
 const CANCELLED_BY_AGENT: &str = "the agent cancelled the call before the person answered";
+/// The answer of an approval still asked when its call passes its time limit.
+const TIMED_OUT_UNANSWERED: &str = "the call passed its time limit before the person answered";
+
+/// How long an approval waits for the person. Its time doesn't count in the call's time limit,
+/// which is the card's (`Cancel::pause`): a person reading it isn't hurried. Then it goes, and
+/// nothing is sent.
+pub(super) const APPROVAL_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// Commands that don't only read, from the reader thread, which waits for the answer.
 struct Asked {
@@ -124,6 +144,10 @@ pub(super) struct Approval {
     /// Whether the person trusts those declarations from now on (a box in the dialog).
     pub(super) trust: bool,
     reply: Sender<Result<(), String>>,
+    /// When it was asked: it goes after `APPROVAL_WAIT`.
+    asked: Instant,
+    /// The call's clock, stopped while the approval shows.
+    _paused: Option<crate::mcp::Pause>,
 }
 
 impl Approval {
@@ -179,6 +203,20 @@ impl Approval {
                 guard::name(c.target, &c.apdu)
             ),
             (None, _) => "its commands".into(),
+        }
+    }
+
+    /// What the agent reads when the approval went unanswered for `APPROVAL_WAIT`.
+    fn unanswered(&self) -> String {
+        let minutes = APPROVAL_WAIT.as_secs() / 60;
+        let why = format!(
+            "the person didn't answer its approval in ApduStudio's window in {minutes} minutes. \
+             Call again once they are there to approve it."
+        );
+        match &self.script {
+            // After "ApduStudio didn't run x.apdu: ".
+            Some(_) => why,
+            None => format!("ApduStudio didn't send {}: {why}", self.what()),
         }
     }
 }
@@ -406,6 +444,25 @@ impl ApduStudio {
             .expect("the window listens");
     }
 
+    /// Stops the agent's call as its time limit does, its approvals left shown: as when the
+    /// limit comes while an approval is asked, before its clock stops.
+    #[cfg(test)]
+    pub(super) fn agent_test_time_out(&self) {
+        if let Some(c) = &self.agent.current {
+            c.cancel.time_out();
+        }
+    }
+
+    /// The approvals shown, as if they had waited `by` longer.
+    #[cfg(test)]
+    pub(super) fn agent_test_age_approvals(&mut self, by: Duration) {
+        for d in &mut self.dialogs {
+            if let Dialog::Agent(ap) = d {
+                ap.asked = ap.asked.checked_sub(by).unwrap_or(ap.asked);
+            }
+        }
+    }
+
     /// The calls waiting for the person's run or command, as if they had waited `by` longer.
     #[cfg(test)]
     pub(super) fn agent_test_wait(&mut self, by: Duration) {
@@ -463,6 +520,8 @@ impl ApduStudio {
         while let Ok(a) = self.agent.asks.try_recv() {
             self.agent_asked(a);
         }
+        self.withdraw_stopped();
+        self.withdraw_unanswered();
         if self.agent.current.is_none() && self.quitting.is_none() {
             self.next_agent_call();
         }
@@ -678,9 +737,20 @@ impl ApduStudio {
                 })
                 .map_err(|_| "ApduStudio's window closed.".to_string())?;
                 wake(&ctx);
-                answer
-                    .recv()
-                    .unwrap_or_else(|_| Err("the call ended before the person answered".into()))
+                // The window withdraws the approval after `APPROVAL_WAIT`, and says why: this
+                // bound is for a window that couldn't.
+                match answer.recv_timeout(APPROVAL_WAIT + Duration::from_secs(30)) {
+                    Ok(r) => r,
+                    Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                        "the person didn't answer its approval in ApduStudio's window in {} \
+                         minutes, and nothing was sent. Call again once they are there to \
+                         approve it.",
+                        APPROVAL_WAIT.as_secs() / 60
+                    )),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        Err("the call ended before the person answered".into())
+                    }
+                }
             },
         );
         let (lines, ctx) = (self.agent.lines_tx.clone(), self.agent.ctx.clone());
@@ -1025,12 +1095,7 @@ impl ApduStudio {
         match self.agent.current.as_ref() {
             Some(c) if !c.cancel.cancelled() => {}
             Some(c) => {
-                let why = if c.by_agent {
-                    CANCELLED_BY_AGENT
-                } else {
-                    STOPPED_BY_PERSON
-                };
-                let _ = a.reply.send(Err(why.into()));
+                let _ = a.reply.send(Err(c.stopped_why().into()));
                 return;
             }
             None => {
@@ -1067,6 +1132,8 @@ impl ApduStudio {
             declared,
             trust: false,
             reply: a.reply,
+            asked: Instant::now(),
+            _paused: self.agent.current.as_ref().map(|c| c.cancel.pause()),
         };
         if let Some((key, _)) = ap.for_session() {
             let here = self.allowance(&ap.to, key);
@@ -1106,7 +1173,65 @@ impl ApduStudio {
                 declared: Vec::new(),
                 trust: false,
                 reply,
+                asked: Instant::now(),
+                _paused: None,
             }));
+    }
+
+    /// Withdraws the approvals of a call already stopped, which may show if its time limit came
+    /// as they were asked: nothing is sent, and the person isn't asked for nothing.
+    fn withdraw_stopped(&mut self) {
+        let Some(why) = self
+            .agent
+            .current
+            .as_ref()
+            .filter(|c| c.cancel.cancelled())
+            .map(Current::stopped_why)
+        else {
+            return;
+        };
+        self.dialogs.retain(|d| match d {
+            Dialog::Agent(ap) => {
+                let _ = ap.reply.send(Err(why.into()));
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// Withdraws the approvals that waited `APPROVAL_WAIT` for the person: nothing is sent, the
+    /// agent reads why and what to do, and the exchanges say it.
+    fn withdraw_unanswered(&mut self) {
+        let late = |ap: &Approval| ap.asked.elapsed() >= APPROVAL_WAIT;
+        if !self
+            .dialogs
+            .iter()
+            .any(|d| matches!(d, Dialog::Agent(ap) if late(ap)))
+        {
+            return;
+        }
+        for d in std::mem::take(&mut self.dialogs) {
+            match d {
+                Dialog::Agent(ap) if late(&ap) => {
+                    self.transcript.note(
+                        Level::Warning,
+                        format!(
+                            "Withdrawn after {} minutes without an answer, for {}: {}. Nothing \
+                             was sent.",
+                            APPROVAL_WAIT.as_secs() / 60,
+                            ap.client,
+                            ap.what()
+                        ),
+                    );
+                    let _ = ap.reply.send(Err(ap.unanswered()));
+                }
+                d => self.dialogs.push_back(d),
+            }
+        }
+        // The exchanges said it: the call's error needn't again.
+        if let Some(c) = self.agent.current.as_mut() {
+            c.shown = true;
+        }
     }
 
     /// The person's answer: `ok` sends (or runs), `session` allows the command's CLA and INS

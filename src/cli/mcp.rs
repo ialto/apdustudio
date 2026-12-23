@@ -177,12 +177,12 @@ impl Tools for Attaching {
         let Some(mut window) = window else {
             let mut r = self.local.call(name, args, cancel);
             if self.attached == Some(true) {
-                r.text = format!(
+                let note = format!(
                     "(ApduStudio's window closed: apdustudio-cli serves the session again, \
-                     with a connection of its own; {}.)\n{}",
+                     with a connection of its own; {}.)",
                     self.without_window(),
-                    r.text
                 );
+                r.note(&note, true);
             }
             self.attached = Some(false);
             return r;
@@ -213,11 +213,10 @@ impl Tools for Attaching {
             )),
         };
         if self.attached != Some(true) {
-            r.text = format!(
+            r.note(
                 "(ApduStudio's window is open: it serves the session, with its connection. The \
-                 person sees your calls there, and approves the commands that don't only \
-                 read.)\n{}",
-                r.text
+                 person sees your calls there, and approves the commands that don't only read.)",
+                true,
             );
         }
         self.attached = Some(true);
@@ -730,7 +729,12 @@ impl Local {
                 "{i}  {name}  ({card}{busy}){}\n",
                 if here { "  <- connected" } else { "" }
             ));
-            list.push(json!({ "number": i, "name": name, "card": present, "atr": atr, "connected": here, "busy": stalled.is_some() }));
+            let mut reader = json!({ "number": i, "name": name, "card": present, "atr": atr, "connected": here, "busy": stalled.is_some() });
+            if let Some(s) = stalled {
+                reader["unanswered"] = json!(s.what);
+                reader["sent_ago"] = json!(card::waited_text(s.since.elapsed()));
+            }
+            list.push(reader);
         }
         if names.is_empty() {
             text.push_str("No reader.\n");
@@ -764,9 +768,25 @@ impl Local {
         for p in &reading.problems {
             text.push_str(&format!("\nA library's {}: {p}\n", guard::FILE_NAME));
         }
+        let declared: Vec<Value> = reading
+            .declared
+            .iter()
+            .map(|d| json!({ "name": d.name, "trusted": d.trusted }))
+            .collect();
+        let allowed: Vec<String> = reading.allowed.iter().map(|d| d.text()).collect();
+        let problems: Vec<String> = reading
+            .problems
+            .iter()
+            .map(|p| format!("A library's {}: {p}", guard::FILE_NAME))
+            .collect();
         Ok(Reply {
             text: text.trim_end().to_string(),
-            data: Some(json!({ "readers": list })),
+            data: Some(json!({
+                "readers": list,
+                "declared": declared,
+                "allowed": allowed,
+                "problems": problems,
+            })),
             error: false,
         })
     }
@@ -778,9 +798,18 @@ impl Local {
         let wanted = text(args, "reader")?.map(str::to_string);
         let text = self.connect_to(wanted.as_deref(), share, proto)?;
         let c = self.card.as_ref().expect("connected above");
+        let mut data = json!({
+            "reader": c.name,
+            "atr": c.atr.as_deref().map(hex),
+            "share": c.share.label(),
+            "protocol": c.protocol,
+        });
+        if let Some(atr) = c.atr.as_deref().filter(|a| !a.is_empty()) {
+            data["decoded"] = json!(decode::to_text(&decode::atr(atr), atr).trim_end());
+        }
         Ok(Reply {
             text,
-            data: Some(json!({ "reader": c.name, "atr": c.atr.as_deref().map(hex) })),
+            data: Some(data),
             error: false,
         })
     }
@@ -869,14 +898,22 @@ impl Local {
         let line = exchange_json(1, &done, "", None, None, None, self.base.hosted);
         self.show(&line);
         self.record(&line, "send");
-        let mut text = connected.unwrap_or_default();
         let mut data = json!({ "number": number, "command": hex(&apdu) });
+        let mut notes = Vec::new();
+        if let Some(c) = &connected {
+            notes.push(c.trim_end().to_string());
+        }
+        let mut text = connected.unwrap_or_default();
         if let Outcome::Sent { legs, .. } = &done.outcome {
             if !legs.is_empty() {
                 for l in legs {
                     text.push_str(&format!("> {}\n< {}\n", hex(&l.sent), hex(&l.reply)));
                 }
                 text.push_str("The whole answer:\n");
+                data["legs"] = legs
+                    .iter()
+                    .map(|l| json!({ "sent": hex(&l.sent), "reply": hex(&l.reply) }))
+                    .collect();
             } else {
                 text.push_str(&format!("> {}\n", hex(&apdu)));
             }
@@ -884,10 +921,16 @@ impl Local {
         match &ex.reply {
             Err(e) => {
                 text.push_str(&format!("No answer: {e}"));
+                data["error"] = json!(format!("No answer: {e}"));
                 if cancel.timed_out() {
-                    text.push_str(&format!(
-                        "\nThe command passed its time limit ({limit} s): timeout sets another."
-                    ));
+                    let note = format!(
+                        "The command passed its time limit ({limit} s): timeout sets another."
+                    );
+                    text.push_str(&format!("\n{note}"));
+                    notes.push(note);
+                }
+                if !notes.is_empty() {
+                    data["notes"] = json!(notes);
                 }
                 return Ok(Reply {
                     text,
@@ -911,27 +954,40 @@ impl Local {
                         data["meaning"] = json!(m);
                         data["data"] = json!(hex(&r[..r.len() - 2]));
                     }
-                    let c = decode::command(&apdu);
-                    text.push_str(&format!("\nCommand:\n{}", decode::to_text(&c, &apdu)));
-                    let resp = decode::response_to(Some(&apdu), r);
-                    text.push_str(&format!("\nAnswer:\n{}", decode::to_text(&resp, r)));
+                    let c = decode::to_text(&decode::command(&apdu), &apdu);
+                    text.push_str(&format!("\nCommand:\n{c}"));
+                    let resp = decode::to_text(&decode::response_to(Some(&apdu), r), r);
+                    text.push_str(&format!("\nAnswer:\n{resp}"));
+                    data["decoded"] = json!({
+                        "command": c.trim_end(),
+                        "answer": resp.trim_end(),
+                    });
                 }
             }
         }
         if let Some(d) = self.decoding.as_mut() {
-            let mut notes = Vec::new();
+            let mut told = Vec::new();
             let trees = d.trees(&done, None, &mut |label, t| {
-                notes.push(format!("{label}: {t}"))
+                told.push(format!("{label}: {t}"))
             });
+            let mut by = Vec::new();
             for t in trees {
                 text.push_str(&format!(
                     "\nDecoded by {}\n",
                     tree_text(Some(&t.by), &t.source, &t.tree)
                 ));
+                by.push(json!({ "by": t.by, "tree": tree_text(None, &t.source, &t.tree) }));
             }
-            for n in notes {
+            if !by.is_empty() {
+                data["decoders"] = json!(by);
+            }
+            for n in told {
                 text.push_str(&format!("\n{n}"));
+                notes.push(n);
             }
+        }
+        if !notes.is_empty() {
+            data["notes"] = json!(notes);
         }
         Ok(Reply {
             text: text.trim_end().to_string(),
@@ -1177,20 +1233,31 @@ impl Local {
         let code = ran?;
         let lines = String::from_utf8_lossy(&out.kept).into_owned();
         self.record(&lines, &crate::mcp::exchange_source("run", args));
+        // The structured part holds the lines too, as objects: a client may give the agent
+        // that part alone.
+        let mut data = json!({ "exit": code, "lines": json_lines(&lines) });
+        let mut notes = Vec::new();
+        if let Some(c) = &connected {
+            notes.push(c.trim_end().to_string());
+        }
         let mut text = connected.unwrap_or_default();
         text.push_str(&lines);
         let err = String::from_utf8_lossy(&err);
         if !err.trim().is_empty() {
             text.push_str(&format!("\n{}", err.trim_end()));
+            data["errors"] = json!(err.trim_end());
         }
         if cancel.timed_out() {
-            text.push_str(&format!(
-                "\nThe run passed its time limit ({limit} s): timeout sets another."
-            ));
+            let note = format!("The run passed its time limit ({limit} s): timeout sets another.");
+            text.push_str(&format!("\n{note}"));
+            notes.push(note);
+        }
+        if !notes.is_empty() {
+            data["notes"] = json!(notes);
         }
         Ok(Reply {
             text: text.trim_end().to_string(),
-            data: Some(json!({ "exit": code })),
+            data: Some(data),
             error: code == NOT_RUN || code == SCRIPT_ERROR,
         })
     }
@@ -1335,14 +1402,18 @@ impl Local {
             }
         };
         self.show(&value.to_string());
+        // The structured part: the value, and the lines before it as objects.
+        let mut data = value.clone();
+        data["lines"] = json!(json_lines(&lines));
         lines.push_str(&format!("{value}\n"));
         let err = String::from_utf8_lossy(&err);
         if !err.trim().is_empty() {
             lines.push_str(err.trim_end());
+            data["errors"] = json!(err.trim_end());
         }
         Ok(Reply {
             text: lines.trim_end().to_string(),
-            data: Some(value),
+            data: Some(data),
             error,
         })
     }
@@ -1422,8 +1493,8 @@ impl Local {
                 self.told.push(s);
             }
         }
-        if !notes.is_empty() {
-            r.text = format!("{}\n\n{}", r.text.trim_end(), notes.join("\n\n"));
+        for n in notes {
+            r.note(&n, false);
         }
     }
 
@@ -1451,15 +1522,18 @@ impl Local {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let mut data = json!({ "exchanges": list, "next": next });
         if from <= self.dropped {
-            text = format!(
-                "Exchanges 1 to {} are no longer kept: the session keeps its last {KEPT}.\n{text}",
+            let note = format!(
+                "Exchanges 1 to {} are no longer kept: the session keeps its last {KEPT}.",
                 self.dropped
             );
+            text = format!("{note}\n{text}");
+            data["notes"] = json!([note]);
         }
         Ok(Reply {
             text: format!("{text}\n{}", protocol::next_line(next as u64)),
-            data: Some(json!({ "exchanges": list, "next": next })),
+            data: Some(data),
             error: false,
         })
     }
@@ -1547,6 +1621,16 @@ fn conn_proto(r: &Readers) -> Proto {
 
 /// The exchanges a session keeps for `exchanges`: the last ones.
 const KEPT: usize = 10_000;
+
+/// The JSON lines a run or an entry wrote, as objects, for a reply's structured part; a line
+/// that isn't JSON, as its text.
+fn json_lines(lines: &str) -> Vec<Value> {
+    lines
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| Value::String(l.to_string())))
+        .collect()
+}
 
 /// What a run or an entry writes: kept for the reply, each line shown in the window as it
 /// comes.

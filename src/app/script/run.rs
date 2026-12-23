@@ -70,7 +70,7 @@ impl ApduStudio {
     /// Serves the script's requests for up to `JS_SHARE`; called each frame while it runs.
     /// `stop` (Esc, or the Stop button) stops it at once.
     pub(in crate::app) fn step_js(&mut self, stop: bool) {
-        let end = Instant::now() + JS_SHARE;
+        let end = Instant::now() + self.run_share(JS_SHARE);
         let Some(mut r) = self.js_run.take() else {
             return;
         };
