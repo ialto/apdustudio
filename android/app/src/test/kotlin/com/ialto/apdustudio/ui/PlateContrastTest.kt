@@ -14,15 +14,16 @@ import java.util.Locale
 /**
  * The faceplate's and the display's colours, held to WCAG 2.2 in both themes: 4.5:1 for words
  * (1.4.3), 3:1 for what shows a state without them (1.4.11). Each pair is taken at both ends of
- * its ground's gradient, where it is weakest; a dimmed colour, as drawn over its ground.
+ * its ground's gradient, where it is weakest; a dimmed colour, as drawn over its ground, and a
+ * dimmed exchange as one picture over the glass.
  */
 class PlateContrastTest {
     private val plates = listOf("dark" to Plate.Dark, "light" to Plate.Light)
 
     /**
      * The dark glass's pairs that fall short, as approved before the light theme's paper: its faint
-     * ink, its dimmed exchange and its dimmed bars. Raising them changes the dark theme, a decision
-     * of its own; the paper is held to the bar.
+     * ink, its dimmed exchange (its words, and its badges' words on their fills) and its dimmed
+     * bars. Raising them changes the dark theme, a decision of its own; the paper is held to the bar.
      */
     private val darkShort = setOf("faint", "dimmed exchange", "dimmed bars")
 
@@ -73,7 +74,13 @@ class PlateContrastTest {
                 }
                 if (!(name == "dark" && "dimmed exchange" in darkShort)) {
                     for ((what, ink) in listOf("text" to g.text, "labels" to g.label, "errors" to g.error)) {
-                        assertAtLeast(4.5, ink.copy(alpha = g.stale).compositeOver(ground), ground, "$name: a dimmed exchange's $what")
+                        assertAtLeast(4.5, dimmed(ink, g.stale, ground), ground, "$name: a dimmed exchange's $what")
+                    }
+                    // A badge dims with its exchange: its words over its fill, then the whole picture at
+                    // the exchange's alpha over the glass, not each colour on its own.
+                    for ((what, ink, fill) in listOf(Triple("filled badge", g.badgeInk, g.badgeFill), Triple("FAULT badge", g.faultInk, g.faultFill))) {
+                        val words = dimmed(ink.compositeOver(fill), g.stale, ground)
+                        assertAtLeast(4.5, words, dimmed(fill, g.stale, ground), "$name: a dimmed exchange's $what, its words on its fill")
                     }
                 }
             }
@@ -111,6 +118,9 @@ class PlateContrastTest {
         for (ground in listOf(MainKeys.stopTop, MainKeys.stopBottom)) assertAtLeast(4.5, Color.White, ground, "STOP's words")
         for (ground in listOf(MainKeys.scanTop, MainKeys.scanBottom)) assertAtLeast(4.5, MainKeys.scanInk, ground, "SCAN's words")
     }
+
+    /** What a dimmed exchange shows of [content], as its layer holds it: the layer at [stale], over [ground]. */
+    private fun dimmed(content: Color, stale: Float, ground: Color) = content.copy(alpha = content.alpha * stale).compositeOver(ground)
 
     private fun assertAtLeast(minimum: Double, a: Color, b: Color, what: String) {
         val ratio = ratio(a, b)
