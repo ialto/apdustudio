@@ -929,6 +929,236 @@ fn a_panicked_call_leaves_its_late_answers_to_the_next() {
     assert!(r.text.contains(ANSWERED), "{}", r.text);
 }
 
+/// The window's service and connection, which it lends to the agent's session for each call,
+/// as the reader thread does.
+struct Window {
+    open: SystemOpener,
+    system: Option<Box<dyn CardSystem>>,
+    card: Option<Card>,
+    lending: Lending,
+}
+
+impl Window {
+    fn new(f: &FakeSystem) -> Window {
+        let open = f.opener();
+        let system = open().expect("the service");
+        Window {
+            open,
+            system: Some(system),
+            card: None,
+            lending: Lending::default(),
+        }
+    }
+
+    /// The agent's session in the window.
+    fn session(&self) -> Local {
+        let ask: Ask = Arc::new(|_: Option<(&Path, u32)>, _: &Destination, _: &[Outgoing]| Ok(()));
+        Local::window(
+            ask,
+            Box::new(|_: &str| {}),
+            crate::runner::Numbers::from(1),
+            self.lending.clone(),
+        )
+    }
+
+    fn system(&mut self) -> &mut Box<dyn CardSystem> {
+        self.system
+            .as_mut()
+            .expect("the service, back from the call")
+    }
+
+    /// An agent's call in the window.
+    fn call(&mut self, s: &mut Local, tool: &str, args: Value) -> Reply {
+        s.lend(self.system.take(), self.card.take());
+        let r = call(s, tool, args);
+        (self.system, self.card) = s.give_back();
+        r
+    }
+
+    /// Waits for the readers to answer the commands ApduStudio stopped waiting for.
+    fn answered(&mut self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !self.system().stalls().is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(self.system().stalls().is_empty(), "the reader answered");
+    }
+}
+
+/// The person's command that the reader doesn't answer, sent from the window as Esc stops it.
+fn person_s_stall(w: &mut Window) -> (Box<dyn CardLink>, Stall) {
+    let mut link = w
+        .system()
+        .connect(READER, Share::Shared, Proto::Any)
+        .expect("a card");
+    let r = stall::stop_when(|| true, || link.transmit(&READ, 256));
+    assert_eq!(r, Err(stall::STALLED));
+    let stalls = w.system().stalls();
+    assert_eq!(stalls.len(), 1, "{stalls:?}");
+    (link, stalls[0].clone())
+}
+
+/// In the window, a command of the person's that the reader left unanswered is the window's to
+/// tell: an agent's call sees its reader busy, but isn't told of it as its own, nor of its late
+/// answer, which stays for the window.
+#[test]
+fn in_the_window_the_person_s_late_answer_stays_for_the_window() {
+    let f = hanging();
+    let mut w = Window::new(&f);
+    let mut s = w.session();
+    let (_link, person) = person_s_stall(&mut w);
+
+    let r = w.call(&mut s, "readers", json!({}));
+    assert!(
+        r.text
+            .contains("0  Test Reader 0  (card, ATR 3B 02 14 50, busy: it hasn't answered "),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("ApduStudio stopped waiting"), "{}", r.text);
+
+    f.set_card(None);
+    w.answered();
+    let r = w.call(&mut s, "readers", json!({}));
+    assert!(!r.text.contains("answered at last"), "{}", r.text);
+    assert!(r.text.contains("0  Test Reader 0  (no card)"), "{}", r.text);
+    let r = w.call(&mut s, "reference", json!({ "module": "apdustudio/ui" }));
+    assert!(!r.text.contains("answered at last"), "{}", r.text);
+    // The window's look, for the person's commands, finds it.
+    let (waiting, late) = w.system().look_at_stalls(&|s| *s == person);
+    assert!(waiting.is_empty(), "{waiting:?}");
+    assert_eq!(late.len(), 1, "{late:?}");
+    assert_eq!(late[0].stall, person);
+}
+
+/// In the window, the agent is still told of its own command the reader left unanswered, and of
+/// its late answer, once; the window's look, for the person's commands, leaves it.
+#[test]
+fn in_the_window_the_agent_s_late_answer_reaches_the_agent_once() {
+    let f = hanging();
+    let mut w = Window::new(&f);
+    let mut s = w.session();
+    assert!(!w.call(&mut s, "connect", json!({})).error);
+    let r = w.call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send(\"00 B0 00 00 02\")", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("ApduStudio stopped waiting when the call passed its time limit"),
+        "{}",
+        r.text
+    );
+    assert!(
+        !w.call(&mut s, "connect", json!({ "reader": "Other" }))
+            .error
+    );
+
+    f.set_card(None);
+    w.answered();
+    let (_, late) = w.system().look_at_stalls(&|_| false);
+    assert!(late.is_empty(), "{late:?}");
+    let r = w.call(&mut s, "readers", json!({}));
+    assert!(r.text.contains(ANSWERED), "{}", r.text);
+    let r = w.call(&mut s, "readers", json!({}));
+    assert!(
+        !r.text.contains("answered at last"),
+        "told once: {}",
+        r.text
+    );
+}
+
+/// In the window, a call that panics loses the agent's session, with the service and the
+/// connection lent to it, but not the calls lent: the window ends the call, and the session after
+/// it is told the late answer of the command that call left unanswered.
+#[test]
+fn in_the_window_a_session_lost_with_its_call_leaves_its_calls_to_the_next() {
+    let f = hanging();
+    let mut w = Window::new(&f);
+    let mut s = w.session();
+    assert!(!w.call(&mut s, "connect", json!({})).error);
+    s.lend(w.system.take(), w.card.take());
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send(\"00 B0 00 00 02\")", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    drop(s);
+    w.lending.end_call();
+    w.system = Some((w.open)().expect("the service, opened again"));
+
+    let mut s = w.session();
+    f.set_card(None);
+    w.answered();
+    let r = w.call(&mut s, "readers", json!({}));
+    assert!(r.text.contains(ANSWERED), "{}", r.text);
+    let (_, late) = w.system().look_at_stalls(&|_| true);
+    assert!(late.is_empty(), "told to no one: {late:?}");
+}
+
+/// In the window, a call made while there is no service to lend (the smart card service
+/// stopped) forgets no call before it: the agent is still told its late answer.
+#[test]
+fn in_the_window_a_call_without_the_service_forgets_no_call_before_it() {
+    let f = hanging();
+    let mut w = Window::new(&f);
+    let mut s = w.session();
+    assert!(!w.call(&mut s, "connect", json!({})).error);
+    let r = w.call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().send(\"00 B0 00 00 02\")", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    assert!(
+        !w.call(&mut s, "connect", json!({ "reader": "Other" }))
+            .error
+    );
+
+    let (system, card) = (w.system.take(), w.card.take());
+    let _ = w.call(&mut s, "readers", json!({}));
+    (w.system, w.card) = (system, card);
+    f.set_card(None);
+    w.answered();
+    let r = w.call(&mut s, "readers", json!({}));
+    assert!(r.text.contains(ANSWERED), "{}", r.text);
+}
+
+/// `apdustudio-cli mcp` on its own: every command is the agent's, one sent outside its calls
+/// too, and the agent is told of it and of its late answer.
+#[test]
+fn alone_every_stalled_command_is_the_agent_s() {
+    let f = hanging();
+    let mut s = session(&f, false);
+    assert!(!call(&mut s, "connect", json!({ "reader": "Other" })).error);
+    let mut link = s
+        .system
+        .as_mut()
+        .expect("the service")
+        .connect(READER, Share::Shared, Proto::Any)
+        .expect("a card");
+    let r = stall::stop_when(|| true, || link.transmit(&READ, 256));
+    assert_eq!(r, Err(stall::STALLED));
+
+    let r = call(&mut s, "readers", json!({}));
+    assert!(
+        r.text
+            .contains("ApduStudio stopped waiting when an earlier call was stopped"),
+        "{}",
+        r.text
+    );
+    f.set_card(None);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !s.stalls().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let r = call(&mut s, "readers", json!({}));
+    assert!(r.text.contains(ANSWERED), "{}", r.text);
+}
+
 /// send has a time limit of its own, and says so.
 #[test]
 fn send_stops_waiting_at_its_time_limit() {

@@ -339,6 +339,51 @@ pub(crate) struct Local {
     /// The late answers of a look whose call panicked before telling them: the next look
     /// tells them.
     late_left: Vec<Late>,
+    /// In the window's session, the calls the window lent its service for (`lend`): a stalled
+    /// command sent outside them is the person's, which the window tells. None in
+    /// `apdustudio-cli mcp`'s own session, all of whose commands are the agent's.
+    lent: Option<Lending>,
+}
+
+/// The calls the window lent its service for, which the window keeps with the agent's session:
+/// a session lost with its call (a panic) leaves them to the session after it.
+#[derive(Clone, Default)]
+pub(crate) struct Lending(Arc<Mutex<LentCalls>>);
+
+impl Lending {
+    /// Ends the call going on: `give_back` does, or the window when the session was lost with
+    /// its call.
+    pub(crate) fn end_call(&self) {
+        let mut l = self.lock();
+        if let Some(from) = l.now.take() {
+            l.before.push((from, Instant::now()));
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LentCalls> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// When the window lent its service to the agent's session: the call going on, and the calls
+/// before it that may still have a stalled command.
+#[derive(Clone, Default)]
+struct LentCalls {
+    now: Option<Instant>,
+    before: Vec<(Instant, Instant)>,
+}
+
+impl LentCalls {
+    /// Whether the stalled command `s` was sent in a call the window lent its service for.
+    fn sent(&self, s: &Stall) -> bool {
+        self.now.is_some_and(|from| from <= s.since)
+            || self
+                .before
+                .iter()
+                .any(|(from, to)| (*from..=*to).contains(&s.since))
+    }
 }
 
 /// One look at the commands the readers haven't answered (`Local::look_at_stalls`).
@@ -376,14 +421,15 @@ impl Local {
             told: Vec::new(),
             look: None,
             late_left: Vec::new(),
+            lent: None,
         }
     }
 
     /// The window's session: the person approves the commands that don't only read (`ask`),
     /// and the window shows the lines of each call as they come (`watch`). Its service and
     /// connection are the window's, lent for each call; its exchanges take the window's
-    /// `numbers`.
-    pub(crate) fn window(ask: Ask, watch: Watch, numbers: Numbers) -> Local {
+    /// `numbers`. `lending` keeps the calls lent, the earlier sessions' included.
+    pub(crate) fn window(ask: Ask, watch: Watch, numbers: Numbers, lending: Lending) -> Local {
         let mut l = Local::new(
             RunArgs::new(PathBuf::new()),
             Permit::Ask(ask),
@@ -391,6 +437,7 @@ impl Local {
         );
         l.base.numbers = numbers;
         l.watch = Some(watch);
+        l.lent = Some(lending);
         l
     }
 
@@ -424,11 +471,17 @@ impl Local {
         self.decoded_for = now;
         self.system = system;
         self.card = card;
+        if let Some(l) = &self.lent {
+            l.lock().now = Some(Instant::now());
+        }
     }
 
     /// And takes them back after the call, as the call left them.
     pub(crate) fn give_back(&mut self) -> (Option<Box<dyn CardSystem>>, Option<Card>) {
         self.decoded_for = self.card.as_ref().map(|c| (c.name.clone(), c.atr.clone()));
+        if let Some(l) = &self.lent {
+            l.end_call();
+        }
         (self.system.take(), self.card.take())
     }
 
@@ -1306,19 +1359,34 @@ impl Local {
         stalls
     }
 
-    /// One look at the stalled commands: the service's, those still unanswered and those
-    /// answered at last read at once, then the connection's. A command the connection's read
-    /// no longer finds is answered: the next look tells it.
+    /// Whether a stalled command is the agent's: in the window, one its calls sent; else any.
+    fn agents(&self) -> impl Fn(&Stall) -> bool {
+        let lent = self.lent.as_ref().map(|l| l.lock().clone());
+        move |s| lent.as_ref().is_none_or(|l| l.sent(s))
+    }
+
+    /// One look at the stalled commands: the service's, those still unanswered and those of
+    /// the agent answered at last read at once, then the connection's. A command the
+    /// connection's read no longer finds is answered: the next look tells it. In the window,
+    /// the person's late answers stay for the window to tell.
     fn look_at_stalls(&mut self) -> StallLook {
+        let agents = self.agents();
+        let looked = self.system.is_some();
         let (mut stalls, now) = self
             .system
             .as_mut()
-            .map(|s| s.look_at_stalls(&|_| true))
+            .map(|s| s.look_at_stalls(&agents))
             .unwrap_or_default();
         if let Some(s) = self.card.as_ref().and_then(|c| c.link.stall()) {
             if !stalls.contains(&s) {
                 stalls.push(s);
             }
+        }
+        // A call before that left no command unanswered has nothing more to tell.
+        if let Some(l) = self.lent.as_ref().filter(|_| looked) {
+            l.lock()
+                .before
+                .retain(|(from, to)| stalls.iter().any(|s| (*from..=*to).contains(&s.since)));
         }
         let mut late = std::mem::take(&mut self.late_left);
         late.extend(now);
@@ -1327,7 +1395,9 @@ impl Local {
 
     /// Tells the agent, after the reply `r`, of a command ApduStudio stopped waiting for in
     /// this call (or in one whose reply the client didn't take), once, and of those the readers
-    /// answered at last: as `readers` saw them, when it listed them.
+    /// answered at last: as `readers` saw them, when it listed them. In the window, the
+    /// person's commands are the window's to tell: `readers` marks their readers busy, and a
+    /// call that needs one says it is busy.
     fn tell_stalls(&mut self, r: &mut Reply, cancel: &Cancel) {
         let StallLook { late, stalls } = match self.look.take() {
             Some(look) => look,
@@ -1342,8 +1412,9 @@ impl Local {
         } else {
             self.late_left = late;
         }
+        let agents = self.agents();
         for s in stalls {
-            if self.told.contains(&s) {
+            if self.told.contains(&s) || !agents(&s) {
                 continue;
             }
             notes.push(stall_text(&s, cancel));

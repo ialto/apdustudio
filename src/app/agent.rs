@@ -23,7 +23,7 @@ use serde_json::{json, Map, Value};
 use super::dialogs::Dialog;
 use super::transcript::{Body, Channel, Level, Verdict};
 use super::{ApduStudio, CardInfo};
-use crate::cli::mcp::{known, Ask, Card, Destination, Hosted, Local, Watch};
+use crate::cli::mcp::{known, Ask, Card, Destination, Hosted, Lending, Local, Watch};
 use crate::js::host::Outgoing;
 use crate::mcp::channel::{self, Stream};
 use crate::mcp::{guard, Cancel, Reply, Tools};
@@ -209,6 +209,8 @@ pub(super) struct AgentState {
     cancelled: HashSet<String>,
     /// The agent's session; away on the reader thread during a call.
     session: Option<Local>,
+    /// The calls the window lent its service for, kept beyond a session lost with its call.
+    lending: Lending,
     /// The channel's name, or why the window doesn't serve agents.
     pub(super) channel: Option<Result<String, String>>,
     /// The agent of the latest call ("Claude Code").
@@ -238,6 +240,7 @@ impl Default for AgentState {
             current: None,
             cancelled: HashSet::new(),
             session: None,
+            lending: Lending::default(),
             channel: None,
             client: None,
             approved: Vec::new(),
@@ -685,7 +688,12 @@ impl ApduStudio {
             let _ = lines.send(l.to_string());
             wake(&ctx);
         });
-        Local::window(ask, watch, self.transcript.numbers())
+        Local::window(
+            ask,
+            watch,
+            self.transcript.numbers(),
+            self.agent.lending.clone(),
+        )
     }
 
     fn start_agent_call(&mut self, c: Call) {
@@ -788,6 +796,11 @@ impl ApduStudio {
             return;
         };
         self.dialogs.retain(|d| !d.is_agent());
+        if r.is_err() {
+            // The session was lost with the call: the call ends here, and the next session
+            // knows that its stalled commands are the agent's.
+            self.agent.lending.end_call();
+        }
         let mut reply = match r {
             Ok((session, reply, after)) => {
                 self.agent.session = Some(session);

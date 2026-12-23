@@ -108,6 +108,11 @@ major number.
 
   An approval the agent's call asks shows in front of About. The MCP server's instructions say
   so.
+- In the window, an agent's call took the late answer of a command you had stopped waiting for:
+  the agent was told of a command it hadn't sent, as if it were its own, and the window said
+  only that the reader was free again. The agent is now told only of the commands its calls
+  sent (`readers` still marks busy a reader your command keeps), and the window tells you your
+  command's answer.
 - A stop that came while the JavaScript console's engine was starting was forgotten: Esc at once
   on the session's first entry, or an agent's `eval` cancelled as soon as it came, left a loop
   running for good. The stop now ends the entry it came for, whenever it comes.

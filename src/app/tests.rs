@@ -3709,6 +3709,52 @@ fn an_agent_call_that_panics_ends_the_connection_and_the_window_goes_on() {
     assert!(a.card_open, "connected again: {}", a.status);
 }
 
+/// A call that panics loses the agent's session, not the calls the window lent it: a command an
+/// earlier call left unanswered is still the agent's, and its late answer is told to the agent.
+#[test]
+fn an_agent_s_late_answer_outlives_a_call_that_panics() {
+    const PANICS: [u8; 5] = [0x00, 0xB0, 0x00, 0x00, 0x04];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader("Other Reader 1", &[0x3B, 0x00]);
+    f.hang_on(&HANGS);
+    f.panic_on(&PANICS);
+    let mut a = connected(&f);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 B0 00 00 02", "timeout": 0.3 }),
+    );
+    assert!(r.error, "{}", r.text);
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": "Other" }));
+    assert!(!r.error, "{}", r.text);
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "00 B0 00 00 04" }),
+    );
+    assert!(
+        r.text.contains("failed on an internal error of ApduStudio"),
+        "{}",
+        r.text
+    );
+
+    f.release();
+    let end = Instant::now() + Duration::from_secs(10);
+    let r = loop {
+        let r = agent(&mut a, "readers", serde_json::json!({}));
+        if !r.text.contains("busy:") || Instant::now() > end {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        r.text
+            .contains("Test Reader 0 answered at last the command 00 B0 00 00 02"),
+        "{}",
+        r.text
+    );
+}
+
 const VERIFY: [u8; 13] = [
     0x00, 0x20, 0x00, 0x80, 0x08, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
 ];

@@ -741,7 +741,9 @@ command, and what ends it: taking the card out, or unplugging the reader. A phon
 stop the command instead, and the call ends as the phone says. Until the reader
 answers, the calls that need it say that it is busy, while `readers` (which marks it busy),
 `exchanges`, `describe` and `reference` answer, and `connect` can choose another reader. The
-reader's late answer is told with the next call.
+reader's late answer is told with the next call. In the window, the agent is told only of the
+commands its calls sent: a reader the person's command keeps is marked busy, and the window
+tells the person its late answer.
 
 ## Settings
 
