@@ -46,7 +46,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "Connect: if the reader is empty, ApduStudio waits for a card; Cancel or Esc stops waiting.",
                 "Once connected, the second row shows the share mode, the protocol and the card's ATR.",
                 "The selected reader is looked at twice a second: a card put in (with its ATR, decoded in the detail) or taken out is noted in the exchanges.",
-                "Taking out the connected card loses the connection, as the second row says: Reconnect appears beside Disconnect and connects again, the same way, once a card is back.",
+                "Taking out the connected card loses the connection, as the second row says: Reconnect appears beside Disconnect and connects again, the same way, once a card is back. Run does it too, before its first command (see Scripts).",
             ]),
             H("Disconnect"),
             P("The list beside Disconnect says what the reader does with the card. Power down \
@@ -139,6 +139,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "Each row shows the command (\"reader\" before it when it goes to the reader), its step, the expected answer and the last result.",
                 "Run (F5) sends every command, the number of times in Iterations. Stop or Esc ends the run after the command on its way; one the reader doesn't answer is given up half a second later.",
                 "Step (F6) sends the selected command, to the card or the reader, and selects the next.",
+                "Before its first command, Run asks the reader how the connection stands. Lost (the card taken out, changed, or activated again on a phone) with a card in the reader, it connects again, the same way, as Reconnect does, and says so in the exchanges, with the card's ATR and whether it is another card. With no card in the reader, the run doesn't start. Only then: a card lost during a run stops it. Step, Send and agents don't connect again: a command sent alone may count on what the card held, an application selected or a sector authenticated.",
                 "Before a run, the card's ATR is compared with the script's atr: line, if it has one. --expert skips this check.",
                 "A command holding a placeholder (<...>) is skipped and counts as failed.",
                 "A VERIFY (ISO 7816-4: interindustry class, INS 20 or 21) that fails stops the run, so a wrong PIN isn't presented again: failing means not the expected answer when the script gives one (a wrong-PIN test expects 63Cx), else not 9000. Whatever the command (a proprietary VERIFY, an authentication), an answer that counts tries, 63Cx or 69 83, stops it too unless the script expects it.",

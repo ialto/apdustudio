@@ -115,7 +115,10 @@ export default function ({ aid }) {
   default export then runs with their values.
 - The module's top level runs when it is loaded: imports and declarations. A card or a question
   there is refused, with an error that says to move it into the default function.
-- Without `meta.readers` (see "Several readers"), the script uses the connected card.
+- Without `meta.readers` (see "Several readers"), the script uses the connected card. In the
+  window, when that card was taken out, changed or activated again on a phone, Run connects
+  again first to the card in the reader, so `reader()` gives the card there, its ATR included;
+  with no card, the run doesn't start.
 - A script checks the ATR itself when it needs to: `expect(card.atr).toMatch("3B 8? *")`.
 
 ## The API

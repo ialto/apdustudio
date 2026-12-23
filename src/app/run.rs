@@ -21,18 +21,19 @@ impl ApduStudio {
         if !self.need_card() || self.reader_busy() {
             return;
         }
-        let Some(exp) = self
+        let exp = self
             .scenario
             .atr_expected
             .clone()
-            .filter(|_| !self.opts.expert)
-        else {
-            self.begin_run();
-            return;
-        };
-        self.worker.call(
-            |d| d.card.as_ref().and_then(|c| c.status().ok()).map(|s| s.atr),
-            move |app: &mut ApduStudio, r| match runner::check_atr(&exp, r.ok().flatten()) {
+            .filter(|_| !self.opts.expert);
+        // The connection as it is now, connected again if its card changed; then the card's
+        // ATR against the script's atr: line.
+        self.before_run(move |app, atr| {
+            let Some(exp) = exp else {
+                app.begin_run();
+                return;
+            };
+            match runner::check_atr(&exp, atr) {
                 AtrCheck::Matches => app.begin_run(),
                 AtrCheck::Unreadable => app.alert(
                     "The card's ATR can't be read, so it can't be checked against the script's atr: line. Connect again.",
@@ -40,8 +41,8 @@ impl ApduStudio {
                 AtrCheck::Differs => app.alert(
                     "This card's ATR isn't the one the script expects (its atr: line). Use the script written for this card, or start ApduStudio with --expert to skip the check.",
                 ),
-            },
-        );
+            }
+        });
     }
 
     pub(super) fn begin_run(&mut self) {

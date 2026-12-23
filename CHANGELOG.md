@@ -77,6 +77,16 @@ major number.
   session's first entry and before the first of each new day, in the list and in what Copy and
   Save... write as text; the detail gives the day on its time's hover. The JSON lines and the
   `exchanges` tool have no time, as before.
+- **Run** connects again when the connection's card was taken out, changed or activated again
+  on a phone, and a card is in the reader, as **Reconnect** does, the same way, then runs. It
+  stopped at its first command with `SCARD_W_REMOVED_CARD`, a card in the reader, and a
+  JavaScript run's `reader()` could give the card before's ATR. It asks the reader how the
+  connection stands as it starts, so a change the window hadn't looked at yet counts too. The
+  exchanges say it before the run, with the card's ATR, and whether it is another card; with no
+  card in the reader, the run doesn't start, and says to put one in. Only before the first
+  command: a card lost during a run stops it, as before. A command sent alone (**Send**,
+  **Step**) and an agent's don't connect again, since they may count on what the card held, and
+  what an agent was allowed for the session ends when Run connects again.
 - Readers' state, Card state and Reader info are each one line in the exchanges, as Card info
   is ("Reader info, ApduStudio Demo Reader 0: 6 standard attributes, 1 PC/SC part 10
   feature."), where they were blocks of text, their values not lined up. The detail opens on

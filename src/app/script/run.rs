@@ -19,6 +19,13 @@ impl ApduStudio {
         if !self.need_card() || self.reader_busy() {
             return;
         }
+        // The connection as it is now, connected again if its card changed (`before_run`):
+        // reader() gives the card there.
+        self.before_run(|app, _| app.begin_js_run());
+    }
+
+    /// Starts the JavaScript run, the connection checked (`start_js_run`).
+    fn begin_js_run(&mut self) {
         let Some(js) = self.js.as_mut() else {
             return;
         };

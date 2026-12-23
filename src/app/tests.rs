@@ -2434,6 +2434,7 @@ fn closing_during_a_run_stops_it_and_disconnects_as_chosen() {
     let mut a = connected(&f);
     a.scenario = script("card: 00 84 00 00 08\ncard: 00 84 00 00 08\ncard: 00 84 00 00 08\n");
     a.start_run();
+    a.settle();
     assert!(a.running);
     assert!(frame_closing(&mut a), "the window stays open");
     let Some(Dialog::Confirm { text, .. }) = a.dialogs.front() else {
@@ -2602,6 +2603,7 @@ fn a_run_goes_on_in_a_minimized_window() {
     let ctx = egui::Context::default();
     a.scenario = script(&"card: 00 84 00 00 08\n".repeat(30));
     a.start_run();
+    a.settle();
     let end = Instant::now() + Duration::from_secs(10);
     let mut passes = 0;
     while a.running {
@@ -3082,6 +3084,7 @@ fn run_js_to_end(
     answer: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Vec<(String, String)>> {
     a.start_js_run();
+    a.settle();
     let mut offered = Vec::new();
     for _ in 0..2000 {
         if !a.running {
@@ -3458,6 +3461,7 @@ export default function () {
     a.open_path(p);
     let before = transmits(&f);
     a.start_js_run();
+    a.settle();
     // Frames as the window runs them: the reader thread's answers, then the script, then
     // drawing, which the pause stands for.
     let mut frames = 0;
@@ -3519,6 +3523,7 @@ export default function () {
     // second, the only other one first.
     let offered = std::cell::RefCell::new(Vec::new());
     a.start_js_run();
+    a.settle();
     for _ in 0..500 {
         a.step_js(false);
         a.settle();
@@ -3844,7 +3849,6 @@ fn a_run_stopped_by_the_reader_thread_says_so() {
     f.panic_on(&[0x00, 0xB0, 0x00, 0x00, 0x04]);
     let mut a = connected(&f);
     a.scenario = script("card: 00 B0 00 00 04\ncard: 00 84 00 00 08\n");
-    a.start_run();
     run_to_end(&mut a);
     let m = messages(&a);
     assert!(
@@ -4206,6 +4210,7 @@ fn stop_at_once(f: &FakeSystem, before: impl FnOnce(&mut ApduStudio)) -> ApduStu
     );
     a.open_path(p.clone());
     a.start_js_run();
+    a.settle();
     before(&mut a);
     let t = Instant::now();
     while !a.worker.busy() {
@@ -4293,6 +4298,7 @@ fn stop_gives_up_a_command_the_reader_never_answers() {
     let mut a = connected(&f);
     a.scenario = script("card: 00B0000002\ncard: 0084000008\n");
     a.start_run();
+    a.settle();
     a.step_run(false);
     assert!(a.worker.busy(), "the command is on its way");
     std::thread::sleep(Duration::from_millis(50));
@@ -4342,6 +4348,7 @@ fn stop_gives_up_a_command_the_reader_never_answers() {
         last_reading(&a)
     );
     a.start_run();
+    a.settle();
     assert!(!a.running);
     assert!(
         a.status.starts_with(
@@ -4488,6 +4495,7 @@ fn stop_gives_up_a_javascript_command_the_reader_never_answers() {
     );
     a.open_path(p.clone());
     a.start_js_run();
+    a.settle();
     let t = Instant::now();
     while !a.worker.busy() {
         assert!(
@@ -5025,8 +5033,8 @@ fn an_approval_offers_to_trust_what_a_library_declares() {
 // ------------------------------------------------------------ the card's errors
 
 /// A card taken out after the connection: a command and Card state fail with PC/SC's error and
-/// say to connect again; a run stops at its first command. It used to go on, each command
-/// failing: with a phone, 435 failed so.
+/// say to connect again; a run doesn't start, and says to put a card in. Runs used to go on,
+/// each command failing: with a phone, 435 failed so.
 #[test]
 fn a_card_taken_out_fails_commands_and_says_to_connect_again() {
     let f = FakeSystem::with_card(READER, &ATR);
@@ -5053,8 +5061,12 @@ fn a_card_taken_out_fails_commands_and_says_to_connect_again() {
     run_to_end(&mut a);
     assert_eq!(
         a.status,
-        "Run stopped, its connection lost: 0 passed, 1 failed. Reconnect, then Run again."
+        format!(
+            "No card in {READER}: the connection's card is gone, and the run didn't start. Put \
+             a card in, then Run again."
+        )
     );
+    assert!(a.run.is_none() && a.card_removed);
     assert_eq!(transmits(&f), 0, "nothing reached a card");
 
     // Connected again to the card put back, it answers.
@@ -5205,6 +5217,7 @@ fn an_apdu_run_sends_many_commands_a_frame() {
     a.scenario = script(&"card: 00A40000027F10\nexpect: 9000\n".repeat(60));
     let before = transmits(&f);
     a.start_run();
+    a.settle();
     let mut frames = 0;
     while a.running && frames < 1000 {
         a.pump();
@@ -7376,6 +7389,7 @@ export default function () { reader().send("00A4040006F04150445501").expect("90 
     );
     a.open_path(p);
     a.start_js_run();
+    a.settle();
     let mut form = None;
     for _ in 0..2000 {
         a.step_js(false);
@@ -7541,6 +7555,7 @@ export default function () { reader().send("00A4040006F04150445501"); }
     a.open_path(p);
     a.repeat_count = "300".into();
     a.start_js_run();
+    a.settle();
     let mut taken = false;
     for _ in 0..4000 {
         if !a.running {
@@ -7596,6 +7611,468 @@ fn a_run_on_a_phone_stops_where_its_card_leaves_and_tells_it_there() {
     a_run_whose_card_leaves(a, &|| sim.lay(false));
     let (a, sim) = on_the_phone_with_its_card();
     a_javascript_run_whose_card_leaves(a, "leaves-phone", &|| sim.lay(false));
+}
+
+// ------------------------------------------------------------ Run connects again
+
+/// Every entry of the exchanges, as `since_the_run` gives them.
+fn all_entries(a: &ApduStudio) -> Vec<String> {
+    a.transcript
+        .entries()
+        .map(|e| match &e.body {
+            Body::Exchange { reply: Ok(r), .. } => {
+                format!("answer {}", scenario::hex_spaced(&r[r.len() - 2..]))
+            }
+            Body::Exchange { reply: Err(e), .. } => format!("error {e}"),
+            Body::Note { text, .. } => text.clone(),
+        })
+        .collect()
+}
+
+/// The `.apdu` script of one SELECT of the demo's AID, run `times` times.
+fn select_demo_script(a: &mut ApduStudio, times: u32) {
+    a.scenario = scenario::parse(&format!(
+        "apdustudio-script 1\ncard: {}\n",
+        scenario::hex_spaced(&SELECT_DEMO)
+    ))
+    .expect("a script");
+    a.reset_row_results();
+    a.repeat_count = times.to_string();
+}
+
+/// What Run says when it connected again to `reader`, to `which` card.
+fn connected_again(reader: &str, which: &str) -> String {
+    format!(
+        "The connection to {reader} was lost (its card taken out, changed or activated again): \
+         Run connected again, the same way, before its first command, to {which}."
+    )
+}
+
+/// Since the entry `from`: Run's word that it connected again, then the connection's note
+/// with the card's ATR, then the run's first line, and the run's command answered.
+fn run_connected_again_first(a: &ApduStudio, from: usize, reader: &str, which: &str, atr: &[u8]) {
+    let e = &all_entries(a)[from..];
+    assert_eq!(e[0], connected_again(reader, which), "{e:?}");
+    assert!(
+        e[1].starts_with(&format!("Connected to {reader} (Shared"))
+            && e[1].ends_with(&format!("\nATR {}", super::transcript::hex(atr))),
+        "{e:?}"
+    );
+    assert!(e[2].starts_with("Run: "), "{e:?}");
+    assert!(e.contains(&"answer 90 00".to_string()), "{e:?}");
+    assert!(a.card_open && !a.card_removed);
+    assert_eq!(a.card_info.as_ref().map(|c| c.atr.as_slice()), Some(atr));
+}
+
+/// The connection's card taken out and put back since (or activated again on a phone): Run
+/// connects again, the same way, says so before the run's first line, with the card's ATR, and
+/// runs. Whether a look told it first or not: the reader thread knows, when the window may not
+/// have looked yet.
+#[test]
+fn run_connects_again_to_the_card_put_back() {
+    for told in [false, true] {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+        let mut a = connected(&f);
+        // The window's look between: it counts the reader's events from there.
+        look(&mut a);
+        f.set_card(None);
+        f.set_card(Some(FakeCard {
+            atr: ATR.to_vec(),
+            protocol: Protocol::T1,
+        }));
+        if told {
+            look(&mut a);
+            assert!(a.card_removed, "told");
+        }
+        let from = a.transcript.len();
+        select_demo_script(&mut a, 1);
+        run_to_end(&mut a);
+        run_connected_again_first(&a, from, READER, "a card with the same ATR as before", &ATR);
+        assert_eq!(a.status, "Run finished: 1 passed, 0 failed.");
+        assert_eq!(transmits(&f), 1);
+    }
+
+    // On a phone, the card laid again: activated again (§8.2).
+    let (mut a, sim) = on_the_phone_with_its_card();
+    let atr = a.card_info.as_ref().expect("connected").atr.clone();
+    sim.lay(false);
+    sim.lay(true);
+    let from = a.transcript.len();
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    let phone = crate::demo::PHONE_READER;
+    run_connected_again_first(&a, from, phone, "a card with the same ATR as before", &atr);
+}
+
+/// Another card in the reader: Run says it is another, and a JavaScript run's reader() gives
+/// its ATR, where it gave the card's before.
+#[test]
+fn run_connects_again_to_another_card_and_says_so() {
+    const OTHER: [u8; 4] = [0x3B, 0x02, 0x14, 0x51];
+    for js in [false, true] {
+        let f = FakeSystem::with_card(READER, &ATR);
+        f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+        let mut a = connected(&f);
+        f.set_card(Some(FakeCard {
+            atr: OTHER.to_vec(),
+            protocol: Protocol::T1,
+        }));
+        let mut from = a.transcript.len();
+        if js {
+            let p = js_script(
+                "another-card",
+                r#"
+import { reader, hex } from "apdustudio";
+export default function () {
+  console.log(`ATR ${hex(reader().atr)}`);
+  reader().send("00A4040006F04150445501");
+}
+"#,
+            );
+            a.open_path(p);
+            from = a.transcript.len();
+            run_js_to_end(&mut a, &|_| None);
+            let e = all_entries(&a);
+            let said = format!("ATR {}", scenario::hex_spaced(&OTHER));
+            let run = e.iter().position(|t| t.starts_with("Run: "));
+            let printed = e.iter().rposition(|t| *t == said);
+            assert!(
+                run.zip(printed).is_some_and(|(r, p)| r < p),
+                "reader() gives the card there: {e:?}"
+            );
+        } else {
+            select_demo_script(&mut a, 1);
+            run_to_end(&mut a);
+        }
+        run_connected_again_first(
+            &a,
+            from,
+            READER,
+            "another card: its ATR isn't the one before",
+            &OTHER,
+        );
+    }
+}
+
+/// No card in the reader: the run doesn't start, and says to put one in (lay one on a phone);
+/// it doesn't wait for one.
+#[test]
+fn run_without_a_card_does_not_start_and_says_to_put_one_in() {
+    let (mut a, sim) = on_the_phone_with_its_card();
+    sim.lay(false);
+    select_demo_script(&mut a, 1);
+    a.start_run();
+    a.settle();
+    let phone = crate::demo::PHONE_READER;
+    assert_eq!(
+        a.status,
+        format!(
+            "No card in {phone}: the connection's card is gone, and the run didn't start. Lay a \
+             card on the phone, then Run again."
+        )
+    );
+    assert!(!a.running && a.run.is_none() && a.waiting.is_none());
+    assert!(a.card_removed, "Reconnect is offered");
+    assert!(
+        !all_entries(&a).iter().any(|t| t.starts_with("Run: ")),
+        "no run"
+    );
+    // A JavaScript run neither.
+    let p = js_script(
+        "no-card",
+        r#"
+import { reader } from "apdustudio";
+export default function () { reader().send("00A4040006F04150445501"); }
+"#,
+    );
+    a.open_path(p);
+    a.start_js_run();
+    a.settle();
+    assert!(
+        a.status.starts_with(&format!("No card in {phone}")),
+        "{}",
+        a.status
+    );
+    assert!(!a.running && a.js_run.is_none());
+}
+
+/// Run connects again before its first command only: a card taken out and put back during a
+/// run of several iterations stops it, as before, and the run connects to nothing.
+#[test]
+fn a_card_put_back_during_a_run_stops_it_all_the_same() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    select_demo_script(&mut a, 3);
+    a.start_run();
+    a.settle();
+    while answered(&a) < 1 {
+        assert!(a.running, "{}", a.status);
+        a.step_run(false);
+        a.settle();
+    }
+    f.set_card(None);
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    for _ in 0..10 {
+        if !a.running {
+            break;
+        }
+        a.step_run(false);
+        a.settle();
+    }
+    assert!(!a.running, "{}", a.status);
+    assert_eq!(
+        a.status,
+        "Run stopped, its connection lost: 1 passed, 1 failed. Reconnect, then Run again."
+    );
+    assert_eq!(transmits(&f), 1);
+    let e = all_entries(&a);
+    assert!(
+        !e.iter().any(|t| t.contains("Run connected again")),
+        "{e:?}"
+    );
+}
+
+/// A command sent alone (Send, Step) may count on what the card held (an application
+/// selected, a sector authenticated): it keeps the error and Reconnect, and connects to
+/// nothing.
+#[test]
+fn send_and_step_do_not_connect_again() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    f.set_card(None);
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    a.command_text = scenario::hex_spaced(&SELECT_DEMO);
+    a.do_transmit();
+    a.settle();
+    assert!(a.status.contains("SCARD_W_REMOVED_CARD"), "{}", a.status);
+    select_demo_script(&mut a, 1);
+    a.step_selected();
+    a.settle();
+    assert!(a.status.contains("SCARD_W_REMOVED_CARD"), "{}", a.status);
+    assert_eq!(transmits(&f), 0);
+    assert!(
+        !all_entries(&a)
+            .iter()
+            .any(|t| t.contains("Run connected again")),
+        "connected again"
+    );
+}
+
+/// An agent's command on the lost connection keeps its error, as before: nothing connects
+/// again for an agent. What the person allowed it for the session ends when Run connects
+/// again to the card there, as when a look finds the card taken out: a card of the same ATR
+/// may be another.
+#[test]
+fn an_agent_does_not_connect_again_and_its_allowance_ends_with_run_s() {
+    const VERIFY: &str = "00 20 00 80 04 31 32 33 34";
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, true, true);
+    assert!(!agent_reply(&mut a, &rx).error);
+    let sent = transmits(&f);
+
+    f.set_card(None);
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": scenario::hex_spaced(&SELECT_DEMO) }),
+    );
+    assert!(
+        r.error && r.text.contains("SCARD_W_REMOVED_CARD"),
+        "{}",
+        r.text
+    );
+    assert_eq!(transmits(&f), sent, "nothing connected again");
+
+    // The person's Run connects again: the agent's VERIFY asks again.
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    assert_eq!(a.status, "Run finished: 1 passed, 0 failed.");
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+/// Another card, and a script whose atr: line was written for the card before: Run connects
+/// again, then checks that card's ATR, not the one before, and refuses the run; nothing is
+/// sent.
+#[test]
+fn run_checks_the_atr_line_against_the_card_it_connected_again_to() {
+    const OTHER: [u8; 4] = [0x3B, 0x02, 0x14, 0x51];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    f.set_card(Some(FakeCard {
+        atr: OTHER.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    a.scenario = scenario::parse(&format!(
+        "apdustudio-script 1\natr: {}\ncard: {}\n",
+        scenario::hex_spaced(&ATR),
+        scenario::hex_spaced(&SELECT_DEMO)
+    ))
+    .expect("a script");
+    a.reset_row_results();
+    let from = a.transcript.len();
+    a.start_run();
+    a.settle();
+    let e = &all_entries(&a)[from..];
+    assert_eq!(
+        e[0],
+        connected_again(READER, "another card: its ATR isn't the one before"),
+        "{e:?}"
+    );
+    assert!(
+        a.status
+            .starts_with("This card's ATR isn't the one the script expects"),
+        "{}",
+        a.status
+    );
+    assert!(!a.running && a.run.is_none());
+    assert_eq!(transmits(&f), 0);
+}
+
+/// A card reset by another program: its connection fails until it connects again
+/// (SCARD_W_RESET_CARD), as one whose card was taken out. Run connects again to it.
+#[test]
+fn run_connects_again_to_a_card_reset_by_another_program() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    let mut a = connected(&f);
+    f.fail_next(reader::fake::Op::Status, reader::Error::ResetCard);
+    let from = a.transcript.len();
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    run_connected_again_first(&a, from, READER, "a card with the same ATR as before", &ATR);
+    assert_eq!(transmits(&f), 1);
+}
+
+/// A Direct connection talks to the reader, with or without a card: its run goes as before,
+/// the card taken out. Whether the reader's state reads while the connection holds it (not on
+/// Windows, as the fake; with pcsc-lite) or not: read, a look tells the card taken out.
+#[test]
+fn a_direct_connection_s_run_goes_without_a_card() {
+    for readable in [false, true] {
+        let f = FakeSystem::with_card(READER, &ATR);
+        let mut a = app_with(&f);
+        a.do_connect(Share::Direct, Proto::Any);
+        a.settle();
+        assert!(a.card_open, "{}", a.status);
+        if readable {
+            f.state.lock().unwrap().held_direct.clear();
+        }
+        look(&mut a);
+        f.set_card(None);
+        look(&mut a);
+        assert_eq!(a.card_removed, readable, "told");
+        a.scenario = script("reader: 01 02 03\n");
+        a.reset_row_results();
+        run_to_end(&mut a);
+        let e = all_entries(&a);
+        assert!(e.iter().any(|t| t.starts_with("Run: ")), "{e:?}");
+        assert!(
+            !e.iter()
+                .any(|t| t.contains("Run connected again") || t.starts_with("No card in")),
+            "{e:?}"
+        );
+    }
+}
+
+/// What an agent was allowed for the session ends when Run finds no card in the reader, as
+/// when a look finds it taken out: the card put back may be another of the same ATR.
+#[test]
+fn an_agent_s_allowance_ends_when_run_finds_no_card() {
+    const VERIFY: &str = "00 20 00 80 04 31 32 33 34";
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, true, true);
+    assert!(!agent_reply(&mut a, &rx).error);
+
+    f.set_card(None);
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    assert!(a.status.starts_with("No card in"), "{}", a.status);
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    let r = agent(&mut a, "connect", serde_json::json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", serde_json::json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
+/// Run connects again the way the connection was made, as Reconnect: not the way the window's
+/// choices say now.
+#[test]
+fn run_connects_again_the_way_the_connection_was_made() {
+    const OTHER: [u8; 4] = [0x3B, 0x02, 0x14, 0x51];
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    let mut a = app_with(&f);
+    a.do_connect(Share::Exclusive, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "{}", a.status);
+    a.share = Share::Shared;
+    f.set_card(Some(FakeCard {
+        atr: OTHER.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    let from = a.transcript.len();
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    let e = &all_entries(&a)[from..];
+    assert!(
+        e[1].starts_with(&format!("Connected to {READER} (Exclusive")),
+        "{e:?}"
+    );
+    assert_eq!(
+        a.card_info.as_ref().map(|c| c.share),
+        Some(Share::Exclusive)
+    );
+}
+
+/// A phone that isn't there (its app off the screen): Run goes as before, and its first
+/// command says why it fails; nothing connects again, and it says nothing of a card.
+#[test]
+fn run_with_the_phone_away_goes_as_before() {
+    let (mut a, sim) = on_the_phone_with_its_card();
+    sim.away(true);
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    let e = all_entries(&a);
+    assert!(e.iter().any(|t| t.starts_with("Run: ")), "{e:?}");
+    assert!(
+        !e.iter()
+            .any(|t| t.contains("Run connected again") || t.starts_with("No card in")),
+        "{e:?}"
+    );
+    assert!(a.status.starts_with("Run stopped"), "{}", a.status);
 }
 
 /// A card taken out and put back between two looks: the reader's count of cards in and out
@@ -7793,6 +8270,7 @@ export default function () { reader().send("00 84 00 00 08").expect("90 00"); }
     );
     a.open_path(p);
     a.start_js_run();
+    a.settle();
     let end = Instant::now() + Duration::from_secs(10);
     while !matches!(a.dialogs.front(), Some(dialogs::Dialog::Form { .. })) {
         assert!(

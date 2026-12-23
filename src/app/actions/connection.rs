@@ -774,6 +774,88 @@ impl ApduStudio {
         self.do_connect(self.share, self.proto);
     }
 
+    /// Before a run (Run, F5), the window's connection as the reader thread finds it now, not
+    /// as the last look left it: a look may not have run since the card changed, and a card
+    /// laid again on a phone, or another put in its place, leaves the reader as full as it
+    /// was. Lost (its card taken out, changed or activated again) with a card in the reader,
+    /// it connects again as Reconnect does, the same way, and says so before the run's first
+    /// line; with no card, the run doesn't start. Then `go`, with the card's ATR when it can
+    /// be read. Only here, before the run's first command: a card lost during a run stops it,
+    /// and a command sent alone (Send, Step) or an agent's keeps the error and Reconnect,
+    /// since it may count on what the card held (an application selected, a sector
+    /// authenticated).
+    pub(in crate::app) fn before_run(
+        &mut self,
+        go: impl FnOnce(&mut ApduStudio, Option<Vec<u8>>) + 'static,
+    ) {
+        let name = self.reader_name();
+        let (share, proto) = self
+            .card_info
+            .as_ref()
+            .map_or((self.share, self.proto), |c| (c.share, c.proto));
+        let lost = self.card_removed;
+        let reader = name.clone();
+        self.worker.call(
+            move |d| fresh(d, &reader, share, proto, lost),
+            move |app: &mut ApduStudio, r| match r {
+                Err(e) => app.reader_failed(&e),
+                Ok(Fresh::Holds(atr)) => go(app, atr),
+                Ok(Fresh::NoCard) => app.no_card_to_run(&name),
+                Ok(Fresh::Again(c)) => {
+                    let atr = match &c {
+                        Connect::Connected { status, .. } => {
+                            Some(status.as_ref().map(|s| s.atr.clone()))
+                        }
+                        _ => None,
+                    };
+                    match atr {
+                        Some(atr) => {
+                            app.connected_again_to_run(&name, atr.as_deref());
+                            app.connected(Ok(c), &name, share, proto);
+                            go(app, atr);
+                        }
+                        // Says why; the run doesn't start.
+                        None => app.connected(Ok(c), &name, share, proto),
+                    }
+                }
+            },
+        );
+    }
+
+    /// Run connected again (`before_run`): says it, and whether the card is another, before
+    /// the connection's note gives its ATR. Allowances given to agents for the card end, as
+    /// when a look finds it taken out.
+    fn connected_again_to_run(&mut self, name: &str, atr: Option<&[u8]>) {
+        self.end_allowances(name);
+        let before = self.card_info.as_ref().map(|c| c.atr.as_slice());
+        let which = match (before, atr) {
+            (Some(b), Some(a)) if a == b => "a card with the same ATR as before",
+            (Some(b), Some(_)) if !b.is_empty() => "another card: its ATR isn't the one before",
+            _ => "the card there now",
+        };
+        let text = format!(
+            "The connection to {name} was lost (its card taken out, changed or activated \
+             again): Run connected again, the same way, before its first command, to {which}."
+        );
+        self.transcript.note(Level::Info, text.clone());
+        self.log(&format!("{text}\n"));
+    }
+
+    /// Run found the connection lost and no card in the reader: the run doesn't start.
+    fn no_card_to_run(&mut self, name: &str) {
+        self.end_allowances(name);
+        self.card_removed = true;
+        let put = if self.phone.phones.has(name) {
+            "Lay a card on the phone"
+        } else {
+            "Put a card in"
+        };
+        self.message(format!(
+            "No card in {name}: the connection's card is gone, and the run didn't start. {put}, \
+             then Run again."
+        ));
+    }
+
     /// Waiting for a card: connects once one is in the reader.
     pub(in crate::app) fn wait_for_card(&mut self) {
         let Some((share, proto)) = self.waiting else {
@@ -903,6 +985,42 @@ fn reset_instead(c: &mut dyn reader::CardLink, share: Share, proto: Proto) -> In
         Ok(()) => Instead::Reset,
         Err(RemovedCard | NoSmartcard) => Instead::Gone,
         Err(e) => Instead::Left(card::link_error_text(&*c, e)),
+    }
+}
+
+/// What Run finds of the window's connection before its first command (`before_run`).
+enum Fresh {
+    /// It holds, or what became of it can't be told (a phone that isn't there, a Direct
+    /// connection): the run goes as it did. The card's ATR when it can be read.
+    Holds(Option<Vec<u8>>),
+    /// It was lost and a card is in the reader: connected again.
+    Again(Connect),
+    /// It was lost and the reader is empty.
+    NoCard,
+}
+
+/// On the reader thread: what became of the window's connection, `lost` when a look found
+/// its card taken out. A connection whose card was taken out, changed or reset (on a phone,
+/// activated again) answers SCardStatus with SCARD_W_REMOVED_CARD or SCARD_W_RESET_CARD
+/// (phone link §8.2): it connects again to the card in the reader, if there is one.
+fn fresh(d: &mut Devices, name: &str, share: Share, proto: Proto, lost: bool) -> Fresh {
+    use reader::Error::{NoSmartcard, RemovedCard, ResetCard};
+    let status = d.card.as_ref().map(|c| c.status());
+    let gone = lost || matches!(status, Some(Err(RemovedCard | ResetCard | NoSmartcard)));
+    if !gone || share == Share::Direct {
+        return Fresh::Holds(status.and_then(Result::ok).map(|s| s.atr));
+    }
+    let present = d
+        .system
+        .as_mut()
+        .and_then(|s| s.reader_states(&[name.to_string()]).ok())
+        .and_then(|st| st.into_iter().next())
+        .and_then(|r| reader::card_present(r.state));
+    match present {
+        Some(true) => Fresh::Again(connect(d, name, share, proto)),
+        Some(false) => Fresh::NoCard,
+        // A reader whose state can't be read (a phone that isn't there): as it was.
+        None => Fresh::Holds(None),
     }
 }
 

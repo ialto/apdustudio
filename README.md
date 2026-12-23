@@ -164,7 +164,13 @@ What changes from one system to another:
   14443-3. An empty reader is waited for; Cancel or Esc
   stops waiting. Cards put in or taken out of the selected reader are noted in the exchanges,
   during a run too, between its commands; taking out the connected card loses the connection,
-  as the top line says, and offers **Reconnect**, which connects again the same way.
+  as the top line says, and offers **Reconnect**, which connects again the same way. **Run**
+  connects again too, before its first command, when the connection's card was taken out,
+  changed or activated again on a phone and a card is in the reader: the exchanges say so before
+  the run, with the card's ATR, and whether it is another card. With no card in the reader, the
+  run doesn't start, and says to put one in. A command sent alone (**Send**, **Step**) doesn't
+  connect again, nor does an agent's: it may count on what the card held, an application
+  selected or a sector authenticated.
 - **Script** (left): **Open...** a script, or one of the last ones from the list beside it;
   the commands with their step, expected answer and last result; a command
   to the reader shows "reader" before it. Run, Step (sends the selected command, to the card or
@@ -480,7 +486,8 @@ expect: 90 00
 - A command whose error ends the connection stops the run: each command after it would fail at
   once. Such errors come when the card was taken out, reset or left without power, when the
   reader or the smart card service went away, or when a phone's link ended. Connect again
-  (**Reconnect** in the window), then run the script again.
+  (**Reconnect** in the window), then run the script again. The window's **Run** connects again
+  by itself before the first command, when a card is in the reader, never during a run.
 - A command with an expected answer passes when the answer matches, whatever its status word (a
   test that expects `6D00` and gets it passes). A card command without one should succeed, so
   its status word decides, by its ISO/IEC 7816-4 category:
