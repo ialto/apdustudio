@@ -7,6 +7,15 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
+## [Unreleased]
+
+### Fixed
+
+- After Stop or Esc on a command the reader doesn't answer, the window could say, on a busy
+  machine, that ApduStudio stopped waiting "when the agent's call was stopped", with no agent
+  at work, and leave out what the reader answered at last. It says what the person stopped now
+  ("when the run was stopped", for one), and how the late answer ended.
+
 ## [1.4.0] - 2026-12-19
 
 ### Added
@@ -315,5 +324,6 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[Unreleased]: https://github.com/ialto/apdustudio/compare/v1.4.0...main
 [1.4.0]: https://github.com/ialto/apdustudio/releases/tag/v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0

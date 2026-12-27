@@ -208,16 +208,14 @@ impl<A> Worker<A> {
             });
             then(a, result);
         });
+        // Before the send: the thread may start the job, and its command, at once.
+        let since = Instant::now();
         let sent = self
             .jobs
             .as_ref()
             .is_some_and(|tx| tx.send(wrapped).is_ok());
         if sent {
-            self.pending.push_back(Pending {
-                then,
-                quiet,
-                since: Instant::now(),
-            });
+            self.pending.push_back(Pending { then, quiet, since });
         } else {
             self.jobs = None;
             self.failed.push_back(then);
@@ -336,6 +334,26 @@ mod tests {
         settle(&mut w, &mut log);
         let want: Vec<String> = (0..20u32).map(|i| format!("Ok({i})")).collect();
         assert_eq!(log, want);
+    }
+
+    /// A job's time is taken before the reader thread can start it: a command the job sends is
+    /// never older than the job, which is how a stall is known for the person's
+    /// (`ApduStudio::tell_stalls`). Many jobs, as the two threads must meet at the wrong moment.
+    #[test]
+    fn a_job_is_never_sent_after_it_started() {
+        let mut w = worker();
+        for i in 0..100_000 {
+            let (tx, started) = mpsc::channel();
+            w.call(move |_| tx.send(Instant::now()), |_: &mut Log, _| {});
+            let since = w.pending_since().expect("the job is pending");
+            let started = started.recv().expect("the job ran");
+            assert!(
+                since <= started,
+                "job {i} started {:?} before it was sent",
+                since - started
+            );
+            settle(&mut w, &mut Log::new());
+        }
     }
 
     #[test]
