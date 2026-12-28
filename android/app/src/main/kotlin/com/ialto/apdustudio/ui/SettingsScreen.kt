@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -57,8 +59,9 @@ data class About(val appVersion: String, val linkVersion: String?) {
 
 /**
  * Settings: Sound and Vibration, each on or off; the theme, the system's or one of the two;
- * About, with the licences. No setting for time outs or presence checks: ApduStudio sets each command's
- * time out, and changing the presence checks would activate the card again.
+ * About, with the licences and the privacy policy. No setting for time outs or presence checks:
+ * ApduStudio sets each command's time out, and changing the presence checks would activate the
+ * card again.
  */
 @Composable
 fun SettingsScreen(
@@ -70,6 +73,7 @@ fun SettingsScreen(
     onTouch: () -> Unit = {},
     theme: ThemeChoice = ThemeChoice.SYSTEM,
     onTheme: (ThemeChoice) -> Unit = {},
+    onPrivacy: () -> Unit = {},
 ) {
     PlatePage("SETTINGS", onBack, onTouch) {
         Section("FEEDBACK")
@@ -103,14 +107,8 @@ fun SettingsScreen(
         Value("APDUSTUDIO FOR ANDROID", about.appVersion)
         Value("LINK VERSION", about.linkVersion ?: "NOT IN THIS VERSION")
         Value("MADE BY", "IALTO")
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClickLabel = "Show the licences") { onTouch(); onLicences() },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicText("LICENCES", Modifier.weight(1f), style = labelStyle())
-            BasicText("SHOW ›", style = valueStyle())
-        }
+        Shows("LICENCES", "Show the licences") { onTouch(); onLicences() }
+        Shows("PRIVACY POLICY", "Show the privacy policy") { onTouch(); onPrivacy() }
         Note("Apache License 2.0. The fonts: Ubuntu Font Licence 1.0. Nothing leaves the phone but to the PC you link.")
     }
 }
@@ -123,6 +121,79 @@ fun LicencesScreen(texts: List<Pair<String, String>>, onBack: () -> Unit, onTouc
             Section(title)
             BasicText(text, style = TextStyle(fontFamily = Fonts.mono, fontSize = 11.sp, lineHeight = 15.sp, color = LocalPlate.current.sub2))
         }
+    }
+}
+
+/** The privacy policy shipped with the app, docs/privacy.md, set as Settings sets its notes. */
+@Composable
+fun PrivacyScreen(policy: String, onBack: () -> Unit, onTouch: () -> Unit = {}) {
+    PlatePage("PRIVACY POLICY", onBack, onTouch) {
+        var before: PolicyBlock? = null
+        for (block in PolicyBlock.of(policy)) {
+            when (block) {
+                is PolicyBlock.Heading -> Section(block.text.uppercase())
+                // A blank line's worth more after a paragraph or an item, as the licences show it.
+                is PolicyBlock.Paragraph -> Note(block.text, if (before is PolicyBlock.Heading?) Modifier else Modifier.padding(top = 8.dp))
+                is PolicyBlock.Item -> Row {
+                    // Seen, not read: TalkBack reads the item alone. Its gap grows with the text.
+                    BasicText("•", Modifier.widthIn(min = 14.dp).padding(end = 6.dp).clearAndSetSemantics {}, style = noteStyle())
+                    Note(block.text, Modifier.weight(1f))
+                }
+            }
+            before = block
+        }
+    }
+}
+
+/**
+ * The parts of the Markdown the privacy policy is written in: its `##` headings, its paragraphs
+ * and its `-` items, each joined into one line, with the typographic apostrophe the app's other
+ * texts have. Its `#` title is left out: the page has its own.
+ */
+sealed interface PolicyBlock {
+    val text: String
+
+    data class Heading(override val text: String) : PolicyBlock
+    data class Paragraph(override val text: String) : PolicyBlock
+    data class Item(override val text: String) : PolicyBlock
+
+    companion object {
+        fun of(markdown: String): List<PolicyBlock> {
+            val blocks = mutableListOf<PolicyBlock>()
+            val lines = mutableListOf<String>()
+            var item = false
+            fun end() {
+                if (lines.isNotEmpty()) blocks += lines.joinToString(" ").shown().let { if (item) Item(it) else Paragraph(it) }
+                lines.clear()
+                item = false
+            }
+            for (raw in markdown.lines()) {
+                val line = raw.trim()
+                when {
+                    line.isEmpty() -> end()
+                    line.startsWith("## ") -> { end(); blocks += Heading(line.removePrefix("## ").trim().shown()) }
+                    line.startsWith("# ") -> end()
+                    line.startsWith("- ") -> { end(); item = true; lines += line.removePrefix("- ").trim() }
+                    else -> lines += line
+                }
+            }
+            end()
+            return blocks
+        }
+
+        private fun String.shown() = replace('\'', '’')
+    }
+}
+
+/** A row of About that opens a page: [label], SHOW, and TalkBack's [action], which says SHOW for it. */
+@Composable
+private fun Shows(label: String, action: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(label, Modifier.weight(1f), style = labelStyle())
+        BasicText("SHOW ›", Modifier.clearAndSetSemantics {}, style = valueStyle())
     }
 }
 
@@ -174,8 +245,11 @@ private fun Section(title: String) {
 }
 
 @Composable
-private fun Note(text: String) {
-    BasicText(text, style = TextStyle(fontFamily = Fonts.ubuntu, fontSize = 13.sp, lineHeight = 19.sp, color = LocalPlate.current.sub))
+private fun noteStyle() = TextStyle(fontFamily = Fonts.ubuntu, fontSize = 13.sp, lineHeight = 19.sp, color = LocalPlate.current.sub)
+
+@Composable
+private fun Note(text: String, modifier: Modifier = Modifier) {
+    BasicText(text, modifier, style = noteStyle())
 }
 
 @Composable

@@ -392,10 +392,13 @@ class NarrowScreensTest {
         assertTrue("ends at ${outcome.positionInRoot.y + outcome.size.height}, past $display", outcome.positionInRoot.y + outcome.size.height <= display + 0.5f)
     }
 
-    /** O: on a short display, PLACE THE CARD says what to do before the mark, without scrolling. */
+    /**
+     * O: on a short display, PLACE THE CARD says what to do before the arrow to an antenna above
+     * the display, without scrolling.
+     */
     @Test
     @Config(qualifiers = "w360dp-h668dp-xhdpi")
-    fun theSentenceComesBeforeTheMarkOnAShortDisplay() {
+    fun theSentenceComesBeforeTheArrowOnAShortDisplay() {
         val at = Demo.stillAt(Scene.FIRST)
         show(Face(Demo.model(Scene.FIRST, at), at))
         val display = compose.onNode(hasScrollAction(), useUnmergedTree = true).fetchSemanticsNode().let { it.positionInRoot.y + it.size.height }
@@ -404,7 +407,7 @@ class NarrowScreensTest {
         val lines = layoutOf(text).let { l -> (0 until l.lineCount).first { l.getLineEnd(it) >= text.config[SemanticsProperties.Text].single().text.indexOf('.') } + 1 }
         val shown = text.positionInRoot.y + layoutOf(text).getLineBottom(lines - 1)
         assertTrue("its first sentence ends at $shown, past $display", shown <= display + 0.5f)
-        assertTrue(text.positionInRoot.y < placed("THE CARD’S MIDDLE").single().positionInRoot.y)
+        assertTrue(text.positionInRoot.y < placed("ANTENNA ABOVE").single().positionInRoot.y)
     }
 
     /** A value whose widest group doesn't fit beside its key goes under it, rather than break a byte. */
@@ -521,5 +524,38 @@ class NarrowScreensTest {
         compose.waitForIdle()
         assertEquals(1, placed("WHAT HAPPENED").size)
         assertEquals(1, placed("THE PHONE LOST THE CARD 10.00 S INTO THE COMMAND").size)
+    }
+
+    /** O: on the smallest display at a large font, the longer words before any PC leave the key that pairs whole. */
+    @Test
+    @Config(qualifiers = "w360dp-h668dp-xhdpi")
+    fun thePairKeyStaysWholeOnASmallDisplayAtALargeFont() {
+        show(Face(Demo.model(Scene.FIRST, Demo.stillAt(Scene.FIRST)), Demo.stillAt(Scene.FIRST), fontScale = 1.5f))
+        for (scene in listOf(Scene.FIRST, Scene.READY)) {
+            face = Face(Demo.model(scene, Demo.stillAt(scene)), Demo.stillAt(scene), fontScale = 1.5f)
+            compose.waitForIdle()
+            val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            val key = compose.onNode(hasClickAction() and hasContentDescription("Pair with ApduStudio on a PC")).fetchSemanticsNode().boundsInRoot
+            assertTrue("$scene: the key ends at ${key.bottom}, past ${root.bottom}", key.bottom <= root.bottom + 0.5f)
+        }
+    }
+
+    /** O: on the smallest display at a large font, the words for someone new to the app are never cut short. */
+    @Test
+    @Config(qualifiers = "w360dp-h668dp-xhdpi")
+    fun theWordsBeforeAnyPcAreWholeAtALargeFont() {
+        show(Face(Demo.model(Scene.FIRST, Demo.stillAt(Scene.FIRST)), Demo.stillAt(Scene.FIRST), fontScale = 1.5f))
+        val cases = listOf(
+            Triple(Scene.FIRST, null, "ialto.github.io/apdustudio."),
+            Triple(Scene.READY, View.LIVE, "can’t pay with it or copy it."),
+            Triple(Scene.READY, View.LIVE, "PAIR: THE KEY BELOW"),
+            Triple(Scene.PCS, View.HELP, "No ApduStudio yet?"),
+        )
+        for ((scene, view, words) in cases) {
+            face = Face(Demo.model(scene, Demo.stillAt(scene)), Demo.stillAt(scene), view, fontScale = 1.5f)
+            compose.waitForIdle()
+            val node = compose.onAllNodesWithText(words, substring = true, useUnmergedTree = true).fetchSemanticsNodes().single { it.layoutInfo.isPlaced }
+            assertFalse("$scene $view: “$words” is cut short", ellipsized(node))
+        }
     }
 }

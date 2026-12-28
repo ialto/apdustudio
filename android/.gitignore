@@ -5,3 +5,12 @@ local.properties
 .idea/
 *.iml
 captures/
+# The upload key and its passwords stay out of the repository (RELEASING.md).
+keystore.properties
+*.p12
+*.jks
+*.keystore
+# What fastlane and Bundler write (fastlane/, Gemfile).
+fastlane/report.xml
+.bundle/
+vendor/

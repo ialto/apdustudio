@@ -18,7 +18,14 @@ object AntennaMark {
     private const val MM_PER_INCH = 25.4f
 
     /** The antenna's place in pixels from the screen's top left corner, or null when it falls off the screen. */
-    fun onScreen(antenna: Antenna.Declared, screen: ScreenGeometry): Pair<Float, Float>? {
+    fun onScreen(antenna: Antenna.Declared, screen: ScreenGeometry): Pair<Float, Float>? =
+        position(antenna, screen)?.takeIf { (x, y) -> x in 0f..screen.widthPx.toFloat() && y in 0f..screen.heightPx.toFloat() }
+
+    /**
+     * The antenna's place in pixels from the screen's top left corner, off the screen too (above
+     * it, a negative y), or null when the screen's size is unknown.
+     */
+    fun position(antenna: Antenna.Declared, screen: ScreenGeometry): Pair<Float, Float>? {
         if (screen.xdpi <= 0f || screen.ydpi <= 0f) return null
         val screenWidthMm = screen.widthPx / screen.xdpi * MM_PER_INCH
         val screenHeightMm = screen.heightPx / screen.ydpi * MM_PER_INCH
@@ -26,6 +33,6 @@ object AntennaMark {
         val top = (antenna.deviceHeightMm - screenHeightMm) / 2
         val x = (antenna.xMm - left) / MM_PER_INCH * screen.xdpi
         val y = (antenna.yMm - top) / MM_PER_INCH * screen.ydpi
-        return if (x in 0f..screen.widthPx.toFloat() && y in 0f..screen.heightPx.toFloat()) x to y else null
+        return x to y
     }
 }

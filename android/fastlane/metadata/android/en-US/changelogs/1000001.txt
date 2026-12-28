@@ -1,0 +1,1 @@
+First test build of ApduStudio for Android: the phone as a contactless reader for ApduStudio on your PC, paired by a QR code and linked on your local network.

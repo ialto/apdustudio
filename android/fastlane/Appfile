@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Ialto
+
+# The app the listing belongs to. The Google account's credentials aren't named here: the workflow
+# gives them for the time of a run (SUPPLY_JSON_KEY).
+package_name("com.ialto.apdustudio")

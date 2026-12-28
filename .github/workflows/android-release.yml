@@ -1,0 +1,232 @@
+# An app tag (android-vX.Y.Z, or android-vX.Y.Z-beta.N for a test build) checks ApduStudio for
+# Android, builds its App Bundle, signs it with the upload key, and sends it to Google Play's
+# internal test (android/RELEASING.md). Production stays a person's to publish, in the Play
+# Console: the Google account used here can't. The desktop's tags (vX.Y.Z) don't start it, and it
+# starts nothing of theirs. It publishes no GitHub release, so that the repository's latest
+# release, which the site offers for download, stays the desktop's: the bundle stays with the run,
+# as an artifact.
+#
+# Started by hand (Actions, Android release, Run workflow), it runs the same checks and builds the
+# bundle without signing it: a rehearsal on Linux, before a tag, which needs no key.
+#
+# Only the JDK meets the key. The tests, lint and Gradle's build run in a job without any secret,
+# and nothing they do reaches another job. The signing job runs neither Gradle nor the
+# repository's code: it takes the unsigned bundle, and the key from the secrets of the
+# android-release environment, which GitHub opens to android-v* tags only, once the person
+# approves the run (android/RELEASING.md): APDUSTUDIO_UPLOAD_KEYSTORE (the PKCS12 file in base64),
+# APDUSTUDIO_UPLOAD_STORE_PASSWORD, APDUSTUDIO_UPLOAD_KEY_ALIAS, APDUSTUDIO_UPLOAD_KEY_PASSWORD.
+# It signs with the runner's jarsigner; the key file lives in the runner's temporary folder for
+# one step and is deleted after it, whatever happened.
+#
+# The job that sends the bundle never meets the key, nor any other: GitHub vouches for the
+# android-play environment, and Google answers with a credential that lasts for the run. It is
+# skipped while the repository's variable APDUSTUDIO_PLAY_PROVIDER isn't set, as for the first
+# build, which Google Play takes from the console only.
+#
+# The actions are pinned by commit, since a job here holds a key; each comment names the release,
+# of the major version the other workflows use.
+name: Android release
+
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: the tag gives the version
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.tag.outputs.name }}
+      code: ${{ steps.tag.outputs.code }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The version tool's examples
+        run: python3 .github/scripts/android-version.py
+      - name: versionName and versionCode from the tag
+        id: tag
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python3 .github/scripts/android-version.py "$GITHUB_REF_NAME" --github-output
+          else
+            # A rehearsal has no tag: the version of a build without one.
+            printf 'name=0.1.0\ncode=1\n' >> "$GITHUB_OUTPUT"
+          fi
+      # Google Play shows them with the build: written before the tag, as CHANGELOG.md is for
+      # the desktop.
+      - name: The release notes for the versionCode
+        if: github.event_name == 'push'
+        run: |
+          notes="android/fastlane/metadata/android/en-US/changelogs/${{ steps.tag.outputs.code }}.txt"
+          if [ ! -f "$notes" ]; then
+            echo "::error::No release notes for versionCode ${{ steps.tag.outputs.code }}: write $notes (500 characters at most) and tag again."
+            exit 1
+          fi
+          length=$(wc -m < "$notes")
+          if [ "$length" -gt 500 ]; then
+            echo "::error::$notes has $length characters; Google Play takes 500 at most."
+            exit 1
+          fi
+          cat "$notes"
+
+  build:
+    name: tests, lint and the bundle
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Online, unlike scripts/check.sh: Gradle fetches the plugins and libraries, each checked
+      # against android/gradle/verification-metadata.xml, and the Android SDK's missing parts;
+      # Robolectric fetches its Android image from Maven Central itself, outside that list.
+      # Given no key, the build makes the release bundle unsigned (android/app/build.gradle.kts).
+      - name: Tests, lint and the unsigned bundle
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon --console=plain \
+            -Papdustudio.versionName="${{ needs.version.outputs.name }}" \
+            -Papdustudio.versionCode="${{ needs.version.outputs.code }}" \
+            :app:testDebugUnitTest :app:lintRelease :app:bundleRelease
+      - name: The bundle to sign, and its R8 mapping
+        run: |
+          mkdir unsigned
+          cp android/app/build/outputs/bundle/release/app-release.aab unsigned/
+          cp android/app/build/outputs/mapping/release/mapping.txt unsigned/
+      # Kept as long as the signing waits for its approval, 30 days at most.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-bundle
+          path: unsigned
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    name: the bundle signed with the upload key
+    if: github.event_name == 'push'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    environment: android-release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-bundle
+          path: unsigned
+      # Whether each secret is set, never its value; and the runner's own JDK, which signs.
+      - name: The upload key's secrets are set
+        env:
+          KEYSTORE: ${{ secrets.APDUSTUDIO_UPLOAD_KEYSTORE != '' }}
+          STORE_PASSWORD: ${{ secrets.APDUSTUDIO_UPLOAD_STORE_PASSWORD != '' }}
+          KEY_ALIAS: ${{ secrets.APDUSTUDIO_UPLOAD_KEY_ALIAS != '' }}
+          KEY_PASSWORD: ${{ secrets.APDUSTUDIO_UPLOAD_KEY_PASSWORD != '' }}
+        run: |
+          missing=""
+          for secret in KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ "${!secret}" = true ] || missing="$missing APDUSTUDIO_UPLOAD_$secret"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::The android-release environment's secrets lack:$missing. android/RELEASING.md says how the upload key's holder sets them."
+            exit 1
+          fi
+          "$JAVA_HOME_17_X64/bin/java" -version
+      - name: Signed with the upload key
+        env:
+          KEYSTORE: ${{ secrets.APDUSTUDIO_UPLOAD_KEYSTORE }}
+          STORE_PASSWORD: ${{ secrets.APDUSTUDIO_UPLOAD_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.APDUSTUDIO_UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.APDUSTUDIO_UPLOAD_KEY_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/upload.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          unset KEYSTORE
+          mkdir signed
+          "$JAVA_HOME_17_X64/bin/jarsigner" -keystore "$key" -storetype PKCS12 \
+            -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD \
+            -sigalg SHA256withRSA -digestalg SHA-256 \
+            -signedjar signed/app-release.aab unsigned/app-release.aab "$KEY_ALIAS"
+      # In English, whatever the runner's language, for the line looked for.
+      - name: The bundle is signed, and by which key
+        run: |
+          "$JAVA_HOME_17_X64/bin/jarsigner" -J-Duser.language=en -verify signed/app-release.aab | tee "$RUNNER_TEMP/verify.txt"
+          grep -q '^jar verified\.' "$RUNNER_TEMP/verify.txt"
+          # The upload key's SHA-256, to compare with the one the Play Console shows.
+          "$JAVA_HOME_17_X64/bin/keytool" -J-Duser.language=en -printcert -jarfile signed/app-release.aab | grep -E 'Owner|SHA256:'
+      - name: The files to keep
+        run: |
+          name="${{ needs.version.outputs.name }}"
+          mkdir dist
+          cp signed/app-release.aab "dist/ApduStudio-android-$name.aab"
+          cp unsigned/mapping.txt "dist/ApduStudio-android-$name-mapping.txt"
+          (cd dist && sha256sum ApduStudio-android-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ApduStudio-android-${{ needs.version.outputs.name }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 90
+
+  play:
+    name: the bundle in Google Play's internal test
+    if: github.event_name == 'push' && vars.APDUSTUDIO_PLAY_PROVIDER != ''
+    needs: [version, sign]
+    runs-on: ubuntu-latest
+    environment: android-play
+    permissions:
+      contents: read
+      id-token: write
+    # Google Play drops an edit when another is sent before it: one at a time, the listing's
+    # included.
+    concurrency:
+      group: google-play
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ApduStudio-android-${{ needs.version.outputs.name }}
+          path: ${{ runner.temp }}/dist
+      - name: The bundle is the one signed
+        run: cd "$RUNNER_TEMP/dist" && sha256sum -c SHA256SUMS.txt
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with:
+          ruby-version: "3.3"
+      # The versions and the checksums of android/Gemfile.lock, and no other.
+      - name: fastlane
+        working-directory: android
+        env:
+          BUNDLE_FROZEN: "true"
+          BUNDLE_PATH: ${{ runner.temp }}/gems
+        run: bundle install
+      - id: google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.APDUSTUDIO_PLAY_PROVIDER }}
+          service_account: ${{ vars.APDUSTUDIO_PLAY_ACCOUNT }}
+          export_environment_variables: false
+      # "completed" gives the build to the testers at once. Google Play refuses it while the app is
+      # still a draft in the console: APDUSTUDIO_PLAY_STATUS is "draft" until its first
+      # publication, and a person rolls the build out in the console. The bundle carries its R8
+      # mapping.
+      - name: The internal test
+        working-directory: android
+        env:
+          BUNDLE_FROZEN: "true"
+          BUNDLE_PATH: ${{ runner.temp }}/gems
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          LC_ALL: C.UTF-8
+          SUPPLY_JSON_KEY: ${{ steps.google.outputs.credentials_file_path }}
+          STATUS: ${{ vars.APDUSTUDIO_PLAY_STATUS || 'completed' }}
+          BUNDLE_FILE: ${{ runner.temp }}/dist/ApduStudio-android-${{ needs.version.outputs.name }}.aab
+        run: bundle exec fastlane android internal_test "aab:$BUNDLE_FILE" "status:$STATUS"

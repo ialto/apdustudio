@@ -125,6 +125,9 @@ fetches it on the first build. From `android/`:
 
 The debug build installs beside a release one: its id ends in `.dev`, its version in `-dev`.
 
+A release is signed with the upload key, versioned by its tag and uploaded to Google Play as
+[RELEASING.md](RELEASING.md) says.
+
 Gradle checks each file it fetches (the plugins, the libraries, the tools the build runs, lint's
 included) against its SHA-256 in `gradle/verification-metadata.xml`. A file whose sum differs,
 or that the list lacks, fails the build and names it. Gradle itself is checked by the wrapper's
@@ -139,12 +142,29 @@ versions no longer used: delete the list first, so that they go.
 ```sh
 rm gradle/verification-metadata.xml
 ./gradlew --write-verification-metadata sha256 :app:testDebugUnitTest :app:assembleDebug \
-  :app:assembleRelease :app:lintDebug :app:checkReleaseLogs
+  :app:assembleRelease :app:lintDebug :app:checkReleaseLogs :app:bundleRelease :app:lintRelease
 ```
 
 Then read its diff before committing: only the components of the versions changed, and what
 they bring, should move. A sum that changes for a version that didn't is a file that changed
 under the same name. Commit the list with the version change.
+
+One file differs from one system to another: `aapt2`, which the Android plugin fetches for the
+system it runs on (`aapt2-<version>-windows.jar`, `-linux.jar` or `-osx.jar`). Gradle writes the
+sum of that one only, and a build on another system then refuses its own, which has none: the
+release workflow builds on Linux. Add the other two sums by hand next to the one written, in the
+same `aapt2` component, from the files of Google's Maven repository:
+
+```sh
+v=9.5.3-16666295   # the version of the aapt2 component in the list
+for os in windows linux osx; do
+  curl -fsSLO "https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2/$v/aapt2-$v-$os.jar"
+done
+sha256sum aapt2-$v-*.jar
+```
+
+The system's own sum must be the one Gradle wrote. Each other one goes in as
+`<artifact name="aapt2-<version>-linux.jar"><sha256 value="..." origin="Google's Maven repository"/></artifact>`.
 
 A release build checks itself (`checkReleaseLogs`, also run by `check`): its DEX must call
 nothing that writes to Android's log, which a bug report collects. R8 takes those calls out,

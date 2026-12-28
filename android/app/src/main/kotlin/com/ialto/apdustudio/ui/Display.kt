@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -101,6 +103,9 @@ import kotlin.math.roundToInt
 
 /** The screen's geometry, to draw the card's mark over the antenna. */
 val LocalScreen = staticCompositionLocalOf<ScreenGeometry?> { null }
+
+/** The display's scroll, when the whole display scrolls its content (large fonts, rows). */
+val LocalDisplayScroll = compositionLocalOf<ScrollState?> { null }
 
 /** One character of the display's grid: Ubuntu Mono's advance, half an em, and the letter spacing. */
 private const val CH_EM = 0.54f
@@ -819,15 +824,22 @@ private fun AntennaBlock(a: Antenna.Declared) {
 
 /**
  * A message: its title, the card's mark when the phone declares its antenna, its text. The mark
- * is placed so that its middle falls over the antenna, below the title. Taller than the display,
- * the message scrolls; the mark is placed from the display's top, as it stands unscrolled. With
- * large fonts ([plain]), the display scrolls it.
+ * is placed so that its middle falls over the antenna, below the title; an arrow points up to an
+ * antenna above it. Taller than the display, the message scrolls; the mark is placed from the
+ * message as it stands unscrolled, and stays where it is in it as it scrolls. With large fonts
+ * ([plain]), the display scrolls it: the scroll is added back to the message's place.
  */
 @Composable
 private fun MessageDisplay(m: Content.Message, plain: Boolean) {
     var origin by remember { mutableStateOf<Offset?>(null) }
     if (plain) {
-        MessageLayout(m, origin, Modifier.fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() })
+        val outer = LocalDisplayScroll.current
+        MessageLayout(
+            m, origin,
+            Modifier.fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() + Offset(0f, (outer?.value ?: 0).toFloat()) },
+            // What the display shows unscrolled: an antenna below it gets no mark, which would show only scrolled, off it.
+            below = outer?.viewportSize?.takeIf { it > 0 } ?: Constraints.Infinity,
+        )
         return
     }
     val scroll = remember(m.title, m.text) { ScrollState(0) }
@@ -842,63 +854,139 @@ private fun MessageDisplay(m: Content.Message, plain: Boolean) {
 }
 
 /**
+ * Where a message's mark goes: over the antenna, an arrow up to it, or none, the antenna below the
+ * display or out of reach.
+ */
+private enum class Side { OVER, ABOVE, BELOW, UNPLACED }
+
+/**
  * The message laid out from [origin], its top on the screen unscrolled. When its text would end
- * below the [viewport], it comes before the mark: what to do shows first.
+ * below the [viewport], it comes before the mark: what to do shows first. Only the text's start
+ * that [Content.Message.mustShow] gives counts: the rest may scroll, under a mark over the antenna.
+ * The mark shows only where it covers the antenna, its middle at most half its size away: just
+ * under the title it can't rise higher. An antenna above that, over the display's width, gets an
+ * arrow up to it and the words of [Content.Message.above]; one lower than [below] (the
+ * [viewport], or what the display shows when it scrolls the message), those of
+ * [Content.Message.below]; any other, off the screen on a side or with the screen's size unknown,
+ * those of [Content.Message.unplaced]. Nothing shows until the display's place is known.
  */
 @Composable
-private fun MessageLayout(m: Content.Message, origin: Offset?, modifier: Modifier, viewport: Int = Constraints.Infinity) {
+private fun MessageLayout(m: Content.Message, origin: Offset?, modifier: Modifier, viewport: Int = Constraints.Infinity, below: Int = viewport) {
     val screen = LocalScreen.current
-    val mark = remember(m.target, screen) {
-        if (m.target != null && screen != null) AntennaMark.onScreen(m.target, screen) else null
+    // The antenna's place on the screen, off it too; null when the screen's size is unknown.
+    val antenna = remember(m.target, screen) {
+        if (m.target != null && screen != null) AntennaMark.position(m.target, screen) else null
     }
     val gap = with(LocalDensity.current) { 10.dp.roundToPx() }
-    Layout(
-        content = {
+    val beside = with(LocalDensity.current) { 6.dp.roundToPx() }
+    val measurer = rememberTextMeasurer()
+    val small = Grid.small.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.14.em)
+    val words = TextStyle(fontFamily = Fonts.ubuntu, fontSize = 14.sp, lineHeight = 21.sp, color = Glass.warm)
+    SubcomposeLayout(modifier) { constraints ->
+        val width = constraints.maxWidth
+        // A mark drawn before the display's place is known would jump: nothing until then.
+        if (m.target != null && origin == null) return@SubcomposeLayout layout(width, 0) {}
+        val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
+        val title = subcompose("title") {
             BasicText(
                 m.title,
                 style = Grid.large.copy(lineHeight = 30.sp, letterSpacing = 0.12.em, color = if (m.alarm) Glass.error else Glass.text, lineBreak = LineBreak.Heading),
             )
-            if (m.target != null) {
-                CardTarget {
-                    Line(
-                        "THE CARD’S MIDDLE",
-                        Grid.small.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.14.em),
-                        Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 6.dp),
-                    )
-                }
-            }
-            BasicText(m.text, style = TextStyle(fontFamily = Fonts.ubuntu, fontSize = 14.sp, lineHeight = 21.sp, color = Glass.warm))
-            if (m.foot.isNotEmpty()) Line(m.foot, label)
-        },
-        modifier = modifier,
-    ) { measurables, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
-        val placeables = measurables.map { it.measure(loose) }
-        val title = placeables[0]
-        val target = if (m.target != null) placeables[1] else null
-        val text = placeables[if (target != null) 2 else 1]
-        val foot = if (m.foot.isNotEmpty()) placeables.last() else null
-        val width = constraints.maxWidth
+        }.single().measure(loose)
         val titleTop = gap
         val titleBottom = titleTop + title.height
-        var targetX = (width - (target?.width ?: 0)) / 2
-        var targetY = titleBottom + gap
-        if (target != null && mark != null && origin != null) {
-            targetX = (mark.first - origin.x - target.width / 2f).roundToInt().coerceIn(0, maxOf(0, width - target.width))
-            targetY = maxOf(titleBottom + gap, (mark.second - origin.y - target.height / 2f).roundToInt())
+        val top = titleBottom + gap
+        // The antenna in the message's own coordinates, unscrolled.
+        val at = if (antenna != null && origin != null) Offset(antenna.first - origin.x, antenna.second - origin.y) else null
+        // How far a text goes, and how far its start that must show, at this width.
+        fun heights(text: String, mustShow: Int?): Pair<Int, Int> {
+            val l = measurer.measure(text, words, constraints = Constraints(maxWidth = width))
+            val needed = mustShow?.takeIf { it in 1 until text.length }?.let { l.getLineBottom(l.getLineForOffset(it - 1)).roundToInt() }
+            return l.size.height to (needed ?: l.size.height)
         }
-        var textTop = (if (target != null) targetY + target.height else titleBottom) + gap
-        var footTop = textTop + text.height + gap
-        if (target != null && textTop + text.height > viewport) {
-            // Short: what to do first, the mark after it, as low as the antenna asks.
-            textTop = titleBottom + gap
-            targetY = maxOf(targetY, textTop + text.height + gap)
-            footTop = targetY + target.height + gap
+        val markSize = CardTargetSize.toSize()
+        val arrowSize = AntennaArrowSize.toSize()
+        var side = when {
+            m.target == null -> Side.OVER
+            at == null || at.x < 0 || at.x > width -> Side.UNPLACED
+            at.y < top -> Side.ABOVE
+            at.y > below -> Side.BELOW
+            else -> Side.OVER
         }
-        layout(width, if (foot != null) footTop + foot.height else footTop - gap) {
+        var targetX = 0
+        var targetY = top
+        var markFirst = true
+        if (m.target != null && side == Side.OVER && at != null) {
+            targetX = (at.x - markSize.width / 2).roundToInt().coerceIn(0, maxOf(0, width - markSize.width.roundToInt()))
+            targetY = maxOf(top, (at.y - markSize.height / 2).roundToInt())
+            val (full, needed) = heights(m.text, m.mustShow)
+            if (targetY + markSize.height + gap + needed > viewport) {
+                // Short: what to do first, the mark after it, as low as the antenna asks.
+                markFirst = false
+                targetY = maxOf(targetY, top + full + gap)
+            }
+            val off = Offset(targetX + markSize.width / 2 - at.x, targetY + markSize.height / 2 - at.y)
+            if (abs(off.x) > markSize.width / 2 + 1 || abs(off.y) > markSize.height / 2 + 1) side = Side.UNPLACED
+        }
+        var arrowX = 0
+        var arrowY = top
+        var arrowFirst = true
+        val aside = when (side) {
+            Side.OVER -> null
+            Side.ABOVE -> m.above
+            Side.BELOW -> m.below
+            Side.UNPLACED -> m.unplaced
+        }
+        val text = aside?.text ?: m.text
+        val footText = aside?.foot ?: m.foot
+        if (side == Side.ABOVE && at != null) {
+            arrowX = (at.x - arrowSize.width / 2).roundToInt().coerceIn(0, maxOf(0, width - arrowSize.width.roundToInt()))
+            val (full, needed) = heights(text, aside?.mustShow)
+            if (arrowY + arrowSize.height + gap + needed > viewport) {
+                // Short: what to do first, the arrow after it.
+                arrowFirst = false
+                arrowY = top + full + gap
+            }
+        }
+        val parts = subcompose(side) {
+            when {
+                side == Side.ABOVE -> {
+                    AntennaArrow(Modifier.testTag("antenna-arrow"))
+                    Line("ANTENNA ABOVE", small)
+                }
+                side == Side.OVER && m.target != null -> CardTarget(Modifier.testTag("card-mark")) {
+                    Line("THE CARD’S MIDDLE", small, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 6.dp))
+                }
+            }
+            BasicText(text, style = words)
+            if (footText.isNotEmpty()) Line(footText, label)
+        }.map { it.measure(loose) }
+        val arrow = if (side == Side.ABOVE) parts[0] else null
+        val arrowLabel = if (side == Side.ABOVE) parts[1] else null
+        val target = if (side == Side.OVER && m.target != null) parts[0] else null
+        val body = parts[if (arrow != null) 2 else if (target != null) 1 else 0]
+        val foot = if (footText.isNotEmpty()) parts.last() else null
+        val textTop = when {
+            target != null && markFirst -> targetY + target.height + gap
+            arrow != null && arrowFirst -> arrowY + arrow.height + gap
+            else -> top
+        }
+        if (target != null && !markFirst) targetY = maxOf(targetY, textTop + body.height + gap)
+        if (arrow != null && !arrowFirst) arrowY = textTop + body.height + gap
+        // The arrow's words on the side with room for them.
+        val labelX = if (arrow != null && arrowLabel != null) {
+            if (arrowX + arrow.width + beside + arrowLabel.width <= width) arrowX + arrow.width + beside else maxOf(0, arrowX - beside - arrowLabel.width)
+        } else {
+            0
+        }
+        val bottom = maxOf(textTop + body.height, target?.let { targetY + it.height } ?: 0, arrow?.let { arrowY + it.height } ?: 0)
+        val footTop = bottom + gap
+        layout(width, if (foot != null) footTop + foot.height else bottom) {
             title.place(0, titleTop)
             target?.place(targetX, targetY)
-            text.place(0, textTop)
+            arrow?.place(arrowX, arrowY)
+            if (arrow != null) arrowLabel?.place(labelX, arrowY + arrow.height - arrowLabel.height)
+            body.place(0, textTop)
             foot?.place(0, footTop)
         }
     }

@@ -3,7 +3,7 @@
 
 package com.ialto.apdustudio.ui
 
-import android.graphics.Bitmap
+import android.content.Context
 import android.graphics.Color
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -46,8 +46,10 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.ialto.apdustudio.feedback.FeedbackSettings
 import com.ialto.apdustudio.link.Told
+import com.ialto.apdustudio.link.Versions
 import com.ialto.apdustudio.model.Demo
 import com.ialto.apdustudio.model.LinkFeed
 import com.ialto.apdustudio.model.LinkState
@@ -96,6 +98,7 @@ class ScreensTest {
             val at: Long? = null,
         ) : Shot
         data object Settings : Shot
+        data object Privacy : Shot
         data object Scanner : Shot
     }
 
@@ -117,7 +120,8 @@ class ScreensTest {
                             FaceplateScreen(Panel.describe(Demo.model(s.scene, at), s.view, at, s.review), FaceplateActions())
                         }
                     }
-                    Shot.Settings -> SettingsScreen(FeedbackSettings(), About("0.1.0", null), {}, {}, {})
+                    Shot.Settings -> SettingsScreen(FeedbackSettings(), about, {}, {}, {})
+                    Shot.Privacy -> PrivacyScreen(policy, {})
                     // No camera on the JVM: the square stays dark, as before the first frame.
                     Shot.Scanner -> ScannerScreen(preview = {}, onCancel = {})
                 }
@@ -127,12 +131,7 @@ class ScreensTest {
 
     private fun capture(name: String) {
         compose.waitForIdle()
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-        val folder = File(System.getProperty("apdustudio.screenshots") ?: "build/screenshots")
-        folder.mkdirs()
-        File(folder, "$name-${if (dark) "dark" else "light"}.png").outputStream().use {
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
+        compose.onRoot().capturePng(File(screenshots, "$name-${if (dark) "dark" else "light"}.png"))
     }
 
     /** LOG held at the demo's still moment, read 2 exchanges later. */
@@ -155,6 +154,9 @@ class ScreensTest {
         "unfit-card" to Shot.Face(Scene.UNFIT, View.CARD),
         "probe" to Shot.Face(Scene.PROBE),
         "first" to Shot.Face(Scene.FIRST),
+        // Never paired, a card in place: what the phone does alone and where ApduStudio is.
+        "ready" to Shot.Face(Scene.READY, View.LIVE),
+        "ready-large-font" to Shot.Face(Scene.READY, View.LIVE, 1.5f),
         "pcs" to Shot.Face(Scene.PCS),
         "scanner" to Shot.Scanner,
         "pair" to Shot.Face(Scene.PAIR),
@@ -171,7 +173,76 @@ class ScreensTest {
         "nfc-off" to Shot.Face(Scene.NFC_OFF),
         "large-font" to Shot.Face(Scene.LIVE, fontScale = 1.5f),
         "settings" to Shot.Settings,
+        "privacy" to Shot.Privacy,
     )
+
+    /** About as the app gives it, so that the shots show the link's version as the phone does. */
+    private val about = About("0.1.0", Versions.SPOKEN.joinToString(", "))
+
+    /** The privacy policy the build ships, docs/privacy.md, copied into its assets. */
+    private val policy by lazy {
+        ApplicationProvider.getApplicationContext<Context>().assets.open("docs/privacy.md").bufferedReader().use { it.readText() }
+    }
+
+    /** PRIVACY POLICY opens the policy: a button TalkBack names, as LICENCES is, 48 dp high. */
+    @Test
+    fun privacyOpensThePolicy() {
+        var opened = 0
+        compose.setContent { SettingsScreen(FeedbackSettings(), about, {}, {}, {}, onPrivacy = { opened++ }) }
+        compose.onNode(hasText("PRIVACY POLICY") and hasClickAction()).performScrollTo()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assert(SemanticsMatcher("named for TalkBack") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show the privacy policy" })
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher("SHOW left to the action's name") { it.config[SemanticsProperties.Text].map { t -> t.text } == listOf("PRIVACY POLICY") })
+            .performClick()
+        assertEquals(1, opened)
+    }
+
+    /** The policy keeps to the Markdown the page reads, so that an edit never shows raw Markdown on the phone. */
+    @Test
+    fun thePolicyKeepsToTheMarkdownThePageReads() {
+        val stray = policy.lines().withIndex().filter { (n, raw) ->
+            val line = raw.trim()
+            "**" in line || "`" in line || "](" in line || "<" in line || line.startsWith(">") || line.startsWith("|") ||
+                line.startsWith("###") || (line.startsWith("# ") && n > 0) || Regex("^([*+]|\\d+[.)])\\s").containsMatchIn(line)
+        }
+        assertTrue("docs/privacy.md, lines the page would show as Markdown: ${stray.map { it.index + 1 }}", stray.isEmpty())
+    }
+
+    /** The policy reads as Settings' notes: its headings, its paragraphs, its items, and no Markdown left. */
+    @Test
+    fun thePolicyIsSetAsText() {
+        val blocks = PolicyBlock.of(policy)
+        assertTrue(PolicyBlock.Heading("In short") in blocks)
+        assertTrue(blocks.any { it is PolicyBlock.Item && it.text.startsWith("NFC: ") })
+        assertTrue(blocks.none { "#" in it.text || "](" in it.text || "**" in it.text || it.text.startsWith("- ") || "'" in it.text })
+        assertTrue(blocks.any { "’" in it.text })
+        shot = Shot.Privacy
+        show()
+        compose.onNodeWithText("In short".uppercase()).assertIsDisplayed()
+        compose.onNodeWithText("Questions:", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    /** At twice the text size, the policy still scrolls to its end. */
+    @Test
+    fun thePolicyScrollsAtTwiceTheTextSize() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) { PrivacyScreen(policy, {}) }
+        }
+        compose.onNodeWithText("Questions:", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    /** The end of Settings, About and what it shows, scrolled into sight. */
+    @Test
+    fun drawsTheEndOfSettingsInBothThemes() {
+        shot = Shot.Settings
+        show()
+        compose.onNodeWithText("LICENCES").performScrollTo()
+        for (theme in listOf(true, false)) {
+            dark = theme
+            capture("settings-about")
+        }
+    }
 
     @Test
     fun drawsEachStateInBothThemes() {
@@ -218,7 +289,7 @@ class ScreensTest {
     @Test
     fun theThemeKeysChooseOne() {
         var theme by mutableStateOf(ThemeChoice.SYSTEM)
-        compose.setContent { SettingsScreen(FeedbackSettings(), About("0.1.0", null), {}, {}, {}, theme = theme, onTheme = { theme = it }) }
+        compose.setContent { SettingsScreen(FeedbackSettings(), about, {}, {}, {}, theme = theme, onTheme = { theme = it }) }
         themeKey("SYSTEM").assertIsSelected()
         // Read as a choice of three by TalkBack: radio buttons, in one group.
         for (label in listOf("SYSTEM", "LIGHT", "DARK")) themeKey(label).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
@@ -246,7 +317,7 @@ class ScreensTest {
     /** The plate's top edge, drawn by [ReaderApp] with [theme], is slate when [dark], else aluminium. */
     private fun assertPlate(theme: ThemeChoice, dark: Boolean) {
         compose.setContent {
-            ReaderApp(liveFeed(), MutableStateFlow(FeedbackSettings()), {}, About("0.1.0", null), { emptyList() }, {}, theme = theme)
+            ReaderApp(liveFeed(), MutableStateFlow(FeedbackSettings()), {}, about, { emptyList() }, {}, theme = theme)
         }
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val top = bitmap.getPixel(bitmap.width / 2, 2)
@@ -262,7 +333,7 @@ class ScreensTest {
         show()
         val min = with(compose.density) { 48.dp.toPx() } - 1f
         for (s in listOf(
-            Shot.Face(Scene.LIVE), Shot.Face(Scene.PAIR), Shot.Face(Scene.PCS), Shot.Settings, Shot.Scanner,
+            Shot.Face(Scene.LIVE), Shot.Face(Scene.PAIR), Shot.Face(Scene.PCS), Shot.Settings, Shot.Privacy, Shot.Scanner,
             Shot.Face(Scene.LIVE, View.LOG, review = held, at = later), Shot.Face(Scene.LIVE, View.LOG, review = opened(13), at = later),
             Shot.Face(Scene.LIVE, View.LOG, 1.5f, opened(13), later),
         )) {

@@ -131,6 +131,8 @@ Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `m
 | `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes and an attestation of each file |
 | `ci.yml` | By hand: Actions, CI, Run workflow | The checks on Windows and Linux; macOS and the builds if ticked |
 | `build.yml` | By hand: Actions, Build, Run workflow | The three builds, kept as the run's artifacts for 90 days |
+| `android-release.yml` | An app tag `android-vX.Y.Z`, or by hand to rehearse | ApduStudio for Android: its checks and its App Bundle; for a tag, the bundle signed, then sent to Google Play's internal test ([android/RELEASING.md](android/RELEASING.md)) |
+| `android-listing.yml` | By hand: Actions, Android listing, Run workflow | The app's store listing, checked by Google Play, or sent if ticked |
 | `pages.yml` | By hand: Actions, Pages, Run workflow, with the branch, tag or commit to publish | The documentation site on GitHub Pages, from that ref's Markdown and `site/`; its home offers the latest release ([site/README.md](site/README.md)) |
 
 Linux is built in an AlmaLinux 8 container, so the executable needs glibc 2.28 at most;
@@ -179,7 +181,8 @@ To move to a newer Rust: set its version in `rust-toolchain.toml`, run `scripts/
 ApduStudio for Android, which makes a phone a contactless reader, is in `android/`: a Gradle
 project of its own, in Kotlin with Compose, that shares no code with the Rust one. Its
 [README](android/README.md) says how to build it, test it and put it on a phone, and how its
-code is laid out. No workflow builds it, and no release ships it yet.
+code is laid out. An app tag (`android-vX.Y.Z`) has the Android release workflow build it, as
+[android/RELEASING.md](android/RELEASING.md) says, and no release ships it yet.
 
 The two sides meet in the phone link only. [docs/phone-link.md](docs/phone-link.md) is its
 specification, and `tests/phone-link/` holds what both sides' tests read: `vectors.jsonl`, and

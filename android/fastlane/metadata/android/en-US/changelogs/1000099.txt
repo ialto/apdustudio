@@ -1,0 +1,1 @@
+ApduStudio for Android 1.0.0: your phone as a contactless reader for ApduStudio 1.5.0 or later on your PC. Pair it once with a QR code; it then links by itself on your local network, passes your scripts' commands to the card laid under it, and shows each exchange on its amber display.

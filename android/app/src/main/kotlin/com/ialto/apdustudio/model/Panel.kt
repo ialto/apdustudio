@@ -143,7 +143,24 @@ sealed interface Content {
         /** Draw the mark for the card's middle over this antenna. */
         val target: Antenna.Declared? = null,
         val alarm: Boolean = false,
+        /**
+         * With a [target], how much of [text], from its start, must show under the mark unscrolled
+         * for the mark to stay over the antenna; the rest may need scrolling. All of it when null.
+         */
+        val mustShow: Int? = null,
+        /** With a [target]: the words in place of [text] and [foot] when the antenna is above the display: an arrow points up to it. */
+        val above: Aside? = null,
+        /** With a [target]: the words in place of [text] and [foot] when the antenna is below the display: no mark. */
+        val below: Aside? = null,
+        /**
+         * With a [target]: the words in place of [text] and [foot] when no mark can show over the
+         * antenna otherwise: off the screen on a side, the screen's size unknown, no room for it.
+         */
+        val unplaced: Aside? = null,
     ) : Content
+
+    /** A message's words for where the antenna falls, out of the display. */
+    data class Aside(val text: String, val foot: String, val mustShow: Int? = null)
 }
 
 enum class BayLook { IN_PLACE, EMPTY, SEARCHING }
@@ -447,7 +464,7 @@ object Panel {
         if (link !is LinkState.Linked) {
             return Content.Message(
                 "READY FOR A PC",
-                "This phone is ready as a reader. Until you link it to ApduStudio on your PC, it shows the card and its own limits.",
+                "This phone is ready as a reader. Until you link it to ApduStudio on your PC, it shows only what the card said on arriving, and the phone’s own limits: it reads nothing stored on the card, and can’t pay with it or copy it.",
                 when {
                     link is LinkState.None && link.lastPc != null -> "TO SEND THE CARD COMMANDS, LINK: THE KEY BELOW"
                     link is LinkState.None -> "TO SEND THE CARD COMMANDS, PAIR: THE KEY BELOW"
@@ -493,22 +510,33 @@ object Panel {
     /** The card lost this often in a minute: the display shows again how to lay it. */
     const val KEEPS_LOSING = 3
 
+    /** How to lay the card when no mark can show over the antenna. */
+    private const val UNMARKED = "Lay the card flat on the table, and the phone on it, screen up. Move the card slowly over the back of the phone until the CARD lamp lights."
+
     private fun placeMessage(model: ReaderModel): Content.Message {
         val antenna = model.phone.antenna as? Antenna.Declared
         // Never paired: what the card is for now, and what pairing adds, in that order.
         val first = model.link.let { it is LinkState.None && it.lastPc == null }
-        val then = if (first) " To send the card commands from ApduStudio on a PC, pair first: the key below." else ""
+        val then = if (first) " To send the card commands, pair with ApduStudio on a PC first: the key below. ApduStudio is free for Windows, macOS and Linux, at ialto.github.io/apdustudio." else ""
         return if (antenna != null) {
+            // How to lay the card must show under the mark; what pairing adds may scroll.
+            val lay = "Lay the card flat on the table, then the phone on it, screen up, this mark over the card’s middle. The CARD lamp lights when the phone finds it."
+            val top = "Lay the card flat on the table, then the top of the phone over the card’s middle, screen up. The CARD lamp lights when the phone finds it."
             Content.Message(
                 "PLACE THE CARD",
-                "Lay the card flat on the table, then the phone on it, screen up, this mark over the card’s middle. The CARD lamp lights when the phone finds it.$then",
+                lay + then,
                 "THE MARK IS WHERE THIS PHONE SAYS ITS ANTENNA IS",
                 target = antenna,
+                mustShow = lay.length,
+                above = Content.Aside(top + then, "THIS PHONE SAYS ITS ANTENNA IS AT ITS TOP", mustShow = top.length),
+                // No phone known yet has its antenna below the display: the words that need no mark.
+                below = Content.Aside("$UNMARKED$then", "THIS PHONE SAYS ITS ANTENNA IS LOW ON ITS BACK"),
+                unplaced = Content.Aside("$UNMARKED$then", "THE PHONE KEY BELOW SHOWS WHERE THE ANTENNA IS"),
             )
         } else {
             Content.Message(
                 "PLACE THE CARD",
-                "Lay the card flat on the table, and the phone on it, screen up. Move the card slowly over the back of the phone until the CARD lamp lights.$then",
+                "$UNMARKED$then",
                 "THE PHONE DOESN’T SAY WHERE ITS ANTENNA IS",
             )
         }
@@ -953,7 +981,7 @@ object Panel {
             KeyValue("4", "SAME VALUE? CHOOSE PAIR ON THE PC"),
         ),
         numbered = true,
-        note = "$PAIR_ONLY The camera is asked for only when you scan.",
+        note = "No ApduStudio yet? It is free for Windows, macOS and Linux, at ialto.github.io/apdustudio.\n\n$PAIR_ONLY The camera is asked for only when you scan.",
     )
 
     private fun bay(model: ReaderModel, losses: Int): Bay {

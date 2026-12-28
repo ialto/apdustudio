@@ -6,6 +6,7 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Properties
 import java.util.zip.ZipFile
 
 plugins {
@@ -172,6 +173,7 @@ val repositoryFonts = tasks.register<CopyFromRepository>("repositoryFonts") {
 val repositoryLicences = tasks.register<CopyFromRepository>("repositoryLicences") {
     copy("licences/LICENSE.txt", "LICENSE")
     copy("licences/UFL.txt", "assets/fonts/UFL.txt")
+    copy("docs/privacy.md", "docs/privacy.md")
     outputDir.set(layout.buildDirectory.dir("generated/repository/assets"))
 }
 
@@ -195,6 +197,34 @@ val fontsNotice = """
 
 """.trimIndent()
 
+/** The version a release tag gives (android/RELEASING.md); 0.1.0, code 1, for any other build. */
+val appVersionName = providers.gradleProperty("apdustudio.versionName").orElse("0.1.0")
+val appVersionCode = providers.gradleProperty("apdustudio.versionCode").map {
+    it.toIntOrNull() ?: throw GradleException("apdustudio.versionCode must be a whole number, not \"$it\" (android/RELEASING.md).")
+}.orElse(1)
+
+/**
+ * The upload key, for a release signed on your own machine: from android/keystore.properties,
+ * which git ignores (android/RELEASING.md). Null without the file: the release then builds
+ * unsigned, as the release workflow wants it, which signs outside Gradle. Given in part, it stops
+ * the build, naming what is missing, rather than build unsigned without saying so. No value is
+ * ever printed.
+ */
+val uploadKey: Map<String, String>? = run {
+    val text = providers.fileContents(rootProject.layout.projectDirectory.file("keystore.properties")).asText.orNull
+        ?: return@run null
+    val saved = Properties().apply { load(text.reader()) }
+    val names = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    val missing = names.filter { saved.getProperty(it).isNullOrEmpty() }
+    if (missing.isNotEmpty()) {
+        throw GradleException(
+            "android/keystore.properties lacks " + missing.joinToString() +
+                ". Give all four, or remove the file for an unsigned release (android/RELEASING.md).",
+        )
+    }
+    names.associateWith { saved.getProperty(it) }
+}
+
 android {
     namespace = "com.ialto.apdustudio"
     compileSdk {
@@ -206,8 +236,19 @@ android {
         // Android 10: TLS 1.3 on by default and the low-latency Wi-Fi lock (smartphone.md).
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode.get()
+        versionName = appVersionName.get()
+    }
+
+    signingConfigs {
+        if (uploadKey != null) {
+            create("upload") {
+                storeFile = rootProject.file(uploadKey.getValue("storeFile"))
+                storePassword = uploadKey.getValue("storePassword")
+                keyAlias = uploadKey.getValue("keyAlias")
+                keyPassword = uploadKey.getValue("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -219,6 +260,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("upload")
         }
     }
 

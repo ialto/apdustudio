@@ -1,0 +1,76 @@
+# Sends ApduStudio for Android's store listing to Google Play with fastlane: the texts and images
+# of android/fastlane/metadata/android (android/RELEASING.md, "The listing"). By hand only:
+# Actions, Android listing, Run workflow, from main, then the person's approval. Unless "send" is ticked, Google Play checks
+# the listing and changes nothing.
+#
+# It sends no build, and its Google account can't publish to production. What it sends is saved in
+# the Play Console, where a person sends it for review; for an app already published, Google Play
+# may start that review at once, and the listing is public after it.
+#
+# No key is kept anywhere: GitHub vouches for this repository's android-play environment, and
+# Google answers with a credential that lasts for the run (android/RELEASING.md, "The Google
+# account that publishes").
+name: Android listing
+
+on:
+  workflow_dispatch:
+    inputs:
+      send:
+        description: "Send the listing (unticked: Google Play only checks it)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Google Play drops an edit when another is sent before it: one at a time, builds included.
+concurrency:
+  group: google-play
+
+jobs:
+  listing:
+    name: ${{ inputs.send && 'the listing sent to Google Play' || 'the listing checked by Google Play' }}
+    runs-on: ubuntu-latest
+    environment: android-play
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: The Google account is set
+        env:
+          PROVIDER: ${{ vars.APDUSTUDIO_PLAY_PROVIDER }}
+          ACCOUNT: ${{ vars.APDUSTUDIO_PLAY_ACCOUNT }}
+        run: |
+          if [ -z "$PROVIDER" ] || [ -z "$ACCOUNT" ]; then
+            echo "::error::The repository's variables APDUSTUDIO_PLAY_PROVIDER and APDUSTUDIO_PLAY_ACCOUNT aren't both set: android/RELEASING.md, \"The Google account that publishes\", says how."
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with:
+          ruby-version: "3.3"
+      # The versions and the checksums of android/Gemfile.lock, and no other.
+      - name: fastlane
+        working-directory: android
+        env:
+          BUNDLE_FROZEN: "true"
+          BUNDLE_PATH: ${{ runner.temp }}/gems
+        run: bundle install
+      - id: google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.APDUSTUDIO_PLAY_PROVIDER }}
+          service_account: ${{ vars.APDUSTUDIO_PLAY_ACCOUNT }}
+          export_environment_variables: false
+      - name: The listing
+        working-directory: android
+        env:
+          BUNDLE_FROZEN: "true"
+          BUNDLE_PATH: ${{ runner.temp }}/gems
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          LC_ALL: C.UTF-8
+          SUPPLY_JSON_KEY: ${{ steps.google.outputs.credentials_file_path }}
+          SEND: ${{ inputs.send }}
+        run: bundle exec fastlane android listing "send:$SEND"

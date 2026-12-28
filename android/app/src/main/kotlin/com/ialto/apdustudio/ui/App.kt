@@ -29,12 +29,12 @@ import com.ialto.apdustudio.model.View
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
-private enum class Page { FACEPLATE, SETTINGS, LICENCES, SCANNER }
+private enum class Page { FACEPLATE, SETTINGS, LICENCES, PRIVACY, SCANNER }
 
 /**
- * The app's pages: the faceplate, Settings, the licences, and the scanner where there is a
- * [scanner] (the demo has none: SCAN moves its scenes on). Their plate is dark or light as
- * [theme] says.
+ * The app's pages: the faceplate, Settings, the licences, the privacy policy, and the scanner
+ * where there is a [scanner] (the demo has none: SCAN moves its scenes on). Their plate is dark or
+ * light as [theme] says.
  */
 @Composable
 fun ReaderApp(
@@ -48,6 +48,7 @@ fun ReaderApp(
     scanner: Scanner? = null,
     theme: ThemeChoice = ThemeChoice.SYSTEM,
     onTheme: (ThemeChoice) -> Unit = {},
+    privacy: () -> String = { "" },
 ) {
     val dark = theme.dark(isSystemInDarkTheme())
     val feedback by settings.collectAsState()
@@ -79,12 +80,17 @@ fun ReaderApp(
             )
             Page.SETTINGS -> {
                 BackHandler { page = Page.FACEPLATE }
-                SettingsScreen(feedback, about, onSettings, { page = Page.LICENCES }, { page = Page.FACEPLATE }, touch, theme, onTheme)
+                SettingsScreen(feedback, about, onSettings, { page = Page.LICENCES }, { page = Page.FACEPLATE }, touch, theme, onTheme, onPrivacy = { page = Page.PRIVACY })
             }
             Page.LICENCES -> {
                 BackHandler { page = Page.SETTINGS }
                 val texts = remember { licences() }
                 LicencesScreen(texts, { page = Page.SETTINGS }, touch)
+            }
+            Page.PRIVACY -> {
+                BackHandler { page = Page.SETTINGS }
+                val policy = remember { privacy() }
+                PrivacyScreen(policy, { page = Page.SETTINGS }, touch)
             }
             Page.SCANNER -> {
                 BackHandler { page = Page.FACEPLATE }

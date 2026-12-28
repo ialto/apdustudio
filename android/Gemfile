@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Ialto
+
+# fastlane, which sends the builds and the store listing to Google Play (RELEASING.md). Only the
+# workflows' jobs that send them install it: neither the app nor its build uses it.
+source "https://rubygems.org"
+
+gem "fastlane", "2.242.0"

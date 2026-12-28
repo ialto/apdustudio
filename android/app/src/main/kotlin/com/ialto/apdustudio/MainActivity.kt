@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
                     onSettings = { next -> prefs.update { next } },
                     about = About.ofThisApp(),
                     licences = ::licences,
+                    privacy = ::privacy,
                     onNfcSettings = { startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) },
                     onAppSettings = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) },
                     scanner = if (live != null) scanner else null,
@@ -229,6 +230,13 @@ class MainActivity : ComponentActivity() {
         } catch (e: java.io.IOException) {
             "Missing from this build: $path"
         })
+    }
+
+    /** The privacy policy shipped in the app's assets, docs/privacy.md. */
+    private fun privacy(): String = try {
+        assets.open("docs/privacy.md").bufferedReader().use { it.readText() }
+    } catch (e: java.io.IOException) {
+        "Missing from this build: docs/privacy.md. The policy is at https://github.com/ialto/apdustudio/blob/main/docs/privacy.md."
     }
 
     companion object {

@@ -29,6 +29,15 @@ class GeometryTest {
         assertNull(AntennaMark.onScreen(pixel6Antenna, ScreenGeometry(1080, 2400, 0f, 0f)))
     }
 
+    /** Off the screen, the antenna still has a place, above it here; none when the screen's size is unknown. */
+    @Test
+    fun anAntennaOffTheScreenStillHasItsPlace() {
+        val (x, y) = AntennaMark.position(Antenna.Declared(36, 2, 72, 157), pixel6Screen)!!
+        assertEquals("in the middle", 540f, x, 15f)
+        assertEquals("above the screen", -(157f - 2400f / 411f * 25.4f) / 2 + 2f, y / 411f * 25.4f, 0.1f)
+        assertNull(AntennaMark.position(pixel6Antenna, ScreenGeometry(1080, 2400, 0f, 0f)))
+    }
+
     @Test
     fun leIsReadFromTheCommandsStructure() {
         assertEquals(16, Apdu.expectedLength(Hex.parse("00 B0 00 00 10")))

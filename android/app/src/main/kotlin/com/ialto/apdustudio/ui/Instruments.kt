@@ -357,14 +357,17 @@ fun AntennaSketch(antenna: Antenna.Declared, modifier: Modifier = Modifier) {
     }
 }
 
+/** The size of [CardTarget]. */
+val CardTargetSize = androidx.compose.ui.unit.DpSize(180.dp, 100.dp)
+
 /** The mark for the card's middle, drawn over the antenna. */
 @Composable
 fun CardTarget(modifier: Modifier = Modifier, label: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {}) {
     val alpha = breathing(true)
     val ink = Glass.text
     val glow = LocalPlate.current.glass.glow
-    androidx.compose.foundation.layout.Box(modifier.size(180.dp, 100.dp)) {
-        Canvas(Modifier.size(180.dp, 100.dp)) {
+    androidx.compose.foundation.layout.Box(modifier.size(CardTargetSize)) {
+        Canvas(Modifier.size(CardTargetSize)) {
             val stroke = 2.dp.toPx()
             val color = ink.copy(alpha = alpha)
             drawRoundRect(
@@ -390,6 +393,31 @@ fun CardTarget(modifier: Modifier = Modifier, label: @Composable androidx.compos
             drawCircle(color, radius = 9.dp.toPx() - stroke / 2, center = Offset(size.width / 2, size.height / 2), style = Stroke(stroke))
         }
         label()
+    }
+}
+
+/** The size of [AntennaArrow]. */
+val AntennaArrowSize = androidx.compose.ui.unit.DpSize(24.dp, 48.dp)
+
+/**
+ * An arrow up to an antenna above the display, in the card's mark's stroke: a solid head over a
+ * dashed shaft, its tip at the top, its shaft in the middle of its width.
+ */
+@Composable
+fun AntennaArrow(modifier: Modifier = Modifier) {
+    val alpha = breathing(true)
+    val ink = Glass.text
+    Canvas(modifier.size(AntennaArrowSize)) {
+        val stroke = 2.dp.toPx()
+        val color = ink.copy(alpha = alpha)
+        val x = size.width / 2
+        val head = 9.dp.toPx()
+        drawLine(color, Offset(x, stroke), Offset(x - head, stroke + head), stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(x, stroke), Offset(x + head, stroke + head), stroke, cap = StrokeCap.Round)
+        drawLine(
+            color, Offset(x, stroke), Offset(x, size.height), stroke,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
+        )
     }
 }
 

@@ -526,7 +526,7 @@ class PanelTest {
         val help = plate(Scene.PAIR, View.HELP).content as Content.Rows
         assertEquals("4 SAME VALUE? CHOOSE PAIR ON THE PC", help.rows.last().let { "${it.key} ${it.value}" })
         val note = help.note!!
-        assertTrue(note.startsWith("Pair only with a PC you control. While linked, it can send any command to the card you lay on this phone."))
+        assertTrue(note, note.contains("Pair only with a PC you control. While linked, it can send any command to the card you lay on this phone."))
         assertFalse(note.contains("type", ignoreCase = true))
     }
 
@@ -793,7 +793,7 @@ class PanelTest {
     fun theNextStepTakesThePlaceOfNothingIsSent() {
         val probe = plate(Scene.PROBE, View.LIVE)
         val m = probe.content as Content.Message
-        assertFalse(m.text, m.text.contains("nothing", ignoreCase = true))
+        assertFalse(m.text, m.text.contains("sent", ignoreCase = true))
         assertEquals("TO SEND THE CARD COMMANDS, LINK: THE KEY BELOW", m.foot)
         assertTrue(probe.nothingSent)
         val first = plate(Scene.FIRST)
@@ -906,13 +906,47 @@ class PanelTest {
     fun theFirstLaunchSaysWhatPairingAdds() {
         val first = plate(Scene.FIRST).content as Content.Message
         assertEquals("PLACE THE CARD", first.title)
-        assertTrue(first.text, first.text.endsWith(" To send the card commands from ApduStudio on a PC, pair first: the key below."))
+        assertTrue(
+            first.text,
+            first.text.endsWith(
+                " To send the card commands, pair with ApduStudio on a PC first: the key below." +
+                    " ApduStudio is free for Windows, macOS and Linux, at ialto.github.io/apdustudio.",
+            ),
+        )
         assertEquals("THE MARK IS WHERE THIS PHONE SAYS ITS ANTENNA IS", first.foot)
         // Once paired, it no longer says so.
         val at = Demo.stillAt(Scene.FIRST)
         val paired = Demo.model(Scene.FIRST, at).copy(link = LinkState.None("DESKTOP-1"))
         val m = Panel.describe(paired, null, at).content as Content.Message
-        assertFalse(m.text, m.text.contains("pair first"))
+        assertFalse(m.text, m.text.contains("pair with"))
+        assertFalse(m.text, m.text.contains("ialto.github.io"))
+    }
+
+    /** A card on a phone never paired: LIVE says what the phone shows of it, what it can't do, and the key that pairs. */
+    @Test
+    fun aCardBeforeAnyPcSaysWhatThePhoneShowsOfIt() {
+        val p = plate(Scene.READY, View.LIVE)
+        val m = p.content as Content.Message
+        assertEquals("READY FOR A PC", m.title)
+        assertEquals(
+            "This phone is ready as a reader. Until you link it to ApduStudio on your PC, it shows only what the card said on arriving," +
+                " and the phone’s own limits: it reads nothing stored on the card, and can’t pay with it or copy it.",
+            m.text,
+        )
+        assertEquals("TO SEND THE CARD COMMANDS, PAIR: THE KEY BELOW", m.foot)
+        assertEquals(MainAction.PAIR, p.main.action)
+    }
+
+    /** HELP says where to get ApduStudio before how to pair with it. */
+    @Test
+    fun pairingsHelpSaysWhereToGetApduStudio() {
+        val rows = plate(Scene.PCS, View.HELP).content as Content.Rows
+        assertEquals("PAIR A PC", rows.title)
+        assertEquals(
+            "No ApduStudio yet? It is free for Windows, macOS and Linux, at ialto.github.io/apdustudio.\n\n" +
+                Panel.PAIR_ONLY + " The camera is asked for only when you scan.",
+            rows.note,
+        )
     }
 
     /** The long command's words, and the pairing code named so on the key and in HELP. */

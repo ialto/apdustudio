@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Ialto
+
+# README.md is written for people: without this, fastlane replaces it at each run.
+skip_docs
+opt_out_usage
+
+default_platform(:android)
+
+platform :android do
+  desc "Send a signed bundle, with its release notes, to the internal test"
+  lane :internal_test do |options|
+    UI.user_error!("Which bundle? Give its path: aab:path") if options[:aab].to_s.empty?
+    upload_to_play_store(
+      track: "internal",
+      aab: options[:aab],
+      # The notes are changelogs/<versionCode>.txt there.
+      metadata_path: "fastlane/metadata/android",
+      release_status: options[:status] || "completed",
+      skip_upload_apk: true,
+      # The listing goes by itself (below).
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+
+  desc "Check the store listing with Google Play; with send:true, send it"
+  lane :listing do |options|
+    # fastlane looks for a release even to send the listing alone, in production unless told: the
+    # internal test is the first to have one. The release itself isn't touched.
+    builds = google_play_track_version_codes(track: "internal")
+    UI.user_error!("Google Play has no build in the internal test yet: the listing goes after the first one (RELEASING.md).") if builds.empty?
+    upload_to_play_store(
+      metadata_path: "fastlane/metadata/android",
+      track: "internal",
+      version_code: builds.max,
+      # The builds and their release notes go with the Android release workflow.
+      skip_upload_apk: true,
+      skip_upload_aab: true,
+      skip_upload_changelogs: true,
+      # Leaves alone the images Google Play has already.
+      sync_image_upload: true,
+      # A person sends it for review, in the console, when Google Play leaves the choice.
+      changes_not_sent_for_review: true,
+      validate_only: options[:send].to_s != "true"
+    )
+  end
+end

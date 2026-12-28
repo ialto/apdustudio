@@ -1,0 +1,30 @@
+ApduStudio for Android makes your phone a contactless reader for ApduStudio, the smart card test program on your PC. Lay a card on the table, the phone on the card, and the scripts you run in ApduStudio send their commands to the card through the phone, as they would through a PC/SC reader.
+
+ON THE PHONE
+• An instrument's face: lamps, an amber display, the time each command took, the card bay.
+• LIVE shows each command and the card's answer as they pass: every byte, the status word and its meaning by ISO/IEC 7816-4.
+• LOG keeps the exchanges of the link, to read again in full.
+• CARD tells what the phone learnt of the card: its technology, its identifiers, the ATR a PC/SC reader builds for it, its memory.
+• PHONE tells what the phone's NFC can do: the longest command, extended APDUs.
+• Without a PC, the phone reads any contactless card laid on it and shows what it finds.
+
+WITH APDUSTUDIO ON YOUR PC
+• Pair once: ApduStudio shows a QR code, the phone scans it, and both show a value to compare.
+• The phone then links by itself to the PCs it knows, on your local network, over TLS 1.3 tied to each PC's own key.
+• Cards that speak APDUs (ISO/IEC 14443-4) get them as they come.
+• Storage cards too: the phone carries out the PC/SC commands that scripts send to a contactless reader, for MIFARE Classic, MIFARE Ultralight and NFC-V cards, as a reader's firmware does. MIFARE Classic needs a phone whose NFC reads it.
+• Commands that write, verify a PIN or authenticate wait for your approval in ApduStudio's window when an AI agent sends them.
+
+FREE, OPEN, PRIVATE
+• Free, with no ads and no account. Open source under the Apache License 2.0.
+• Nothing leaves the phone but to the PC you paired: no analytics, no crash reporting of its own, no server.
+• No backup takes the paired PCs, nor a transfer to a new phone.
+
+WHAT YOU NEED
+• A phone with NFC, on Android 10 or later. A camera to pair.
+• ApduStudio 1.5.0 or later on a Windows, Linux or macOS PC, free from ialto.github.io/apdustudio.
+• The phone and the PC on the same local network.
+
+It works with any card, and doesn't ask which: what you do with it is your responsibility. What a script sends, and what the card answers, shows on the phone and in ApduStudio.
+
+ApduStudio is made by Ialto.

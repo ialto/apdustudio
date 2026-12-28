@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
  * value to compare once a code is scanned ([PAIR]), forgetting a PC, linking, and the local
  * network refused.
  */
-enum class Scene { LIVE, HOLD, LOST, PLACE, PROBE, PAIR, NFC_OFF, PCS, FORGET, LINKING, NO_NETWORK, NFC_V, UNFIT, MEMORY, FIRST }
+enum class Scene { LIVE, HOLD, LOST, PLACE, PROBE, PAIR, NFC_OFF, PCS, FORGET, LINKING, NO_NETWORK, NFC_V, UNFIT, MEMORY, FIRST, READY }
 
 /**
  * Made-up data for each state of the faceplate, the mockup's: ApduStudio's made-up AID
@@ -156,6 +156,8 @@ object Demo {
         Scene.PROBE -> ReaderModel(linkedReader(t), phone, LinkState.None(lastPc = "DESKTOP-1"))
         // As installed: no PC paired yet, no card found.
         Scene.FIRST -> ReaderModel(linkedReader(t, CardState.None), phone, LinkState.None(lastPc = null))
+        // A card laid on a phone that no PC was ever paired with.
+        Scene.READY -> ReaderModel(linkedReader(t), phone, LinkState.None(lastPc = null))
         Scene.PAIR -> ReaderModel(
             linkedReader(t, CardState.None),
             phone,

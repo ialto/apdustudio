@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -300,6 +301,7 @@ private fun DisplayGlass(plate: Faceplate, plain: Boolean, modifier: Modifier, a
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     Column(if (scrolls) Modifier.fillMaxSize().fadeUnder(scroll, gap = 4.dp, height = 14.dp).verticalScroll(scroll).padding(end = 6.dp) else Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalDisplayScroll provides scroll.takeIf { scrolls }) {
                     DisplayContent(
                         plate.content,
                         plain,
@@ -316,6 +318,7 @@ private fun DisplayGlass(plate: Faceplate, plain: Boolean, modifier: Modifier, a
                             actions.onStep(it)
                         },
                     )
+                    }
                     }
                     if (scrolls) ScrollBar(scroll)
                 }
