@@ -6,7 +6,9 @@
 #
 # Whatever the text's ref, the home offers the latest release: its version, its date and its files,
 # asked of GitHub here (LATEST_RELEASE, read by site/scripts/sync-docs.mjs), so that "Download version
-# X" gives version X. The build stops on a link to a page or a heading that doesn't exist.
+# X" gives version X. The build stops on a link to a page or a heading that doesn't exist, and on a text
+# ahead of the latest release: a version not released yet, or changes under CHANGELOG.md's [Unreleased],
+# unless "unreleased" is ticked.
 #
 # Once, in the repository's settings: Pages, Source "GitHub Actions". The github-pages environment
 # lets the default branch deploy: keep "Use workflow from" on main and give the ref to publish below.
@@ -19,6 +21,10 @@ on:
         description: Branch, tag or commit to publish (its Markdown and its site/)
         required: true
         default: main
+      unreleased:
+        description: Publish even if CHANGELOG.md has changes under [Unreleased]
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,6 +41,7 @@ jobs:
     env:
       # The ref the pages' GitHub links point to (site/scripts/sync-docs.mjs)
       DOCS_REF: ${{ inputs.ref }}
+      PUBLISH_UNRELEASED: ${{ inputs.unreleased }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -1,50 +1,106 @@
-/* ApduStudio's site on Starlight: the colours of the icon (the slate square, the amber "DU"), light or dark as the
-   reader chooses. These rules are outside Starlight's cascade layers, so they win over both of its themes: each theme
-   sets all of its colours here. */
+/* ApduStudio's site on Starlight: petrol for the structure and the links, the amber of the icon for what counts, and
+   the Ubuntu fonts of the window and of the Android app, light or dark as the reader chooses. These rules are outside
+   Starlight's cascade layers, so they win over both of its themes: each theme sets all of its colours here. */
+
+/* The fonts, cut down to the pages' characters (scripts/fonts.py). The medium weight stands for every bold. */
+@font-face { font-family: 'AX Ubuntu'; src: url('/fonts/ubuntu-regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'AX Ubuntu'; src: url('/fonts/ubuntu-medium.woff2') format('woff2'); font-weight: 500 800; font-display: swap; }
+@font-face { font-family: 'AX Ubuntu Mono'; src: url('/fonts/ubuntu-mono-regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'AX Ubuntu Mono'; src: url('/fonts/ubuntu-mono-bold.woff2') format('woff2'); font-weight: 600 800; font-display: swap; }
 
 :root {
-  --sl-font: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --ax-amber: #f59e0b;
+  --sl-font: 'AX Ubuntu', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --sl-font-mono: 'AX Ubuntu Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  --sl-line-height: 1.72;
+  --ax-amber: #f2a51c;
+  --ax-amber-light: #f7c566;
   /* The width of reading on the home, about 75 characters */
   --ax-measure: 42rem;
-  /* Starlight's monospace stack (its --sl-font-mono is only a setting, unset unless given) */
-  --ax-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
 }
 
-/* Dark: Starlight's grays as the slates of the icon, the amber for the accent */
+/* Dark: a petrol close to black, the accent a lighter one */
 :root {
   --sl-color-white: #ffffff;
-  --sl-color-gray-1: #e2e8f0;
-  --sl-color-gray-2: #cbd5e1;
-  --sl-color-gray-3: #94a3b8;
-  --sl-color-gray-4: #64748b;
-  --sl-color-gray-5: #2b3a52;
-  --sl-color-gray-6: #172033;
-  --sl-color-black: #0b1120;
-  --sl-color-accent-low: #3b2a07;
-  --sl-color-accent: #f59e0b;
-  --sl-color-accent-high: #fcd34d;
+  --sl-color-gray-1: #e1ebea;
+  --sl-color-gray-2: #c0d0cf;
+  --sl-color-gray-3: #8fa6a6;
+  --sl-color-gray-4: #5e7879;
+  --sl-color-gray-5: #213d4a;
+  --sl-color-gray-6: #122832;
+  --sl-color-black: #0b1920;
+  --sl-color-accent-low: #133846;
+  --sl-color-accent: #1f7a90;
+  --sl-color-accent-high: #8accdc;
+  --sl-color-bg-nav: #11313d;
+  --sl-color-bg-sidebar: #0d1f28;
+  --sl-color-hairline: #1c3642;
+  --sl-color-hairline-shade: #1c3642;
+  --ax-petrol: #11313d;
+  --ax-petrol-edge: #1c3f4c;
+  --ax-current: #1a4452;
+  --ax-code: #0f242d;
+  --ax-tip: #33270d;
+  --ax-tip-text: #f7c566;
 }
 
-/* Light: white pages, slate text, an amber dark enough to read on white */
+/* Light: white pages, petrol text and links */
 :root[data-theme='light'] {
-  --sl-color-white: #0f172a;
-  --sl-color-gray-1: #1e293b;
-  --sl-color-gray-2: #334155;
-  --sl-color-gray-3: #475569;
-  --sl-color-gray-4: #94a3b8;
-  --sl-color-gray-5: #d5dde8;
-  --sl-color-gray-6: #eef2f7;
-  --sl-color-gray-7: #f6f8fb;
+  --sl-color-white: #112730;
+  --sl-color-gray-1: #1d3640;
+  --sl-color-gray-2: #334a54;
+  --sl-color-gray-3: #4f6670;
+  --sl-color-gray-4: #8c9ea6;
+  --sl-color-gray-5: #cfdade;
+  --sl-color-gray-6: #e8eff1;
+  --sl-color-gray-7: #f4f7f8;
   --sl-color-black: #ffffff;
-  --sl-color-accent-low: #fdf0d3;
-  --sl-color-accent: #b45309;
-  --sl-color-accent-high: #78350f;
+  --sl-color-accent-low: #d8e9ee;
+  --sl-color-accent: #0d5c6e;
+  --sl-color-accent-high: #0b4756;
+  --sl-color-bg-nav: #12343f;
+  --sl-color-bg-sidebar: #f4f7f8;
+  --sl-color-hairline: #d5dfe3;
+  --sl-color-hairline-shade: #cfdade;
+  --ax-petrol: #12343f;
+  --ax-petrol-edge: transparent;
+  --ax-current: #12343f;
+  --ax-code: #f2f6f8;
+  --ax-tip: #fdf3dc;
+  --ax-tip-text: #7a4a05;
 }
+
+/* What lies on petrol, in both themes: the head of every page with its search, the list "On this page" of a narrow
+   screen, and the home's top. Starlight's colours are set again there, for what they hold. */
+.header, mobile-starlight-toc, .ax-home-title, .ax-top {
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e1ebea;
+  --sl-color-gray-2: #dbe7e6;
+  --sl-color-gray-3: #b0c6c6;
+  --sl-color-gray-5: #345b68;
+  --sl-color-gray-6: #0d2832;
+  --sl-color-black: #0d2832;
+  --sl-color-bg: #0d2832;
+  --sl-color-bg-nav: var(--ax-petrol);
+  --sl-color-hairline-shade: var(--ax-petrol-edge);
+  --sl-color-text: #e1ebea;
+  --sl-color-text-accent: var(--ax-amber-light);
+  --sl-color-text-invert: #112730;
+  color: var(--sl-color-text);
+}
+
+/* Titles in the medium weight, their lines of even length */
+:is(h1, h2, h3, h4, h5) { font-weight: 500; letter-spacing: -0.012em; }
+:is(h1, h2, h3) { text-wrap: balance; }
+.sl-markdown-content :is(strong, th) { font-weight: 500; }
 
 /* The site's name beside the icon */
-.site-title { gap: 0.6rem; font-weight: 700; color: var(--sl-color-white); }
+.site-title { gap: 0.6rem; font-weight: 500; letter-spacing: -0.01em; color: var(--sl-color-white); }
 .site-title img { height: 1.9rem; width: auto; }
+
+/* The sidebar's current page, marked in amber */
+.sidebar-content a[aria-current='page'], .sidebar-content a[aria-current='page']:is(:hover, :focus) {
+  background: var(--ax-current); color: #ffffff; font-weight: 500; box-shadow: inset 3px 0 0 var(--ax-amber);
+}
 
 /* Tables: their header on a quiet band, numbers and codes kept on one line where they are short */
 .sl-markdown-content table { border-collapse: collapse; font-size: var(--sl-text-sm); }
@@ -53,38 +109,49 @@
 .sl-markdown-content td code { white-space: nowrap; }
 .sl-markdown-content td:last-child code { white-space: normal; }
 
-/* Inline code on a quiet chip */
+/* Code: Ubuntu Mono is small for its size. Inline, on a quiet chip. */
+.expressive-code {
+  --ec-codeFontSize: 1rem; --ec-codeLineHt: 1.55;
+  --ec-codeBg: var(--ax-code); --ec-frm-edBg: var(--ax-code); --ec-brdCol: var(--sl-color-gray-5); --ec-brdRad: 4px;
+}
 .sl-markdown-content :not(pre) > code {
-  padding: 0.1em 0.35em; border-radius: 0.3rem;
+  padding: 0.1em 0.35em; border-radius: 0.3rem; font-size: 0.98em;
   background: var(--sl-color-gray-6); border: 1px solid var(--sl-color-gray-5);
 }
 
 /* Keys, in the text (the search button's shortcut keeps Starlight's look, and hides on a phone) */
 .sl-markdown-content kbd {
   display: inline-block; padding: 0.05em 0.45em; border: 1px solid currentColor; border-bottom-width: 2px;
-  border-radius: 0.35rem; font: 600 0.85em/1.4 var(--ax-mono); opacity: 0.9;
+  border-radius: 0.35rem; font: 600 0.9em/1.4 var(--sl-font-mono); opacity: 0.9;
 }
 
-/* Asides in the colours of the icon: a note in slate blue, a tip in amber */
+/* Asides: a note in petrol, a tip in amber */
 .starlight-aside { border-radius: 0 0.5rem 0.5rem 0; }
-.starlight-aside--tip { --sl-color-asides-border: var(--ax-amber); --sl-color-asides-text-accent: var(--sl-color-accent-high); background-color: var(--sl-color-accent-low); }
+.starlight-aside--tip { --sl-color-asides-border: var(--ax-amber); --sl-color-asides-text-accent: var(--ax-tip-text); background-color: var(--ax-tip); }
 
 /* ---- Screenshots of the window, in both themes: the reader's one is shown, enlarged on a click (Footer.astro). The
    window as it is, in a thin border. */
 :root[data-theme='light'] .ax-dark, :root[data-theme='dark'] .ax-light { display: none; }
+/* No margin: Starlight gives one to the second picture, the dark theme's */
 .ax-shot img, .ax-shot-pair img {
-  display: block; width: 100%; height: auto; cursor: zoom-in;
+  display: block; width: 100%; height: auto; margin: 0; cursor: zoom-in;
   border: 1px solid var(--sl-color-gray-5); border-radius: 4px;
 }
 .ax-shot img:focus-visible, .ax-shot-pair img:focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 3px; }
 .sl-markdown-content .ax-shot { margin-block: 1.5rem 2rem; }
+.ax-shot figcaption { margin-top: 0.5rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+/* A phone's screen: narrow, the text beside it where there is room */
+.sl-markdown-content .ax-shot--phone { max-width: 15rem; margin-inline: auto; }
+@media (min-width: 50rem) {
+  .sl-markdown-content .ax-shot--phone { float: right; clear: right; width: 15rem; margin: 0.35rem 0 1.25rem 1.75rem; }
+}
 
 .ax-zoom { margin: auto; padding: 0; border: 0; background: transparent; max-width: 96vw; max-height: 96dvh; overflow: hidden; }
-.ax-zoom::backdrop { background: rgb(15 23 42 / 0.85); }
+.ax-zoom::backdrop { background: rgb(9 27 34 / 0.88); }
 .ax-zoom img { display: block; width: auto; height: auto; max-width: 94vw; max-height: calc(96dvh - 1rem); border-radius: 4px; cursor: zoom-out; }
 .ax-zoom-close {
   position: fixed; top: 1rem; right: 1rem; padding: 0.4rem 0.9rem; cursor: pointer;
-  border: 1px solid rgb(255 255 255 / 0.5); border-radius: 999px; background: rgb(15 23 42 / 0.7);
+  border: 1px solid rgb(255 255 255 / 0.5); border-radius: 999px; background: rgb(9 27 34 / 0.75);
   color: #fff; font: inherit; font-size: var(--sl-text-sm);
 }
 
@@ -99,33 +166,78 @@
 /* No anchor links beside the home's titles: it is read, not cited */
 [data-has-hero] .sl-anchor-link { display: none; }
 [data-has-hero] .sl-markdown-content > :is(p, ul, ol, h2, h3, table) { max-width: var(--ax-measure); }
-[data-has-hero] .sl-markdown-content > :is(h2, .ax-two) { margin-top: 3.25rem; }
+[data-has-hero] .sl-markdown-content h2 { font-size: clamp(1.6rem, 1.3rem + 1vw, 2.05rem); }
+[data-has-hero] .sl-markdown-content > :is(.sl-heading-wrapper, h2, .ax-two, .ax-phone) { margin-top: 4.75rem; }
 
-.ax-home-title { margin: 2.5rem 0 1.25rem; color: var(--sl-color-white); font-size: var(--sl-text-h1); font-weight: 600; line-height: var(--sl-line-height-headings); }
-.sl-markdown-content .ax-intro { max-width: var(--ax-measure); color: var(--sl-color-gray-2); font-size: var(--sl-text-lg); }
+.ax-home-title {
+  margin: 3.5rem 0 1.5rem; color: var(--sl-color-white);
+  font-size: clamp(2.3rem, 1.5rem + 3vw, 3.5rem); line-height: 1.08; letter-spacing: -0.025em;
+}
 
-/* Who makes it, in his words */
-.ax-origin { max-width: var(--ax-measure); margin: 1.5rem 0 0; padding: 0.15rem 0 0.15rem 1rem; border-left: 3px solid var(--ax-amber); }
-.ax-origin blockquote { margin: 0; }
-.ax-origin p { margin: 0 0 0.5rem; color: var(--sl-color-white); }
-.ax-origin figcaption { color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+/* Its top, on petrol from the head of the page to the middle of the window's picture. Two bands that overlap: one
+   behind the text, however long, the other behind the picture's upper part. */
+[data-has-hero] main { position: relative; isolation: isolate; overflow-x: clip; }
+.ax-top, .sl-markdown-content .ax-figure--first { position: relative; }
+.ax-top::before, .ax-figure--first::before {
+  content: ''; position: absolute; z-index: -1; left: 50%; width: 100vw; margin-left: -50vw; background: var(--ax-petrol);
+}
+.ax-top::before { top: -24rem; bottom: -2rem; }
+.ax-figure--first::before { top: -3rem; height: calc(3rem + min(18rem, 40%)); }
+
+/* What it does, and beside it, where there is room, who makes it, in his words */
+.ax-top { display: grid; gap: 2.25rem; }
+.sl-markdown-content .ax-top > * { margin: 0; }
+@media (min-width: 64rem) {
+  .ax-top { grid-template-columns: minmax(0, 38rem) minmax(0, 23rem); justify-content: space-between; align-items: start; gap: 4rem; }
+}
+.sl-markdown-content .ax-intro { max-width: var(--ax-measure); color: var(--sl-color-gray-2); font-size: 1.16rem; line-height: 1.65; }
+.sl-markdown-content .ax-intro ul { margin: 0.9rem 0 1.1rem; padding-left: 1.15rem; }
+.sl-markdown-content .ax-intro li { margin: 0; padding-left: 0.2rem; font-size: 1.08rem; line-height: 1.55; }
+.sl-markdown-content .ax-intro li + li { margin-top: 0.42rem; }
+.ax-intro li::marker { color: var(--ax-amber); }
+.sl-markdown-content .ax-intro a { color: var(--sl-color-text-accent); }
+.sl-markdown-content .ax-intro a:hover { color: var(--sl-color-white); }
+
+.ax-origin { max-width: var(--ax-measure); padding: 0 0 0 1.25rem; border-left: 2px solid var(--ax-amber); }
+.ax-origin blockquote { margin: 0; padding: 0; border: 0; font-size: 1rem; line-height: 1.68; }
+.ax-origin p { margin: 0; color: var(--sl-color-gray-2); }
+.ax-origin figcaption { margin-top: 0.9rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
 .ax-origin a, .ax-actions a:not(.ax-button) { color: var(--sl-color-text-accent); }
 
-/* One button, to the downloads; a link beside it */
+/* A button, to a download; a link beside it */
 .sl-markdown-content .ax-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.6rem 1.25rem; margin-top: 1.75rem; }
 .ax-button {
-  display: inline-block; padding: 0.55rem 1.1rem; border-radius: 6px; font-weight: 600; text-decoration: none;
-  background: var(--sl-color-white); color: var(--sl-color-black);
+  display: inline-block; padding: 0.55rem 1.1rem; border-radius: 5px; font-weight: 500; text-decoration: none;
+  background: var(--ax-amber); color: #112730;
 }
-.ax-button:hover { background: var(--sl-color-gray-1); color: var(--sl-color-black); }
-.ax-button:focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 3px; }
-.sl-markdown-content .ax-small { margin-top: 0.6rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+.ax-button:hover { background: #f7bd52; color: #112730; }
+.ax-button:focus-visible { outline: 3px solid var(--ax-amber-light); outline-offset: 3px; }
+.sl-markdown-content .ax-small { max-width: 34rem; margin-top: 1rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
 
 /* A screenshot with what it shows */
 .sl-markdown-content .ax-figure { margin: 2rem 0 0; }
+.sl-markdown-content .ax-figure--first { margin-top: 3rem; }
+.ax-figure--first .ax-shot-pair { display: block; }
 /* A dialog, at about the size it has on a screen */
 .ax-figure--narrow .ax-shot-pair { display: block; max-width: 36rem; }
 .ax-figure figcaption { max-width: var(--ax-measure); margin-top: 0.5rem; color: var(--sl-color-gray-3); font-size: var(--sl-text-sm); }
+
+/* A run in a terminal, on the amber display of the Android app */
+.ax-display .expressive-code { --ec-codeBg: #14100a; --ec-frm-edBg: #14100a; --ec-codeFg: #f3ab2e; --ec-brdCol: #3a2a0e; --ec-frm-inlBtnFg: #f3ab2e; --ec-frm-inlBtnBrd: #f3ab2e; }
+.ax-display .expressive-code .ec-line span { color: #f3ab2e; }
+.ax-display .expressive-code .ec-line:first-child span { color: #ffe0a3; }
+
+/* A card, and what an agent got from it: side by side, one under the other on a narrow screen */
+.ax-results { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 42rem); margin: 1.75rem 0; }
+.ax-results > * { margin: 0; padding: 0.8rem 0; border-top: 1px solid var(--sl-color-hairline); }
+.ax-results dt:last-of-type, .ax-results dd:last-of-type { border-bottom: 1px solid var(--sl-color-hairline); }
+.ax-results dt { padding-right: 1.5rem; color: var(--sl-color-text-accent); font-weight: 500; }
+.ax-results dd { color: var(--sl-color-gray-2); }
+@media (max-width: 49.99rem) {
+  .ax-results { grid-template-columns: minmax(0, 1fr); }
+  .ax-results dt, .ax-results dt:last-of-type { padding: 0.8rem 0 0.15rem; border-bottom: 0; }
+  .ax-results dd { padding-top: 0; border-top: 0; }
+}
 
 /* The text beside an example, one under the other on a narrow screen */
 .ax-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
@@ -135,4 +247,13 @@
 .ax-two .expressive-code { margin-top: 0 !important; }
 @media (max-width: 49.99rem) {
   .ax-two { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The phone beside its text, under it on a narrow screen */
+.ax-phone { display: grid; grid-template-columns: minmax(0, var(--ax-measure)) minmax(0, 16rem); justify-content: space-between; gap: 2rem 3rem; align-items: start; }
+.ax-phone > * { margin-top: 0 !important; }
+.ax-phone > * > :first-child { margin-top: 0; }
+@media (max-width: 49.99rem) {
+  .ax-phone { grid-template-columns: minmax(0, 1fr); }
+  .ax-phone > figure { max-width: 16rem; }
 }

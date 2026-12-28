@@ -11,8 +11,14 @@ const preview = [
   ['og:image', `${SITE}${BASE}/og.jpg`],
   ['og:image:width', '1200'],
   ['og:image:height', '630'],
-  ['og:image:alt', 'ApduStudio, smart card testing over PC/SC: its window after a run of a script on the demo card.'],
+  ['og:image:alt', 'ApduStudio, a smart tool for smart cards: its window after a run of a script on the demo card.'],
 ].map(([property, content]) => ({ tag: 'meta', attrs: { property, content } }));
+
+// The text's fonts, asked for with the page rather than after its styles: no change of font as it shows
+const fonts = ['ubuntu-regular', 'ubuntu-medium'].map((name) => ({
+  tag: 'link',
+  attrs: { rel: 'preload', href: `${BASE}/fonts/${name}.woff2`, as: 'font', type: 'font/woff2', crossorigin: '' },
+}));
 
 export default defineConfig({
   site: SITE,
@@ -23,10 +29,10 @@ export default defineConfig({
     starlight({
       title: 'ApduStudio',
       description:
-        'A tool for testing smart cards through PC/SC, on Windows, Linux and macOS: send APDUs, run scripts that check each answer, and read every byte decoded.',
+        'A tool for testing smart cards through a PC/SC reader or an Android phone, on Windows, Linux and macOS: send APDUs, run scripts that check each answer, and read every byte decoded.',
       logo: { src: './src/generated/icon.svg', alt: 'ApduStudio' },
       favicon: '/favicon.svg',
-      head: preview,
+      head: [...preview, ...fonts],
       social: [{ icon: 'github', label: 'GitHub', href: REPO }],
       customCss: ['./src/styles/apdustudio.css'],
       // Code as code: no terminal window drawn around a shell command

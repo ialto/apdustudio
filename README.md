@@ -57,7 +57,7 @@ Then, with your reader:
 - [write a `.apdu` script](#scripts-apdu), a fixed sequence that checks each answer;
 - [write a JavaScript script](#javascript-scripts-js) when commands must be computed;
 - [run scripts from a terminal](#running-scripts-from-a-terminal), on a test bench or in its CI, with exit codes and JSON lines;
-- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval;
+- [let an agent drive the card](#agents-mcp) (Claude Code, Codex...);
 - [use a phone as a contactless reader](#a-phone-as-a-contactless-reader), over the local
   network.
 

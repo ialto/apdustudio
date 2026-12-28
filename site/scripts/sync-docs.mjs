@@ -1,7 +1,8 @@
 // Writes the site's pages from the repository's Markdown, before `astro build` or `astro dev`: README.md (split into
-// pages by its `##` sections), docs/js-api.md, docs/js-scripts.md, CHANGELOG.md and CONTRIBUTING.md stay the one
-// source of the text. The pages go to src/content/docs/ beside the home (index.mdx, written by hand), and what the
-// home takes from the repository to src/generated/; both are git-ignored.
+// pages by its `##` sections), docs/system-setup.md, docs/js-api.md, docs/phone-link.md, docs/js-scripts.md,
+// docs/privacy.md, CHANGELOG.md and CONTRIBUTING.md stay the one source of the text. The pages go to src/content/docs/
+// beside the home (index.mdx, written by hand), and what the home takes from the repository to src/generated/; both are
+// git-ignored.
 //
 // It gives each page the `title` Starlight needs, lays the screenshots site.config.mjs names, and rewrites the
 // relative links: to a page of the site (with its anchor) when they point to a Markdown file it publishes, to GitHub
@@ -11,7 +12,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import GithubSlugger from 'github-slugger';
-import { BASE, GROUPS, HOME_SECTIONS, LEFT_OUT, REPO } from '../site.config.mjs';
+import sharp from 'sharp';
+import { BASE, GROUPS, HOME_SECTIONS, LEFT_OUT, REPO, UNLISTED } from '../site.config.mjs';
 
 const SITE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // The checkout whose Markdown it reads: this one, or another (APDUSTUDIO_ROOT) to try a branch's text
@@ -23,12 +25,12 @@ const SCREENS = join(SITE_DIR, 'public/screens');
 // The version the GitHub links point to: the tag being published, else main
 const REF = process.env.DOCS_REF || (process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : 'main');
 
-const pages = GROUPS.flatMap((g) => g.pages);
+const pages = [...GROUPS.flatMap((g) => g.pages), ...UNLISTED];
 const problems = [];
 
 // ---- Markdown, read just enough: fenced code, headings, sections
 
-/** Splits a document into lines, each marked as inside a fenced code block or not. */
+/** Splits a document into lines, each marked as inside a fenced code block or not, and as one's opening fence. */
 function lines(text) {
   const out = [];
   let fence = null;
@@ -39,7 +41,7 @@ function lines(text) {
       if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.trim().slice(m[1].length).trim()) fence = null;
     } else if (m) {
       fence = m[1];
-      out.push({ line, code: true });
+      out.push({ line, code: true, opens: true });
     } else {
       out.push({ line, code: false });
     }
@@ -239,8 +241,10 @@ function rewriteProse(text, file, slug) {
   });
 }
 
-/** A piece's Markdown for the page `slug`: its title heading dropped, its links rewritten. */
-function render(piece, slug) {
+/** A piece's Markdown for the page `slug`: its title heading dropped, its links rewritten, and the HTML `inserts`
+ * gives for a line ({ line: index in the file, html }) put before it. `wrap` breaks its code blocks' long lines,
+ * and `anchors` ({ line: index in the file, id }) give an address to list items. */
+function render(piece, slug, inserts = [], { wrap = false, anchors = [] } = {}) {
   const out = [];
   let prose = [];
   const flush = () => {
@@ -249,12 +253,18 @@ function render(piece, slug) {
   };
   for (let i = piece.from; i < piece.to; i++) {
     if (piece.drop && i === piece.drop.index) continue;
-    const { line, code } = piece.src.doc[i];
+    const { line, code, opens } = piece.src.doc[i];
+    for (const { html } of inserts.filter((f) => f.line === i)) {
+      flush();
+      out.push('', html, '');
+    }
     if (code) {
       flush();
-      out.push(line);
+      // The mark is Expressive Code's, after the block's language: "text" stands for none
+      out.push(opens && wrap ? line.replace(/^(\s*(?:`{3,}|~{3,}))\s*(\S*)/, (_, marks, lang) => `${marks}${lang || 'text'} wrap`) : line);
     } else {
-      prose.push(line);
+      const anchor = anchors.find((a) => a.line === i);
+      prose.push(anchor ? line.replace(/^(\s*(?:[-*]\s+)?)/, `$1<span id="${anchor.id}"></span>`) : line);
     }
   }
   flush();
@@ -263,13 +273,23 @@ function render(piece, slug) {
 
 // ---- Screenshots, in both themes: the reader's one is shown (src/styles/apdustudio.css)
 
-function figure({ shot, alt }) {
+async function figure({ shot, alt, caption, phone }) {
+  const text = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const images = [];
   for (const theme of ['light', 'dark']) {
-    if (!existsSync(join(SCREENS, `${shot}-${theme}.webp`))) problems.push(`public/screens/${shot}-${theme}.webp is missing: run npm run screenshots`);
+    const file = join(SCREENS, `${shot}-${theme}.webp`);
+    if (!existsSync(file)) {
+      problems.push(`public/screens/${shot}-${theme}.webp is missing: run npm run screenshots`);
+      continue;
+    }
+    // Its size, so that the page doesn't move as it comes
+    const { width, height } = await sharp(file).metadata();
+    images.push(
+      `<img class="ax-${theme}" src="${BASE}/screens/${shot}-${theme}.webp" alt="${text(alt)}" width="${width}" height="${height}" loading="lazy" decoding="async">`,
+    );
   }
-  const img = (theme) =>
-    `<img class="ax-${theme}" src="${BASE}/screens/${shot}-${theme}.webp" alt="${alt.replace(/"/g, '&quot;')}" loading="lazy" decoding="async">`;
-  return `<figure class="ax-shot">${img('light')}${img('dark')}</figure>`;
+  const under = caption ? `<figcaption>${text(caption)}</figcaption>` : '';
+  return `<figure class="ax-shot${phone ? ' ax-shot--phone' : ''}">${images.join('')}${under}</figure>`;
 }
 
 // ---- The description of a page: its first paragraph, as text
@@ -295,16 +315,44 @@ const yaml = (s) => JSON.stringify(s);
 const outputs = new Map(); // path -> text
 for (const page of assembled) {
   const blocks = [];
+  const figures = [];
+  for (const f of page.figures ?? []) figures.push({ ...f, html: await figure(f), laid: f.at === 'top' });
+  const unplaced = new Map(Object.entries(page.anchors ?? {}));
   for (const piece of page.pieces) {
-    let md = render(piece, page.slug);
+    const lineOf = (start) => piece.src.doc.findIndex((l, i) => i >= piece.from && i < piece.to && !l.code && l.line.startsWith(start));
+    // A screenshot `before` a paragraph goes before the line that begins so
+    const inserts = [];
+    for (const f of figures.filter((f) => f.before && !f.laid)) {
+      const line = lineOf(f.before);
+      if (line < 0) continue;
+      inserts.push({ line, html: f.html });
+      f.laid = true;
+    }
+    const anchors = [];
+    for (const [id, start] of unplaced) {
+      const line = lineOf(start);
+      if (line < 0) continue;
+      anchors.push({ line, id });
+      unplaced.delete(id);
+    }
+    let md = render(piece, page.slug, inserts, { wrap: page.wrap, anchors });
     // A screenshot `after` a section goes at its end
-    for (const f of (page.figures ?? []).filter((f) => f.after)) {
-      if (piece.src.headings.some((h) => h.raw === f.after && h.index === piece.from)) md = `${md}\n\n${figure(f)}`;
+    for (const f of figures.filter((f) => f.after)) {
+      if (!piece.src.headings.some((h) => h.raw === f.after && h.index === piece.from)) continue;
+      md = `${md}\n\n${f.html}`;
+      f.laid = true;
     }
     blocks.push(md);
   }
+  if (page.closing) blocks.push(rewriteProse(page.closing, 'README.md', page.slug));
+  for (const f of figures) {
+    if (!f.laid) problems.push(`the page ${page.slug} has no "${f.before ?? f.after}" for its screenshot ${f.shot}: change its place in site.config.mjs`);
+  }
+  for (const [id, start] of unplaced) {
+    problems.push(`the page ${page.slug} has no line beginning "${start}" for its anchor #${id}: change it in site.config.mjs`);
+  }
   // A screenshot `at: 'top'` goes under the title, before the text that names its parts
-  const tops = (page.figures ?? []).filter((f) => f.at === 'top').map(figure);
+  const tops = figures.filter((f) => f.at === 'top').map((f) => f.html);
   const body = [...tops, ...blocks].join('\n\n');
   const front = ['---', `title: ${yaml(page.title)}`];
   const desc = page.description ?? description(blocks.join('\n\n'));
@@ -317,6 +365,7 @@ for (const { name, piece } of homePieces) {
   outputs.set(join(GENERATED, `${new GithubSlugger().slug(name)}.md`), `${render(piece, '')}\n`);
 }
 outputs.set(join(GENERATED, 'site.json'), `${JSON.stringify(homeData(), null, 2)}\n`);
+if (process.env.LATEST_RELEASE) checkReleased(JSON.parse(process.env.LATEST_RELEASE).tag);
 
 // The home's example: the repository's run that passes on the demo card, which its screenshots show
 const FIRST_STEPS = 'examples/first-steps.apdu';
@@ -373,7 +422,42 @@ function homeData() {
     url: files[system] ? `${REPO}/releases/latest/download/${files[system]}` : `${REPO}/releases/latest`,
   }));
 
-  return { version, released, ref: REF, repo: REPO, downloads };
+  return { version, released, ref: REF, repo: REPO, downloads, googlePlay: googlePlay() };
+}
+
+/** ApduStudio for Android's page on Google Play, once the README's section on phones links to it: null until then, and
+ * the home says no release ships the app yet. The README is the switch, so the home and the phone's page agree. */
+function googlePlay() {
+  const phone = section(readme, 'A phone as a contactless reader');
+  const text = phone ? readme.doc.slice(phone.from, phone.to).map((l) => l.line).join('\n') : '';
+  const [url, id] = text.match(/https:\/\/play\.google\.com\/store\/apps\/details\?id=([\w.]+)/) ?? [];
+  if (!url) return null;
+  const gradle = join(ROOT, 'android/app/build.gradle.kts');
+  const app = existsSync(gradle) ? readFileSync(gradle, 'utf8').match(/^\s*applicationId\s*=\s*"([^"]+)"/m)?.[1] : null;
+  if (id !== app) problems.push(`README.md: the link to Google Play is for "${id}", and android/app/build.gradle.kts says "${app}"`);
+  return url;
+}
+
+/** The text about to be published must not be ahead of the latest release, whose version and files the home offers: a
+ * text of 1.4.0 published minutes before its release offered 1.3.0. Two signs of it: the checkout's version, and what
+ * CHANGELOG.md holds under [Unreleased], which the README describes too (PUBLISH_UNRELEASED=true lets that go). */
+function checkReleased(tag) {
+  const numbers = (v) => v.replace(/^v/, '').split('.').map((n) => parseInt(n, 10));
+  const version = readFileSync(join(ROOT, 'Cargo.toml'), 'utf8').match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1];
+  const [mine, latest] = [numbers(version ?? '0.0.0'), numbers(tag)];
+  const differs = mine.findIndex((n, i) => n !== latest[i]);
+  if (differs >= 0 && mine[differs] > latest[differs]) {
+    problems.push(`the text is version ${version}'s, and the latest release is ${tag}: publish once v${version} is released`);
+    return;
+  }
+  const changelog = source('CHANGELOG.md');
+  const unreleased = changelog && section(changelog, '[Unreleased]');
+  const holds = unreleased && changelog.doc.slice(unreleased.from + 1, unreleased.to).some((l) => l.line.trim());
+  if (holds && process.env.PUBLISH_UNRELEASED !== 'true') {
+    problems.push(
+      `CHANGELOG.md has changes under [Unreleased], which ${tag} doesn't have: publish the ref ${tag}, or tick "unreleased" (PUBLISH_UNRELEASED=true) if the text can go before them`,
+    );
+  }
 }
 
 /**
@@ -397,5 +481,5 @@ function releaseData({ tag, date, files }) {
       url: file ? `${REPO}/releases/download/${tag}/${file}` : `${REPO}/releases/tag/${tag}`,
     };
   });
-  return { version, released: date, ref: REF, repo: REPO, downloads };
+  return { version, released: date, ref: REF, repo: REPO, downloads, googlePlay: googlePlay() };
 }

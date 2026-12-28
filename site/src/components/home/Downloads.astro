@@ -1,6 +1,6 @@
 ---
 // The window's file for each system, from the latest release (sync-docs.mjs: the release's files, or the README's names
-// for a build on one's machine).
+// for a build on one's machine), and the Android app once it is on Google Play.
 import site from '../../generated/site.json';
 
 const systems = [
@@ -9,7 +9,7 @@ const systems = [
   { system: 'macos', name: 'macOS, Apple silicon' },
 ];
 const rows = systems
-  .map(({ system, name }) => ({ name, ...site.downloads.find((d) => d.system === system) }))
+  .map(({ system, name }) => ({ system, name, ...site.downloads.find((d) => d.system === system) }))
   .filter((row) => row.url);
 ---
 
@@ -19,14 +19,25 @@ const rows = systems
   </thead>
   <tbody>
     {
-      rows.map(({ name, file, url }) => (
+      rows.map(({ system, name, file, url }) => (
         <tr>
           <td>{name}</td>
           <td>
             <a href={url}>{file ? <code>{file}</code> : 'Latest release'}</a>
+            {system === 'macos' && (
+              <p>macOS stops its first start: <a href="/apdustudio/download/#macos">how to allow it</a>.</p>
+            )}
           </td>
         </tr>
       ))
+    }
+    {
+      site.googlePlay && (
+        <tr>
+          <td>Android 10 or later, as a contactless reader</td>
+          <td><a href={site.googlePlay}>Google Play</a></td>
+        </tr>
+      )
     }
   </tbody>
 </table>

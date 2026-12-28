@@ -11,7 +11,14 @@ export const REPO = 'https://github.com/ialto/apdustudio';
 // page, on the home (HOME_SECTIONS) or in LEFT_OUT, or the sync stops.
 // `title` sets the page's title; without it, the first part's heading is the title. `description` is the page's
 // summary for search engines; without it, its first paragraph.
-// `figures` lays screenshots (public/screens/, from scripts/screenshots.mjs) at the top of the page or after a section.
+// `figures` lays screenshots (public/screens/, from scripts/screenshots.mjs) in the page: at its top (`at: 'top'`),
+// after a section (`after`, the section's heading) or before a paragraph (`before`, how its first line begins).
+// `caption` says under a picture what it shows; `phone: true` is for a phone's screen, laid narrow.
+// `anchors` gives an address to a line that is no heading ({ its anchor: how the line begins }), for the home to link
+// to it: the sync stops when no line begins so.
+// `wrap: true` breaks the long lines of the page's code blocks: for commands to read whole and to complete, not for
+// a program's output, whose columns would no longer line up.
+// `closing` ends the page with a line of the site's own, in Markdown, its links written as from the repository's root.
 export const GROUPS = [
   {
     label: 'Start here',
@@ -21,6 +28,14 @@ export const GROUPS = [
         label: 'Download',
         description: 'The latest ApduStudio for Windows, macOS and Linux: the files of each release, how to check them, and what each system asks at the first start.',
         parts: [{ file: 'README.md', sections: ['Download'] }],
+        anchors: { macos: '- **macOS' },
+      },
+      {
+        slug: 'system-setup',
+        label: 'Set up PC/SC',
+        description: 'What may need a setting on Windows, Linux or macOS: escape commands to a USB reader, the commands Windows sends to a card on its own, and who may use pcscd. What you see, what to set, how to check it and how to undo it.',
+        parts: [{ file: 'docs/system-setup.md' }],
+        wrap: true,
       },
       {
         slug: 'build',
@@ -65,8 +80,29 @@ export const GROUPS = [
       {
         slug: 'agents',
         label: 'Agents (MCP)',
-        description: 'apdustudio-cli mcp lets an agent (Claude Code, Codex, Gemini CLI, VS Code...) work with a test card: reading commands at once, any other with your approval.',
+        description: 'apdustudio-cli mcp lets an agent (Claude Code, Codex, Gemini CLI, VS Code...) work with a smart card: list the readers, send commands and run scripts, in a session that stays open between its calls.',
         parts: [{ file: 'README.md', sections: ['Agents (MCP)'] }],
+      },
+      {
+        slug: 'phone',
+        label: 'Phone as a reader',
+        description: "An Android phone with NFC as a contactless reader for ApduStudio, over the local network: pairing it, listening for it, the cards it serves, storage cards included, and what it does differently from a USB reader.",
+        parts: [{ file: 'README.md', sections: ['A phone as a contactless reader'] }],
+        closing: "**Privacy.** What the app reads, keeps and sends is in [its privacy policy](docs/privacy.md).",
+        figures: [
+          {
+            shot: 'android-live', at: 'top', phone: true,
+            alt: "ApduStudio for Android, linked to a PC: its lamps, the last command, a VERIFY an agent sent and the person approved, its time, and the card in place",
+            caption: 'ApduStudio for Android, linked, with a test card. The values are made up, the PIN too.',
+          },
+          { shot: 'pairing', before: '**Pairing.**', alt: "The Phones dialog while a phone pairs: the QR code to scan, the PC's address, the port and the fingerprint of its key" },
+          { shot: 'card-info', before: '- **Card info** shows', alt: "Card info for the demo's phone: a type A card's UID, ATQA and SAK, each decoded" },
+          {
+            shot: 'android-storage-card', before: '- **A storage card**', phone: true,
+            alt: "ApduStudio for Android's CARD view with an NFC-V storage card in place: its UID, its DSFID, its longest frame and the ATR built for it",
+            caption: 'A storage card on the phone.',
+          },
+        ],
       },
     ],
   },
@@ -77,6 +113,13 @@ export const GROUPS = [
         slug: 'js-api',
         label: 'JavaScript API',
         parts: [{ file: 'docs/js-api.md' }],
+      },
+      {
+        // For a script's author too: what each class FF command does on a phone (its section 8), as the README says
+        slug: 'phone-link',
+        label: 'Phone link protocol',
+        description: 'The protocol between ApduStudio and ApduStudio for Android: pairing, messages, what each PC/SC class FF command does on a phone, card by card, errors and security.',
+        parts: [{ file: 'docs/phone-link.md' }],
       },
     ],
   },
@@ -108,6 +151,16 @@ export const GROUPS = [
         parts: [{ file: 'docs/js-scripts.md' }],
       },
     ],
+  },
+];
+
+// Pages the sidebar leaves out: the site's footer and another page link to them
+export const UNLISTED = [
+  {
+    // Google Play and the app's users hold this address, https://ialto.github.io/apdustudio/privacy/: never change it
+    slug: 'privacy',
+    description: 'What ApduStudio for Android reads, where it goes, what the app keeps on the phone and the permissions it asks for.',
+    parts: [{ file: 'docs/privacy.md' }],
   },
 ];
 

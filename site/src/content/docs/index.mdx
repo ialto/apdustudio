@@ -1,9 +1,9 @@
 ---
 title: ApduStudio
-description: 'ApduStudio tests smart cards through PC/SC, on Windows, Linux and macOS: send APDUs, read every answer decoded, run scripts that check each one, in the window, a terminal or CI.'
+description: 'ApduStudio tests smart cards through a PC/SC reader or an Android phone: send APDUs, read every answer decoded, run scripts that check each one. For Windows, Linux and macOS.'
 head:
   - tag: title
-    content: 'ApduStudio: smart card testing over PC/SC'
+    content: 'ApduStudio: a smart tool for testing smart cards'
   # A shared link presents a site, not an article
   - tag: meta
     attrs:
@@ -15,7 +15,7 @@ next: false
 pagefind: false
 # The title is src/components/Hero.astro's; the rest of the page is below
 hero:
-  title: 'Smart card testing over PC/SC'
+  title: 'A smart tool for smart cards'
 ---
 
 {/* The home, written for the visitor: what ApduStudio does, who makes it and why, then each part with what shows it
@@ -35,40 +35,50 @@ export const released =
   site.released &&
   new Date(`${site.released}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
+<div class="ax-top">
+<div>
 <div class="ax-intro">
 
-ApduStudio connects to a card through any PC/SC reader, sends APDUs, decodes each answer by ISO/IEC 7816 and keeps a
-log of everything sent and received. A test you repeat becomes a script: a list of commands with the answers you
-expect, or JavaScript when a command depends on what the card said before.
+ApduStudio tests smart cards on Windows, Linux and macOS, through any PC/SC reader or an Android phone. With it, you can:
 
-It runs on Windows, Linux and macOS, as a window and as a command-line program. [Ialto](https://ialto.com) develops it
-and publishes it under the [Apache 2.0 licence](/apdustudio/contributing/#licence).
+- [read every answer decoded](#reading-the-exchanges) by ISO/IEC 7816, and log every exchange;
+- [write scripts](#scripts-that-check-each-answer) that check each answer: a plain list, or JavaScript;
+- work with [several readers](/apdustudio/js-api/#several-readers) in one script, a card's and a SAM's for example;
+- [run the same scripts from a terminal](#on-a-test-bench-and-in-its-ci), on a test bench or in its CI;
+- [let an AI agent drive the card](#letting-an-agent-drive-the-card): Claude Code, Codex, Gemini CLI, VS Code;
+- [use an Android phone as a contactless reader](#a-phone-as-a-contactless-reader), and see what a PC/SC reader keeps to
+  itself, such as the card's ATQA and SAK;
+- test [storage cards](/apdustudio/phone/) too, which take no APDUs: MIFARE Ultralight and Classic, FeliCa,
+  ISO/IEC 15693.
+
+[Ialto](https://ialto.com) develops it and publishes it under the
+[Apache 2.0 licence](/apdustudio/contributing/#licence).
 
 </div>
-
-<figure class="ax-origin not-content">
-  <blockquote>
-    <p>
-      I have worked with smart cards for thirty years and used many tools along the way. I took advantage of what
-      today's AI agents can do, Claude in this case, to design and build a versatile tool for everyone who works in
-      this field. I hope it meets your needs. Tell me what you think in <a href={`${site.repo}/issues`}>the issues</a>,
-      and feel free to <a href="/apdustudio/contributing/">contribute</a>: ApduStudio is open source.
-    </p>
-  </blockquote>
-  <figcaption>Jean-Pierre Fortune, founder of Ialto</figcaption>
-</figure>
 
 <div class="ax-actions not-content">
   <a class="ax-button" href="#download">Download version {site.version}</a>
   <a href="#try-it">First run with your reader</a>
 </div>
 
-<p class="ax-small">
+<div class="ax-small">
   {released ? `Released ${released}` : `Version ${site.version}`} for Windows x64, Linux x64 and macOS on Apple silicon,
   with any PC/SC reader, contact or contactless.
-</p>
+</div>
+</div>
 
-<figure class="ax-figure">
+<figure class="ax-origin not-content">
+  <blockquote>
+    I have worked with smart cards for thirty years and used many tools along the way. I took advantage of what
+    today's AI agents can do, Claude in this case, to design and build a versatile tool for everyone who works in
+    this field. I hope it meets your needs. Tell me what you think in <a href={`${site.repo}/issues`}>the issues</a>,
+    and feel free to <a href="/apdustudio/contributing/">contribute</a>: ApduStudio is open source.
+  </blockquote>
+  <figcaption>Jean-Pierre Fortune, founder of Ialto</figcaption>
+</figure>
+</div>
+
+<figure class="ax-figure ax-figure--first">
   <Shot
     name="window"
     alt="ApduStudio's window after a run on the demo card: the script's four commands passed on the left, the exchanges on the right, and a SELECT decoded field by field"
@@ -119,27 +129,102 @@ pipeline's agent (a self-hosted runner for GitHub Actions, a GitLab Runner, a Je
 no reader. The exit code fails the job, the JSON lines say why, and the log keeps every byte. The run below is the
 script above, on the simulated reader:
 
+<div class="ax-display">
 <Code code={`$ apdustudio-cli run first-steps.apdu --demo\n${firstRun.replace(/\r\n/g, '\n').trimEnd()}`} lang="txt" frame="none" />
+</div>
 
 [Command line](/apdustudio/cli/)
 
-## Agents, with your approval
+## Letting an agent drive the card
 
 ApduStudio is also an MCP server. Claude Code, Codex, Gemini CLI or VS Code can list the readers, send commands and run
-scripts in a session that stays open between their calls. Commands that only read go straight to the card. A command
-that writes, verifies a PIN or authenticates waits for you in the window; with no window open, it is refused, unless
-you started the server to let it go.
+scripts in a session that stays open between their calls. You ask in plain words, and go on from what the agent finds.
+Some of what came of it:
+
+{/* What agents did, card in hand, and what it took. A family of cards is named to say what it is, no more: no command,
+    no file, no value. */}
+<dl class="ax-results not-content">
+  <dt>An unknown card</dt>
+  <dd>A SIM, a bank card, a MIFARE DESFire or an ISO/IEC 15693 tag, named from its ATR and a few commands that read, with
+    the reasons why. That the tag was a ski pass, the agent had to be told.</dd>
+  <dt>A transport card</dt>
+  <dd>The latest validations of a Navigo pass, with their dates and times. The whole history a Suica keeps, with each
+    balance: it took saying which card it was, setting the reader up for it, then sending the agent to an open-source
+    project to read the journeys and name the stations.</dd>
+  <dt>A bank card</dt>
+  <dd>Its EMV applications, its dates and its last transactions.</dd>
+  <dt>A passport</dt>
+  <dd>The holder's data and photo, once the agent was given what is printed on the document, which opens the secure
+    channel. The script it had written for an identity card served unchanged.</dd>
+  <dt>A protected file</dt>
+  <dd>Nothing without its key: what a card protects stays closed, and the agent says what is missing.</dd>
+</dl>
+
+One short request seldom brings out everything a card holds. Count on several exchanges: say which card it is if you
+know, add what the agent can't guess, and send it to look elsewhere, in a public specification or an open-source
+project, when it is stuck. Results also vary with the agent: some read a card's answers much better than others.
+
+Commands that only read go straight to the card. A command that writes, verifies a PIN or authenticates waits for you in
+the window, as does a CCID escape, which goes to the reader itself. With no window open, they are refused, unless you
+started the server to let them go.
 
 <figure class="ax-figure ax-figure--narrow">
   <Shot
     name="approval"
-    alt="ApduStudio's window asks: an agent wants to send 00 20 00 80 04 31 32 33 34, VERIFY (00 20), which doesn't only read. The buttons: Send, Allow VERIFY (00 20) for the session, Refuse."
+    alt="ApduStudio's window asks: an agent wants to send 00 20 00 80 04 31 32 33 34, VERIFY (00 20), which doesn't only read, to the card in ApduStudio Demo Reader 0. The buttons: Send, Allow VERIFY (00 20) for the session, Refuse."
   />
   <figcaption>An agent asked to present a PIN: ApduStudio waits for your answer.</figcaption>
 </figure>
 
-Use test cards: the commands, the answers and whatever a script prints reach the agent's model.
+Any card may be on the reader: what you do with it is your responsibility. The commands, the answers and whatever a
+script prints reach the agent's model. With a card of your own, that means your journeys, your card number, your name or
+your photo.
 [Set up an agent](/apdustudio/agents/)
+
+<div class="ax-phone">
+  <div>
+
+## A phone as a contactless reader
+
+An Android phone with NFC can take the place of a contactless reader. Hold the card against its back: the phone is
+listed after your PC/SC readers, and the window, `apdustudio-cli` and agents send it commands as they do to any other
+reader.
+
+It works over your local network. You pair the phone once, by scanning a QR code, the link between the two is
+encrypted, and ApduStudio listens for phones only when you tell it to.
+
+The phone serves cards that take APDUs (ISO-DEP), and storage cards: MIFARE Ultralight and Classic, ISO/IEC 15693 tags
+and the FeliCa family. A storage card takes PC/SC's class FF commands, so the same script reaches it through a USB
+reader that maps the same commands.
+
+{/* The README's link to Google Play switches this (sync-docs.mjs) */}
+{site.googlePlay ? (
+  <>
+    <p>The phone needs Android 10 or later, and ApduStudio for Android.</p>
+    <div class="ax-actions not-content">
+      <a class="ax-button" href={site.googlePlay}>Get it on Google Play</a>
+      <a href="/apdustudio/phone/">Use a phone as a reader</a>
+    </div>
+  </>
+) : (
+  <>
+    <p>
+      The phone needs Android 10 or later, and ApduStudio for Android, which no release ships yet: for now, you{' '}
+      <a href={`${site.repo}/blob/${site.ref}/android/README.md`}>build it from its source</a>.
+    </p>
+    <p><a href="/apdustudio/phone/">Use a phone as a reader</a></p>
+  </>
+)}
+
+  </div>
+  <figure class="ax-figure">
+    <Shot
+      name="android-live"
+      alt="ApduStudio for Android, linked to a PC: its lamps, the last command, a VERIFY an agent sent and the person approved, its time, and the card in place"
+    />
+    <figcaption>ApduStudio for Android, linked to a PC, with a test card and a made-up PIN.</figcaption>
+  </figure>
+</div>
 
 <TryIt />
 
@@ -147,6 +232,10 @@ Use test cards: the commands, the answers and whatever a script prints reach the
 
 <Downloads />
 
-Each archive holds the window (`ApduStudio`) and the command line (`apdustudio-cli`), with the examples. The files
-aren't signed: `SHA256SUMS.txt` gives their checksums, and [the download page](/apdustudio/download/) says what each
-system asks the first time. You can also [build ApduStudio yourself](/apdustudio/build/).
+The archives for Windows and Linux hold the window (`ApduStudio`), the command line (`apdustudio-cli`) and the examples.
+The disk image for macOS holds the window alone: the command line and the examples are in
+[an archive of their own](/apdustudio/download/#macos).
+
+No file is signed with a certificate Windows or macOS knows. `SHA256SUMS.txt` gives their checksums, and
+[the download page](/apdustudio/download/) says how to check them and what each system asks the first time. You can also
+[build ApduStudio yourself](/apdustudio/build/).
