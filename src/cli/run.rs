@@ -84,8 +84,10 @@ pub(super) fn list_readers(
             Some((Some(true), s)) if !s.atr.is_empty() => format!("card, ATR {}", hex(&s.atr)),
             Some((Some(true), _)) => "card".to_string(),
             Some((Some(false), _)) => "no card".to_string(),
-            // Windows' while a Direct connection holds the reader.
-            Some((None, _)) => "state unavailable".to_string(),
+            // A phone's reader says why; Windows' while a Direct connection holds the reader.
+            Some((None, _)) => system
+                .state_note(name)
+                .unwrap_or_else(|| "state unavailable".to_string()),
             None => "state unknown".to_string(),
         };
         if as_json {

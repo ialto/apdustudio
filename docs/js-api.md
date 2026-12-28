@@ -1,6 +1,6 @@
 # JavaScript scripts: reference
 
-The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.4.0). `apdustudio.d.ts`
+The API of ApduStudio's JavaScript scripts, version 1 (ApduStudio 1.5.0). `apdustudio.d.ts`
 declares the same API with types: `apdustudio-cli init` writes it beside your scripts (see
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
@@ -82,7 +82,7 @@ answers both: a question's name is `options.name`, or its label.
 import { reader, apdu, bytes, hex, tlv, step, expect } from "apdustudio";
 ```
 
-`version` is ApduStudio's version (`"1.4.0"`), `api` the API's (`1`): a library that needs a
+`version` is ApduStudio's version (`"1.5.0"`), `api` the API's (`1`): a library that needs a
 newer one can say so.
 
 ### Bytes
@@ -214,7 +214,7 @@ A `Response` has:
 | `data` | The answer without its status word (a reader's whole answer) |
 | `sw`, `sw1`, `sw2` | The status word, such as `0x9000`, and its bytes (`undefined` for a reader's answer) |
 | `ok` | The status word is in the normal processing category (`9000`, `61xx`) |
-| `took` | How long it took, in milliseconds |
+| `took` | How long the card took, in milliseconds: through a phone, the phone's own measure, without the network (0 when the phone answered alone, as to `FF CA`); through a PC/SC reader, the PC's clock |
 | `decoded` | The tree `decode` returned, or `undefined` |
 | `values` | The tree's values by name (`values(decoded)`): `r.values.Version` |
 | `expect(pattern)` | Checks the answer, then returns the response. A mismatch fails the command and throws an `ExpectationError`: the run stops |
@@ -797,7 +797,7 @@ people go to the standard error. Bytes are hex text with spaces. Each object has
 |---|---|---|
 | `start` | `script`, `reader`, `atr` | Once connected |
 | `script` | `description` | When the script has one |
-| `exchange` | `iteration`, `number`, `step`, `target` (`card` or `reader`), `reader` (its alias, in a script with `meta.readers`), `command`, `plain` (when `send` gave one), `response`, `sw`, `ms`, `error`, `expected`, `verdict` (`passed`, `warning` or `failed`), `problem` | After each command |
+| `exchange` | `iteration`, `number`, `step`, `target` (`card` or `reader`), `reader` (its alias, in a script with `meta.readers`), `command`, `plain` (when `send` gave one), `response`, `sw`, `ms` (as `took`), `round_trip_ms` (through a phone only: the whole time, the network included), `error`, `expected`, `verdict` (`passed`, `warning` or `failed`), `problem` | After each command |
 | `decoded` | `iteration`, `number`, `by` (`the script`, or a decoder's name), `of` (`command` or `answer`: what the positions count in, the answer's data for an answer), `tree` (a [field](#fields), bytes in hex, a BigInt as its digits) | After the exchange, for each tree |
 | `show` | `title`, `kind` (`bytes`, `tree`, `table`, `text`), `value` (hex; a tree; `{ columns, rows }`; text), `bytes` (a tree's) | `show()` |
 | `amend` | `iteration`, `number`, `expected`, `verdict`, `problem` | When `.expect()` or `.check()` judges a command again |
@@ -809,9 +809,9 @@ people go to the standard error. Bytes are hex text with spaces. Each object has
 | `summary` | `commands`, `passed`, `warnings`, `failed`, `checks_failed`, `stopped` (why, or `null`), `exit` | At the end of every run, one that couldn't start too |
 | `watch` | `changed` (the file saved) | With `--watch`, before each new run |
 
-A field without a value is `null`: an exchange line has every field (`response` and `sw` when
-there was an `error`; `target`, `command` as written and `problem` alone for a command not sent,
-such as one to fill in). The fields may grow in later versions; a reader of these lines should
+A field without a value is `null`: an exchange line has every field but `round_trip_ms`, which
+only a phone's answer has (`response` and `sw` when there was an `error`; `target`, `command` as
+written and `problem` alone for a command not sent, such as one to fill in). The fields may grow in later versions; a reader of these lines should
 ignore those it doesn't know. `apdustudio-cli readers --json` writes a line per reader: `type`
 (`reader`), `number`, `name`, `card` (`true`, `false`, or `null` when unknown), `atr`.
 

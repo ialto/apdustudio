@@ -24,8 +24,9 @@ Classic, the transparent exchange of the frames a script builds for any but MIFA
 GET DATA for every card. The app makes up no command of its own. The keys LOAD KEYS loads stay
 in the phone's memory for the link only, and go with it, as do the sector authenticated and a
 transparent session: never in a log, a saved state or a crash report. A LOAD KEYS shows on the
-screen like any command, key included, as in ApduStudio's window: the keys are a test card's
-(§12). The app's own check that the card is there, every second, could disturb what a script has
+screen like any command, key included, as in ApduStudio's window: with a real card's keys, mind
+who sees the phone; Android's recent apps screen keeps a picture of it (§12). The app's own
+check that the card is there, every second, could disturb what a script has
 under way: it leaves it out while a sector is authenticated or a transparent session is open,
 until 30 s after the last command, and for 3 s after a transparent exchange outside a session.
 Once it runs again it may have started the card anew, so the sector is forgotten: reading it

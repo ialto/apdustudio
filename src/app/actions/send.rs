@@ -44,11 +44,19 @@ impl ApduStudio {
         sent: Vec<u8>,
         resp: Vec<u8>,
         d: Duration,
+        round_trip: Option<Duration>,
     ) {
         self.status = format!("Answer received ({})", time_taken(d));
         let l = format!("answer  {}{}\n", scenario::hex_spaced(&resp), self.timed(d));
-        self.transcript
-            .exchange_as(number, channel, sent, Ok(resp), Some(d), Verdict::Unchecked);
+        let id = self.transcript.exchange_as(
+            number,
+            channel,
+            sent,
+            Ok(resp),
+            Some(d),
+            Verdict::Unchecked,
+        );
+        self.transcript.set_round_trip(id, round_trip);
         self.log(&l);
     }
 
@@ -83,7 +91,7 @@ impl ApduStudio {
             } else {
                 Verdict::Unchecked
             };
-            self.transcript.exchange_as(
+            let id = self.transcript.exchange_as(
                 number.filter(|_| k == 0),
                 Channel::Card,
                 leg.sent.clone(),
@@ -91,6 +99,7 @@ impl ApduStudio {
                 Some(leg.took),
                 v,
             );
+            self.transcript.set_round_trip(id, leg.round_trip);
         }
         if let Some(e) = error {
             self.transcript.note(
@@ -276,7 +285,15 @@ impl ApduStudio {
                     }
                     Ok(f) => match f.answer {
                         Ok((resp, d)) => {
-                            app.show_response(number, Channel::Card, sent, resp.clone(), d);
+                            let round_trip = f.legs.first().and_then(|l| l.round_trip);
+                            app.show_response(
+                                number,
+                                Channel::Card,
+                                sent,
+                                resp.clone(),
+                                d,
+                                round_trip,
+                            );
                             app.check_expected(row, expected, &resp);
                             return;
                         }

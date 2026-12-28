@@ -253,14 +253,18 @@ impl ApduStudio {
             move |d| match d.link() {
                 Some(l) => {
                     l.sent_by(sender);
-                    card::transmit(l, &card::GET_UID, max)
+                    card::transmit_timed(l, &card::GET_UID, max)
                 }
                 None => Err(ExchangeError::NoCard),
             },
             move |app: &mut ApduStudio, r| match r {
-                Ok(Ok((resp, d))) => {
+                Ok(Ok(card::Timed {
+                    reply: resp,
+                    took,
+                    round_trip,
+                })) => {
                     let uid = card::GET_UID.to_vec();
-                    app.show_response(number, Channel::Card, uid, resp.clone(), d);
+                    app.show_response(number, Channel::Card, uid, resp.clone(), took, round_trip);
                     app.transcript.note(Level::Info, card::uid_text(&resp));
                 }
                 Ok(Err(e)) => {

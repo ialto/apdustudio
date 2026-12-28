@@ -1056,6 +1056,11 @@ impl ApduStudio {
                 else {
                     return;
                 };
+                // A step the script began comes with its first command, as `--json` writes it:
+                // the window lists it as it lists your run's.
+                if let Some(step) = s("step").filter(|t| !t.is_empty()) {
+                    self.transcript.note(Level::Info, format!("Step: {step}"));
+                }
                 let channel = match r.target.as_deref() {
                     Some("reader") => Channel::Escape,
                     _ => Channel::Card,
@@ -1073,11 +1078,13 @@ impl ApduStudio {
                 let took = r.ms.map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0));
                 // The number its command took as it went, which a phone showed with it.
                 let number = v.get("exchange").and_then(Value::as_u64);
-                let verdict = match r.verdict.as_deref() {
-                    Some("failed") => {
-                        Verdict::Failed(r.problem.clone().unwrap_or_else(|| "failed".into()))
-                    }
-                    Some("passed") if r.expected.is_some() => Verdict::Passed,
+                // A command that got no answer shows why (its error), as your run's does: it
+                // failed with no check to tell.
+                let verdict = match (r.verdict.as_deref(), &r.problem) {
+                    (Some("failed"), Some(why)) => Verdict::Failed(why.clone()),
+                    (Some("failed"), None) if reply.is_err() => Verdict::Unchecked,
+                    (Some("failed"), None) => Verdict::Failed("failed".into()),
+                    (Some("passed"), _) if r.expected.is_some() => Verdict::Passed,
                     _ => Verdict::Unchecked,
                 };
                 let log = match &reply {
@@ -1087,6 +1094,11 @@ impl ApduStudio {
                 let id = self
                     .transcript
                     .exchange_as(number, channel, sent, reply, took, verdict);
+                // Through a phone: the round trip, the network included, which `ms` leaves out.
+                let round_trip = r
+                    .round_trip_ms
+                    .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0));
+                self.transcript.set_round_trip(id, round_trip);
                 let source = self
                     .agent
                     .current
@@ -1399,6 +1411,7 @@ impl ApduStudio {
                 verdict,
                 plain,
                 via,
+                round_trip,
                 ..
             } = &e.body
             else {
@@ -1407,10 +1420,11 @@ impl ApduStudio {
             let (source, record) = match self.agent.entries.get(&e.id) {
                 // As the agent's call gave it.
                 Some((source, r)) => (source.clone(), r.clone()),
-                None => (
-                    "window".to_string(),
-                    window_record(*channel, sent, reply, *took, verdict, plain.as_deref(), via),
-                ),
+                None => {
+                    let times = (*took, *round_trip);
+                    let r = window_record(*channel, sent, reply, times, verdict, plain, via);
+                    ("window".to_string(), r)
+                }
             };
             list.push(crate::mcp::ExchangeEntry {
                 number: e.id,
@@ -1455,13 +1469,14 @@ impl ApduStudio {
 
 /// One of the person's exchanges, as the `exchanges` tool gives it: judged as a run judges a
 /// command (`runner::Mark`), by its expected answer when it had one, else by its status word.
+/// `times`: how long the card took, and the round trip through a phone.
 fn window_record(
     channel: Channel,
     sent: &[u8],
     reply: &Result<Vec<u8>, String>,
-    took: Option<Duration>,
+    (took, round_trip): (Option<Duration>, Option<Duration>),
     verdict: &Verdict,
-    plain: Option<&[u8]>,
+    plain: &Option<Vec<u8>>,
     via: &Option<super::transcript::Via>,
 ) -> ExchangeRecord {
     let target = match channel {
@@ -1472,7 +1487,7 @@ fn window_record(
         target: Some(target.keyword().into()),
         reader: via.as_ref().map(|v| v.alias.clone()),
         command: Some(hex_spaced(sent)),
-        plain: plain.map(hex_spaced),
+        plain: plain.as_deref().map(hex_spaced),
         ..ExchangeRecord::default()
     };
     let (mark, problem) = match (reply, verdict) {
@@ -1485,7 +1500,10 @@ fn window_record(
         },
     };
     match reply {
-        Ok(resp) => r.answer(target, resp, took),
+        Ok(resp) => {
+            r.answer(target, resp, took);
+            r.round_trip_ms = round_trip.map(runner::millis);
+        }
         Err(e) => r.error = Some(e.clone()),
     }
     r.verdict = Some(mark.word().into());

@@ -139,7 +139,8 @@ Options of mcp:
                        (\"80 60\", \"8? D6 ?? 01\"); repeatable
   --dangerously-allow-all-commands
                        Let every command go, one that writes, verifies a PIN or
-                       authenticates too: the agent is told so; test cards only
+                       authenticates too: the agent is told so; a wrong PIN or key
+                       counts against the card's tries, and can block it
   --no-window          Serve here even when ApduStudio's window is open (--demo too)
   --lib, --decoder, --no-decoders, --allow-read, --allow-write
                        As for run

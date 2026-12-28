@@ -3858,6 +3858,71 @@ fn a_run_stopped_by_the_reader_thread_says_so() {
     assert!(m.iter().any(|n| n == "The run stopped there."), "{m:?}");
 }
 
+/// An agent's run in the window lists its script's steps, as yours does, and a command that
+/// got no answer shows why, with no "FAIL: failed" after it.
+#[test]
+fn an_agent_s_run_shows_its_steps_and_why_a_command_got_no_answer() {
+    let f = FakeSystem::with_card(READER, &ATR);
+    let mut a = connected(&f);
+    let p = js_script(
+        "agent-steps",
+        r#"
+import { reader, step } from "apdustudio";
+export default function () {
+  step("Select");
+  reader().send("00 A4 04 00 06 F0 41 50 44 55 01");
+  step("Read");
+  reader().send("00 B0 00 00 02");
+}
+"#,
+    );
+    let from = a.transcript.len();
+    f.answer(
+        &[
+            0x00, 0xA4, 0x04, 0x00, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01,
+        ],
+        &[0x90, 0x00],
+    );
+    let r = agent(
+        &mut a,
+        "run",
+        serde_json::json!({ "script": p.to_string_lossy() }),
+    );
+    let e = all_entries(&a)[from..].to_vec();
+    let at = |what: &str| e.iter().position(|l| l == what);
+    let (select, read) = (at("Step: Select"), at("Step: Read"));
+    assert!(select.is_some() && read.is_some(), "{e:?}\n{}", r.text);
+    assert!(select < read, "{e:?}");
+    // The card leaves before the second command: it goes with no answer.
+    let a2 = {
+        let f2 = FakeSystem::with_card(READER, &ATR);
+        f2.answer(
+            &[
+                0x00, 0xA4, 0x04, 0x00, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01,
+            ],
+            &[0x90, 0x00],
+        );
+        f2.fail_next(
+            crate::reader::fake::Op::Transmit,
+            crate::reader::Error::RemovedCard,
+        );
+        let mut a2 = connected(&f2);
+        let r = agent(
+            &mut a2,
+            "run",
+            serde_json::json!({ "script": p.to_string_lossy() }),
+        );
+        assert!(r.text.contains("SCARD_W_REMOVED_CARD"), "{}", r.text);
+        a2
+    };
+    let text = a2.transcript.to_text();
+    assert!(
+        text.contains("< (The card was taken out (SCARD_W_REMOVED_CARD, 0x80100069))\n"),
+        "{text}"
+    );
+    assert!(!text.contains("FAIL"), "{text}");
+}
+
 /// A bug in an agent's call loses the connection the window lent it: the window says so, and
 /// goes on serving.
 #[test]
@@ -5451,6 +5516,70 @@ fn a_phone_shows_each_command_with_the_number_the_window_lists_its_exchange_by()
         .filter_map(|(n, _)| n.parse().ok())
         .collect();
     assert_eq!(shown, listed, "{text}");
+}
+
+/// Phone link §6: through a phone, the time the window lists is the phone's measure of the card's
+/// exchange (3 ms here), not the PC's clock, which the way to the phone fills (40 ms and more);
+/// the exchange keeps the round trip apart for its detail. So for the person's command, GET UID
+/// (which the phone answers alone: 0), each command of a 61xx suite, and an agent's command;
+/// the `exchanges` tool gives both.
+#[test]
+fn a_phone_s_exchanges_take_the_phone_s_measure_and_keep_the_round_trip() {
+    const CARD: Duration = Duration::from_millis(3);
+    const WAY: Duration = Duration::from_millis(40);
+    let phones = crate::reader::phone::Phones::default();
+    let mut sim = crate::demo::phone();
+    sim.delay = WAY;
+    sim.measure = Some(CARD);
+    phones.add_simulated(crate::demo::PHONE, std::sync::Arc::new(sim));
+    let opener = crate::reader::phone::opener(crate::demo::system().raw_opener(), phones.clone());
+    let mut a = ApduStudio::create_with(opts(), opener, phones);
+    a.settle();
+    a.choose_reader(2);
+    a.do_connect(Share::Shared, Proto::Any);
+    a.settle();
+    assert!(a.card_open, "not connected: {}", a.status);
+    const SELECT: &str = "00 A4 04 00 06 F0 41 50 44 55 01 00";
+    a.command_text = SELECT.into();
+    a.do_transmit();
+    a.settle();
+    a.do_get_uid();
+    a.settle();
+    a.settings.follow_up = true;
+    a.command_text = "80 CA DF 20 00".into();
+    a.do_transmit();
+    a.settle();
+    let r = agent(&mut a, "send", serde_json::json!({ "command": SELECT }));
+    assert!(!r.error, "{}", r.text);
+    let times: Vec<(Option<Duration>, Option<Duration>)> = a
+        .transcript
+        .entries()
+        .filter_map(|e| match &e.body {
+            Body::Exchange {
+                took, round_trip, ..
+            } => Some((*took, *round_trip)),
+            _ => None,
+        })
+        .collect();
+    let card: Vec<_> = times.iter().map(|(t, _)| *t).collect();
+    let z = Duration::ZERO;
+    assert_eq!(
+        card,
+        [Some(CARD), Some(z), Some(CARD), Some(CARD), Some(CARD)],
+        "SELECT, GET UID, GET DATA, GET RESPONSE, the agent's SELECT"
+    );
+    for (_, all) in &times {
+        assert!(all.is_some_and(|d| d >= WAY), "{times:?}");
+    }
+    let text = a.transcript.to_text();
+    assert!(text.contains("44 4D 90 00  3 ms\n"), "{text}");
+    let list = a.exchange_entries(|_| true);
+    for e in &list {
+        let all = e.record.round_trip_ms.expect("the round trip");
+        assert!(all >= 40.0, "{e:?}");
+    }
+    let ms: Vec<_> = list.iter().map(|e| e.record.ms).collect();
+    assert_eq!(ms, [Some(3.0), Some(0.0), Some(3.0), Some(3.0), Some(3.0)]);
 }
 
 #[test]

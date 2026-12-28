@@ -406,7 +406,8 @@ Safety, on the files' model:
 - A script the agent runs keeps its permissions: the files it reads or writes beyond the
   defaults are asked in the window, as for the person's own runs.
 - What goes through the tools reaches the agent's model: commands, answers, and the keys a
-  script prints. The reference says so; test cards only, as everywhere in ApduStudio.
+  script prints. The reference says so: the person answers for the cards they use and for what
+  they have the agent do with them.
 
 In the code: MCP is JSON-RPC, one message per line. It is served over the session and the
 runner that exist, by hand (no asynchronous runtime) or with the official Rust SDK (`rmcp`) if

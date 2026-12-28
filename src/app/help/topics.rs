@@ -459,8 +459,9 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             P("Without the window, apdustudio-cli serves the agent itself and sends reading \
                commands only, unless --allow \"80 60\" (the commands of a pattern) or \
                --dangerously-allow-all-commands (every one: the agent is told that nothing \
-               stops a wrong PIN or key). Test cards only: the commands, the answers and what \
-               a script prints reach the agent's model. A phone is a reader like the others, \
+               stops a wrong PIN or key). Any card may be on the reader: you answer for the \
+               cards you use and for what you have the agent do with them. The commands, the \
+               answers and what a script prints reach the agent's model. A phone is a reader like the others, \
                which agents reach through this window only."),
             H("Task prompts"),
             P("A prompt starts a task with its method. Copy one into the agent, changed as you \

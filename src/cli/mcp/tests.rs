@@ -721,7 +721,11 @@ fn the_agent_is_told_what_goes_without_approval() {
 
     let default = served(false, &[], false);
     assert!(default.contains(crate::mcp::ASKED), "{default}");
-    assert!(default.contains("Test cards only"), "{default}");
+    assert!(
+        default.contains("Any card may be on the reader, a test card or a real one"),
+        "{default}"
+    );
+    assert!(!default.contains("Test cards only"), "{default}");
     assert!(default.contains("ApduStudio stays generic"), "{default}");
     // A call the window holds for the person is told why, at once or after 5 s.
     assert!(
@@ -1421,6 +1425,177 @@ fn a_phone_reader_is_guarded_as_any_reader() {
         "ApduStudio didn't send 01 02, a CCID escape command, to Phone Demo (NFC): A phone \
          reader takes no escape commands."
     );
+}
+
+/// A paired phone that isn't linked reads "paired, not linked", not a state left unsaid; while
+/// ApduStudio doesn't listen for phones, the paired ones aren't readers, and `readers` says so
+/// and how to turn listening on, with PC/SC's error too when it has no reader.
+#[test]
+fn readers_tells_a_paired_phone_not_linked_and_phones_nobody_listens_for() {
+    use crate::reader::phone::pairing::Paired;
+    use crate::reader::phone::tls::Fingerprint;
+    let phones = crate::reader::phone::Phones::default();
+    phones.set_paired(&[Paired {
+        device: "Example phone".into(),
+        fingerprint: Fingerprint([0x5A; 32]),
+        paired: "2026-12-24".into(),
+        last_linked: String::new(),
+    }]);
+    let unlisted = "1 phone is paired, but not listed: ApduStudio's window isn't listening for \
+                    phones. The person turns it on in the window: Phones..., Listen for the \
+                    paired phones.";
+    // No PC/SC reader, and nobody listening.
+    let none = crate::reader::phone::opener(FakeSystem::default().raw_opener(), phones.clone());
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Reading, none);
+    let r = call(&mut s, "readers", json!({}));
+    assert!(r.error);
+    assert_eq!(
+        r.text,
+        format!("No reader is connected (SCARD_E_NO_READERS_AVAILABLE, 0x8010002E)\n{unlisted}")
+    );
+    // A PC/SC reader, then the phone listed once ApduStudio listens.
+    let f = FakeSystem::with_card("Test Reader 0", &[0x3B, 0x02, 0x14, 0x50]);
+    let opener = crate::reader::phone::opener(f.raw_opener(), phones.clone());
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Reading, opener);
+    let r = call(&mut s, "readers", json!({}));
+    assert_eq!(
+        r.text,
+        format!("0  Test Reader 0  (card, ATR 3B 02 14 50)\n{unlisted}")
+    );
+    phones.set_listening(true);
+    let r = call(&mut s, "readers", json!({}));
+    assert_eq!(
+        r.text,
+        "0  Test Reader 0  (card, ATR 3B 02 14 50)\n\
+         1  Phone Example phone (NFC)  (paired, not linked)"
+    );
+}
+
+/// Through a phone, a command's time is the phone's measure, without the network: `send` says
+/// it, its `ms` too, and the exchanges give the round trip apart (`round_trip_ms`), which a
+/// PC/SC reader's exchange doesn't have. GET DATA, which the phone answers alone, took 0.
+#[test]
+fn an_agent_reads_the_phone_s_measure_and_the_round_trip_apart() {
+    use crate::reader::phone::simulated::Simulated;
+    let card = crate::reader::phone::simulated::TypeA {
+        uid: crate::demo::PHONE_UID.to_vec(),
+        historical: crate::demo::PHONE_HISTORICAL.to_vec(),
+    };
+    let reader = Simulated::reader_for(&card);
+    let select = [
+        0x00, 0xA4, 0x04, 0x00, 0x06, 0xF0, 0x41, 0x50, 0x44, 0x55, 0x01,
+    ];
+    reader.answer(&select, &[0x90, 0x00]);
+    let mut sim = Simulated::new(card, reader);
+    sim.delay = Duration::from_millis(40);
+    sim.measure = Some(Duration::from_millis(3));
+    let phones = crate::reader::phone::Phones::default();
+    phones.add_simulated(crate::demo::PHONE, std::sync::Arc::new(sim));
+    let opener = crate::reader::phone::opener(crate::demo::system().raw_opener(), phones.clone());
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Reading, opener);
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let r = call(
+        &mut s,
+        "send",
+        json!({ "command": "00 A4 04 00 06 F0 41 50 44 55 01" }),
+    );
+    assert!(r.text.contains("< 90 00  (3 ms)\n"), "{}", r.text);
+    assert_eq!(r.data.as_ref().unwrap()["ms"], 3.0);
+    let r = call(&mut s, "send", json!({ "command": "FF CA 00 00 00" }));
+    assert_eq!(r.data.as_ref().unwrap()["ms"], 0.0);
+    let r = call(&mut s, "exchanges", json!({}));
+    let list = r.data.as_ref().unwrap()["exchanges"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(list.len(), 2);
+    for e in &list {
+        let all = e["round_trip_ms"].as_f64().expect("the round trip");
+        assert!(all >= 40.0, "{e}");
+    }
+    assert_eq!(
+        (list[0]["ms"].as_f64(), list[1]["ms"].as_f64()),
+        (Some(3.0), Some(0.0))
+    );
+    // A script's `took` is the measure too.
+    let code = "[reader().send('00 A4 04 00 06 F0 41 50 44 55 01').took, \
+                reader().send('FF CA 00 00 00').took].join(' ')";
+    let r = call(&mut s, "eval", json!({ "code": code }));
+    assert_eq!(r.data.as_ref().unwrap()["value"], "\"3 0\"", "{}", r.text);
+    // A PC/SC reader's exchange has no round trip apart.
+    let r = call(&mut s, "connect", json!({ "reader": "0" }));
+    assert!(!r.error, "{}", r.text);
+    call(&mut s, "send", json!({ "command": "00 84 00 00 08" }));
+    let r = call(&mut s, "exchanges", json!({ "from": 5 }));
+    let e = &r.data.as_ref().unwrap()["exchanges"][0];
+    assert_eq!(e["command"], "00 84 00 00 08");
+    assert!(e.get("round_trip_ms").is_none(), "{e}");
+    assert!(e["ms"].is_number(), "{e}");
+}
+
+/// `connect` to an NFC-F card says that part 3's READ BINARY doesn't apply to it and that its
+/// frames go through the transparent exchange, with the person's approval; its ATR names FeliCa
+/// once. A class FF command's status word is said to be the reader's, not the card's.
+#[test]
+fn connect_to_an_nfc_f_card_tells_how_to_reach_it_and_whose_status_word_is_whose() {
+    use crate::reader::phone::codec::Tech;
+    use crate::reader::phone::simulated::{Simulated, TypeA};
+    let card = TypeA {
+        uid: vec![0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF],
+        historical: Vec::new(),
+    };
+    let reader = Simulated::reader_for(&card);
+    let f = Tech::F {
+        pmm: [0xF0, 0x41, 0x50, 0x44, 0x55, 0x01, 0x02, 0x03],
+        system_code: [0xA1, 0x23],
+    };
+    let sim = Simulated::new(card, reader).storage(f, 255, [0x00, 0x3B]);
+    let phones = crate::reader::phone::Phones::default();
+    phones.add_simulated(crate::demo::PHONE, std::sync::Arc::new(sim));
+    let opener = crate::reader::phone::opener(crate::demo::system().raw_opener(), phones.clone());
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Reading, opener);
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Storage card (PC/SC RID A0 00 00 03 06): FeliCa  [PC/SC part 3"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.ends_with(NFC_F_FRAMES), "{}", r.text);
+    assert!(NFC_F_FRAMES.contains("(FF C2 00 01)"));
+    // The phone takes no READ BINARY for an NFC-F card (phone link §8.5).
+    let r = call(&mut s, "send", json!({ "command": "FF B0 00 00 10" }));
+    assert!(
+        r.text
+            .contains("Status word 6A81, the reader's, not the card's (a class FF command): "),
+        "{}",
+        r.text
+    );
+    // A card that takes APDUs, or another storage card, gets no such line.
+    let other = crate::reader::phone::Phones::default();
+    other.add_simulated(
+        crate::demo::TAG_PHONE,
+        std::sync::Arc::new(crate::demo::tag_phone()),
+    );
+    let opener = crate::reader::phone::opener(crate::demo::system().raw_opener(), other);
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Reading, opener);
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::TAG_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(!r.text.contains("NFC-F card:"), "{}", r.text);
 }
 
 /// `readers` tells what each phone told of the card on it, a storage card's too, with no

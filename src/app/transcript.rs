@@ -72,10 +72,13 @@ pub(super) enum Body {
         sent: Vec<u8>,
         /// The answer, or why there is none.
         reply: Result<Vec<u8>, String>,
+        /// How long the card took: through a phone, the phone's measure, without the network.
         took: Option<Duration>,
         verdict: Verdict,
         /// The clear command `sent` wraps (secure messaging), as the script gave it.
         plain: Option<Vec<u8>>,
+        /// Through a phone, the round trip, the network included (`card::Timed`).
+        round_trip: Option<Duration>,
         decoded: Vec<Decoded>,
         /// The alias and reader it went to, in a script with several readers.
         via: Option<Via>,
@@ -349,6 +352,7 @@ impl Transcript {
                 took,
                 verdict,
                 plain: None,
+                round_trip: None,
                 decoded: Vec::new(),
                 via: None,
             },
@@ -368,6 +372,13 @@ impl Transcript {
     pub(super) fn set_plain(&mut self, id: u64, command: Vec<u8>) {
         if let Some(Body::Exchange { plain, .. }) = self.exchange_mut(id) {
             *plain = Some(command);
+        }
+    }
+
+    /// Gives exchange `id` its round trip, through a reader that measures the card's time.
+    pub(super) fn set_round_trip(&mut self, id: u64, time: Option<Duration>) {
+        if let Some(Body::Exchange { round_trip, .. }) = self.exchange_mut(id) {
+            *round_trip = time;
         }
     }
 

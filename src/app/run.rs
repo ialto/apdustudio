@@ -96,6 +96,7 @@ impl ApduStudio {
                 target,
                 apdu,
                 reply,
+                round_trip,
                 mismatch,
                 legs,
                 ..
@@ -123,8 +124,10 @@ impl ApduStudio {
                         Ok((r, d)) => (Ok(r), Some(d)),
                         Err(e) => (Err(e), None),
                     };
-                    self.transcript
+                    let id = self
+                        .transcript
                         .exchange_as(number, channel, apdu, reply, took, verdict);
+                    self.transcript.set_round_trip(id, round_trip);
                 } else {
                     let whole = reply.as_ref().ok().map(|(r, _)| r.clone());
                     self.show_legs(

@@ -1,4 +1,4 @@
-// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.4.0).
+// ApduStudio's JavaScript API, API version 1 (ApduStudio 1.5.0).
 // `apdustudio-cli init` writes this file with a jsconfig.json, so an editor such as VS Code
 // completes and checks scripts (add `// @ts-check` at the top of a script).
 // Reference: https://github.com/ialto/apdustudio/blob/main/docs/js-api.md
@@ -197,7 +197,10 @@ declare module "apdustudio" {
     readonly command: Uint8Array;
     /** The whole answer, status word included. */
     readonly bytes: Uint8Array;
-    /** How long it took, in milliseconds. */
+    /**
+     * How long the card took, in milliseconds: through a phone, the phone's own measure, without
+     * the network (0 when the phone answered alone); through a PC/SC reader, the PC's clock.
+     */
     readonly took: number;
     /** The data, without the status word (a reader's whole answer). */
     readonly data: Uint8Array;

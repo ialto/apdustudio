@@ -7,254 +7,119 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
-## [Unreleased]
+## [1.5.0] - 2026-12-24
+
+A phone with NFC becomes a contactless reader, for smart cards and storage cards alike, and
+scripts and agents read what it found of the card. **Run** connects again when the card changed,
+and a minimized window keeps serving the agents.
 
 ### Added
 
 - **A phone as a contactless reader.** With ApduStudio for Android, a phone with NFC becomes a
-  contactless reader over the local network: hold the card against its back. The phone is listed
-  after the PC/SC readers, as `Phone Pixel 6 (NFC)`, in the window, in `apdustudio-cli` and for
-  agents alike, and passes your commands to the card as a USB reader does, the card's ATR built
-  as PC/SC part 3 builds it. The README's section on phones tells it all, and `docs/phone-link.md`
-  the protocol between them.
-  - **Pairing, once for each phone.** **Pair a phone...** in the new **Phones...** dialog, or
-    `apdustudio-cli phone pair`, shows a QR code for the app to scan, then asks you to pair the
-    phone only if its screen shows the value ApduStudio shows: a device that read the code over
-    your shoulder shows another. `phone list`, `phone forget` and `phone new-identity` follow. The
-    settings keep the paired phones (`[phones]`), with the days each paired and last linked, and
-    the port (`phone_port`, 7816); ApduStudio's key is kept apart, for you alone (on Windows in
-    `%LOCALAPPDATA%\ApduStudio`, encrypted by DPAPI).
-  - **Listening only when you say so.** Tick **Listen for the paired phones** in the Phones
-    dialog, or give `--phones` to `apdustudio-cli readers`, `send` or `run`; listening stops when
-    ApduStudio closes. It listens only on the local IPv4 addresses of this PC's Wi-Fi and
-    Ethernet adapters, named beside **Phones...** (`Wi-Fi 192.168.1.20`), not a VPN's tunnel or
-    a virtual machine's (a TAP-based VPN's adapter passes as Ethernet: the window and the
-    terminal say so beside it), and lets only a paired phone past its TLS 1.3 handshake.
-  - **What happens is told.** The exchanges tell each link and where it came in ("Pixel 6 linked
-    over Wi-Fi 192.168.1.20: its reader is ready."), its end and why, and each change of the
-    phone's reader; a card on the phone is told removed as the reader goes, and put in as it
-    comes back. While the phone is away, its connection waits, as the top line says, and goes on
-    if the phone comes back with the same card. A phone's errors have the codes a PC/SC reader
-    gives, with words that say what to do.
-  - **Where a phone differs from a USB reader.** It refuses Power down and CCID escape commands,
-    saying why: the window's Disconnect resets the card instead, and an agent's escape command is
-    refused before you are asked. A command gives the card 10 s, or the time set in the Phones
-    dialog (`phone_timeout`), and Stop or Esc stops it on the phone. The phone answers GET DATA
-    itself, with values of its own beyond part 3's (P1 `F0` to `F8`: the ATQA, the SAK, the
-    PMm...), and refuses any other class FF command to an ISO-DEP card with `6A 81`.
-  - **Storage cards too.** A card that doesn't follow ISO/IEC 14443-4 (MIFARE Ultralight or
-    Classic, of the FeliCa family, an ISO/IEC 15693 tag, an NFC-A or NFC-B memory card) is
-    present with the ATR PC/SC part 3 builds for a storage card, and takes PC/SC's class FF
-    commands, which the phone carries out as a USB reader's firmware does: READ BINARY and
-    UPDATE BINARY of pages or blocks, LOAD KEYS and GENERAL AUTHENTICATE, and the transparent
-    exchange of PC/SC's supplement for contactless cards (`FF C2 00 01`), which carries a frame
-    of the card's family as it is. ApduStudio makes none of them up: they come from your
-    commands, scripts and libraries. A command longer than the phone takes for the card is
-    refused before it goes, in its words.
-  - **The phone shows each command:** its name, whether it only reads, who sent it (you, a script
-    or an agent, and whether you approved it), and its exchange's number, which the window now
-    shows under each exchange's time (`#12`).
-  - **Agents** reach a phone through the window only, their commands to it waiting for the same
-    approval as to any reader; `apdustudio-cli mcp` alone lists no phone and opens no port.
-  - `--demo` adds a simulated phone holding a contactless card, `Phone Demo (NFC)`, after the
-    card's and the SAM's readers, and a second holding a storage card, `Phone Demo 2 (NFC)`; `--show phones`, `--show pairing` and `--show card-info` open
-    the Phones dialog, a sample of the pairing's code, or the demo phone's Card info at start.
-- **Card info**, beside Reader info, takes the place of UID. Through a PC/SC reader it shows the
-  connected card's ATR and sends GET DATA for its UID, as UID did. Through a phone it shows what
-  the phone told of the card as it found it, decoded by ISO/IEC 14443-3: a type A card's UID,
-  ATQA and SAK; a type B card's PUPI, application data and protocol information; an NFC-F or
-  NFC-V card's own values; for a storage card, the longest command the phone takes for it and
-  the longest frame it sends it. It sends nothing, and needs no connection. The log keeps it.
-- **What a phone told of the card, for scripts and agents.** `reader().contactless` gives what
-  the phone told of the connection's card as it found it: its technology (`NFC-A`, `NFC-B`,
-  `NFC-F`, `NFC-V`), whether it is a storage card, its identifier, and its technology's values
-  (the ATQA and SAK, a type B card's application data and protocol information, the PMm and
-  system code, the DSFID and response flags, the historical bytes or the higher-layer response,
-  the classes Android offers for it); `null` through a PC/SC reader. `decode.contactless`
-  decodes them as Card info does. An agent's `readers` tells them for each phone's card, with
-  no connection, and `connect` for the card it connects to. Nothing is sent to the card for
-  them, and nothing is asked. `examples/js/card-family.js` says what kind of card is on a phone
-  from them.
-- The approval of an agent's command names the reader it goes to, and what you allow for the
-  session holds for that card in that reader: it ends once the card is taken out, or activated
-  again on a phone.
+  contactless reader over the local network: hold the card against its back. It is listed after
+  the PC/SC readers, as `Phone Pixel 6 (NFC)`, in the window, in `apdustudio-cli` and for agents
+  alike, and passes your commands to the card as a USB reader does, with the ATR PC/SC part 3
+  builds. The README's section on phones tells how to install, pair and use it, and
+  `docs/phone-link.md` the protocol between them.
+  - **Paired once:** **Pair a phone...** in the new **Phones...** dialog, or
+    `apdustudio-cli phone pair`, shows a QR code for the app, then a value to compare with the
+    phone's screen (`phone list`, `phone forget` and `phone new-identity` follow). The settings
+    keep the paired phones (`[phones]`) and the port (`phone_port`, 7816); ApduStudio's key is
+    kept apart, for you alone.
+  - **Listening only when you say so:** **Listen for the paired phones** in the Phones dialog, or
+    `--phones` for `apdustudio-cli readers`, `send` and `run`. ApduStudio listens only on this
+    PC's Wi-Fi and Ethernet addresses, and lets only a paired phone past its TLS 1.3 handshake.
+  - **Where it differs from a USB reader:** it refuses Power down (Disconnect resets the card
+    instead) and CCID escape commands; a command gives the card 10 s (`phone_timeout`); the phone
+    answers GET DATA itself, with values of its own beyond part 3's.
+  - **Agents** reach a phone through the window only, their commands waiting for the same
+    approval as to any reader.
+  - The phone shows each command, who sent it and whether you approved it, with its exchange's
+    number, which the window now shows under each exchange's time (`#12`).
+  - `--demo` adds two simulated phones: `Phone Demo (NFC)` holds a contactless smart card,
+    `Phone Demo 2 (NFC)` a storage card.
+- **Storage cards through a phone.** A card that doesn't follow ISO/IEC 14443-4 (MIFARE
+  Ultralight or Classic, the FeliCa family, an ISO/IEC 15693 tag, an NFC-A or NFC-B memory card)
+  has the ATR PC/SC part 3 builds for a storage card, and takes PC/SC's class FF commands, which
+  the phone carries out as a USB reader's firmware does: READ BINARY and UPDATE BINARY, LOAD KEYS
+  and GENERAL AUTHENTICATE, and the transparent exchange (`FF C2 00 01`). They come from your
+  commands, scripts and libraries: ApduStudio makes none of them up.
+- **Card info** takes the place of UID, beside Reader info. Through a PC/SC reader it shows the
+  card's ATR and sends GET DATA for its UID, as UID did. Through a phone it shows what the phone
+  found of the card, decoded by ISO/IEC 14443-3 (a type A card's UID, ATQA and SAK, a type B
+  card's PUPI...), and sends nothing.
+- **What a phone found of the card, for scripts and agents.** `reader().contactless` gives the
+  connection's card's technology, identifier and values, and whether it is a storage card
+  (`null` through a PC/SC reader); `decode.contactless` decodes them as Card info does. An
+  agent's `readers` and `connect` tell them too. Nothing is sent to the card for them, and
+  `examples/js/card-family.js` shows them.
 
 ### Changed
 
-- The exchanges show the local time of day, `11:13:05.123`, where they showed the time since the
-  window opened, which read as a clock time after a night (`12:09:21.204` at 11:13) and stopped
-  while the PC slept on Linux. A line with the day, `Sunday 20 December 2026`, comes before the
-  session's first entry and before the first of each new day, in the list and in what Copy and
-  Save... write as text; the detail gives the day on its time's hover. The JSON lines and the
-  `exchanges` tool have no time, as before.
-- **Run** connects again when the connection's card was taken out, changed or activated again
-  on a phone, and a card is in the reader, as **Reconnect** does, the same way, then runs. It
-  stopped at its first command with `SCARD_W_REMOVED_CARD`, a card in the reader, and a
-  JavaScript run's `reader()` could give the card before's ATR. It asks the reader how the
-  connection stands as it starts, so a change the window hadn't looked at yet counts too. The
-  exchanges say it before the run, with the card's ATR, and whether it is another card; with no
-  card in the reader, the run doesn't start, and says to put one in. Only before the first
-  command: a card lost during a run stops it, as before. A command sent alone (**Send**,
-  **Step**) and an agent's don't connect again, since they may count on what the card held, and
-  what an agent was allowed for the session ends when Run connects again.
-- Readers' state, Card state and Reader info are each one line in the exchanges, as Card info
-  is ("Reader info, ApduStudio Demo Reader 0: 6 standard attributes, 1 PC/SC part 10
-  feature."), where they were blocks of text, their values not lined up. The detail opens on
-  what they read, in columns: each reader's state with its flags, the card's state, status,
-  protocol and ATR, the reader's attributes, and its PC/SC part 10 features each with its entry
-  of the reader's list; the ATRs are decoded below, as before. Copy, Save... and Find hold these
-  fields too, under the line.
+- **Run** connects again when the connection's card was taken out, changed or activated again on
+  a phone, and a card is in the reader, as **Reconnect** does, then runs. It stopped at its first
+  command with `SCARD_W_REMOVED_CARD`. The exchanges say so, with the card's ATR; with no card,
+  the run doesn't start. **Send**, **Step** and an agent's commands don't connect again.
+- What you allow an agent **for the session** holds for that card in that reader, where it held
+  until ApduStudio closed: it ends once the card is taken out, activated again on a phone, or
+  connected again. The approval names the reader. An `FF C2` command is allowed by its P1 and P2
+  too, so MANAGE SESSION, INCREMENT / DECREMENT VALUE and the transparent exchange are each asked
+  on their own; the approval of a transparent exchange shows each frame the card would get.
+- The exchanges show the local time of day (`11:13:05.123`), where they showed the time since the
+  window opened, with a line for each new day, in the list and in what Copy and Save... write.
+- Readers' state, Card state and Reader info are one line each in the exchanges; the detail shows
+  what they read, in columns.
+- The status word that answers a class FF command is decoded as the reader's, which carries out
+  the command itself (PC/SC part 3), not as the card's; an agent's `send` says so too.
+- ApduStudio no longer says "test cards only", to you or to agents: it works with any card, and
+  the README says what you answer for and where a card's data can go. The window's approvals of
+  what doesn't only read, and what counts as reading, don't change.
+- The settings file says `version = 2` once it holds a paired phone, `phone_port` or
+  `phone_timeout`: ApduStudio 1.4.0 then reads it but doesn't write over it, so going back to
+  1.4.0 loses no phone. Without them it stays `version = 1`, which 1.4.0 reads and writes as
+  before.
 
 ### Fixed
 
-- An agent's client that gives the agent a tool's structured part alone (`structuredContent`),
-  when there is one, hid most of what ApduStudio answered: `run` gave there only its exit code,
-  not its exchanges, messages, checks and summary, nor the script's error; `eval` only its
-  value; `send` neither the follow-up of 61xx and 6Cxx, nor the decoding, nor why no answer
-  came; `connect` neither the protocol nor the ATR decoded. The structured part now holds what
-  the text says, the lines as objects (`lines`), and the words the text adds in `notes`: a
-  connection made on the way, a time limit passed, a command a reader hasn't answered, the
-  window open or closed. The text doesn't change. The README says what each tool gives there.
-- A minimized window served no agent: a call waited, without an answer, until the window was
-  opened again (26 minutes for an `exchanges`, once). eframe draws nothing for a window that
-  doesn't show, and the window did all its work as it drew. That work goes on now whether the
-  window shows or not, within about a tenth of a second (eframe's pace for a hidden window): the
-  agents' calls, the phones, a run, the looks at the reader and the log. A question for the
-  person (an agent's approval, a phone that asks to pair, a script's form) flashes the window's
-  taskbar button when the window isn't in front, until they come to it; the window stays where
-  it is. Closed from the taskbar while minimized with unsaved changes, the window closed without
-  asking: it opens now to ask.
-- An agent's command approved after its call ended went to the card. An agent's `run`, with a
-  time limit of 240 seconds, asked to approve an UPDATE BINARY while nobody was at the window:
-  the call passed its limit and didn't end, the approval stayed, and approved ten minutes later,
-  the command went to the reader. Now:
-  - the time the person takes to answer an approval doesn't count in the call's time limit,
-    which is the card's: the clock stops while an approval shows (`send` asked before its clock
-    started already; `run` and `eval` ask on the way);
-  - an approval waits for the person 10 minutes at most: then it goes, nothing is sent, the
-    agent reads why and to call again once they are there, and the exchanges say it. The
-    client's cancel still withdraws it at once, and so does the time limit of a call that came
-    as the approval was asked;
-  - whatever happens, a command or an escape command of a call already stopped, or past its time
-    limit, doesn't go: each reader's connection looks just before the command goes, and says
-    "Not sent". This holds for every stop: Esc or Stop in the window, or `run --timeout`, before
-    the reader got the command, keeps it from going too.
-- A run went on after its connection was lost. With the card taken away at the 83rd of 300
-  iterations, each of the 435 commands that followed failed at once with `SCARD_W_REMOVED_CARD`,
-  and the exchanges didn't tell the card's leaving among the run's. A run now stops at the first
-  command whose error ends the connection: the card taken out, reset or left without power, the
-  reader or the smart card service gone, the system shutting down or logging off. The report
-  says why and to connect again; in the window, Reconnect, then Run again. A JavaScript script
-  already stopped at that command, unless it caught the `ExchangeError`.
-- The window didn't look at the reader during a run: a card taken out while a script's form
-  waited on you was told only by the next command's error, and not at all when it was back by
-  the next look. It looks between a run's commands now, and a card taken out and put back
-  between two looks is told, with Reconnect offered, by the count of cards in and out the reader
-  keeps (PC/SC's event count).
-- The top line said "Connected" with a green dot after the connected card was taken out, until
-  the next connection. It now reads "Connection lost · the card is gone" in amber, its ATR
-  greyed, beside Reconnect.
-- A long answer's line in the exchanges was cut at the pane's edge before its time and its
-  check: a 256-byte answer that failed its check looked passed. The time and the check now stay
-  in view: the bytes give way first, to whole bytes and their count ("6F 0E 84 06 … (18
-  bytes)"), then the status word's meaning, then the check's end, cut with "…". A command that
-  got no answer tells its time first, near its "<", as an answer does. A long note, and why a
-  command got no answer, wrap within the list, where they were cut at the window's edge.
-- An agent's call through the window waited for you without a limit or a word: behind a
-  script's form, a dialog, even About, the agent heard nothing for minutes. Now:
-  - while the window waits for your answer (a script's form or question, a wait for a card), a
-    call that needs the card is answered at once that it didn't start, and why;
-  - while your run or command goes on, it waits up to 5 seconds, then is answered the same;
-  - `readers`, `exchanges`, `describe` and `reference` go meanwhile, and About holds nothing;
-  - the exchanges tell you each call that didn't start, and the status bar names a call that
-    waits.
-
-  An approval the agent's call asks shows in front of About. The MCP server's instructions say
-  so.
-- In the window, an agent's call took the late answer of a command you had stopped waiting for:
-  the agent was told of a command it hadn't sent, as if it were its own, and the window said
-  only that the reader was free again. The agent is now told only of the commands its calls
-  sent (`readers` still marks busy a reader your command keeps), and the window tells you your
-  command's answer.
-- A stop that came while the JavaScript console's engine was starting was forgotten: Esc at once
-  on the session's first entry, or an agent's `eval` cancelled as soon as it came, left a loop
-  running for good. The stop now ends the entry it came for, whenever it comes.
-- The window's layout at its smallest size: rows ran past their panes, with nothing to show it
-  (Disconnect, Card info and **?** out of reach, a long reader's name pushing both bars off), and
-  the Decoders window, an agent's approval of a script and the help hid what was below their
-  fold or ran it together. Each row now takes its pane's width, a long name cut with "…" and
-  whole on hover, the lists take the height the screen has and scroll within it, and an
-  approval says how many commands it holds, and of which kinds.
-- The detail of a contactless storage card's ATR follows tables 2 and 3 of PC/SC part 3's
-  supplemental document:
-  - Jewel (`00 2F`), Topaz (`00 30`) and FeliCa (`00 3B`) are named by PC/SC's numbers. The
-    detail used to name numbers that aren't PC/SC's, and now says they aren't in its table.
-  - `00 00` and SS `00` read "no information given".
-  - SS `0D` to `10` (synchronous contact cards, ISO/IEC 7816-10) and `40` (low-frequency cards)
-    are named.
-  - A name of PC/SC's table that ApduStudio doesn't give says so.
-  - The four reserved bytes are checked to be zero.
-- Class FF commands are named by the document that defines them. The detail used to say "PC/SC
-  part 3 supplement" for GET DATA, LOAD KEYS, GENERAL AUTHENTICATE, READ BINARY and UPDATE
-  BINARY, which are part 3's own. These now have names, where the detail said "Not a PC/SC
-  part 3 command" and the window's approval "a command FF xx":
-  - part 3's VERIFY (`FF 20`) and obsolete AUTHENTICATE (`FF 88`);
-  - MANAGE SESSION, TRANSPARENT EXCHANGE and SWITCH PROTOCOL (`FF C2` by P2), from part 3's
-    supplemental document for contactless ICCs;
-  - INCREMENT / DECREMENT VALUE (`FF C2 00 03`) and a reader maker's command (`FF 70`), from
-    part 3's amendment 1.
-
-  The data objects of `FF C2` and of its answer are named too, in the detail: the start and end
-  of a session, the version, the timer, the flags, the bit framing, the frame (`95`), the
-  generic error status that begins the answer (`C0 03`, its object and its status word), the
-  response status and the card's answer (`97`). What an agent may send without your approval
-  doesn't change: the README says that `mcp --allow "FF C2"` would let any frame go.
-- An agent's approval showed a long command's first 16 bytes, the rest on hover only: the last 5
-  bytes of a 16-byte block's UPDATE BINARY, say. It shows each command whole now, 16 bytes to a
-  line, and scrolls beyond the window's height. A transparent exchange's shows every frame the
-  card would get, whatever its P1, and its data whole, said so, when they don't all read as
-  BER-TLV objects; its refusal names the frames to the agent.
-- **Allow ... for the session** of an `FF C2` command allowed every `FF C2` command, whatever its
-  P1 and P2, while its button named one. Its P1 and P2 count too now: MANAGE SESSION,
-  INCREMENT / DECREMENT VALUE and the transparent exchange are each asked on their own. The
-  transparent exchange's button and tooltip say that every frame would go, writes included.
-- **Allow ... for the session** went to the card there when the person answered, not to the one
-  the approval was asked for. A card of the same product laid on the phone while the approval
-  showed was allowed in its place; on a PC/SC reader, whose look at the card waits while an
-  approval shows, so was another card of the same ATR put in meanwhile. The allowance now holds
-  for the card there when the approval was asked, over its connection: a card laid on the phone
-  meanwhile isn't allowed for the session, and the exchanges say so; another card in a PC/SC
-  reader needs a connection of its own, which asks again. A new connection to the same card
-  asks again too.
-- Smaller flaws:
-  - bytes longer than their column (a 13-byte ATR) pushed their field's name out of it in the
-    text Copy detail writes, in the trees a script or a decoder adds to a run's report, and in
-    the agents' decodings: they are on a line of their own now;
-  - Reader info's title names its calls (SCardGetAttrib, SCardControl), as the other readings
-    do, and the bytes after a malformed entry of the PC/SC part 10 features' list are shown as
-    they are, where they were dropped;
-  - an exchange's detail says why it failed first, under its number, rather than below the
-    command's table and the answer; one with no time no longer shows a lone "-";
-  - the script's expected answers, the command line's hints, a parameter's hex default and, in
-    the help, what you type (an option, a file's name, a function, a terminal command, `pcscd`)
-    are in monospace, and the parts of the window no longer are; an expected answer and its
-    description share their line, the shorter keeping its whole width, a long answer giving
-    way in its middle, its status word kept;
-  - a long message on the status line shows its first sentence and "(see the exchanges)", where
-    its advice was cut;
-  - "3 readers found.", where it said "3 reader(s) found."; "Disconnected (power down)", in the
-    menu's words, where it said "(PowerDown)";
-  - a card gone says to put it back, then Reconnect, the button's word; with no reader at all
-    the top line says "No reader: plug one in, or use a phone (Phones...)"; the smart card
-    service's message names the Windows service; the share and protocol choices are dimmed
-    while there is no service;
-  - the log's question answers "Add to it", "Start again" and "Cancel", where it answered Yes
-    and No;
-  - a script's second reader is "Reader for "sam"", in the window and the terminal;
-  - the end of an agent's run says "1 command", and its warnings only when it has some, as the
-    end of yours does;
-  - About writes "Windows (x86_64)", sets only paths in monospace, and cuts a long one from its
-    start, the whole of it on hover.
+- **A minimized window served no agent:** a call waited, without an answer, until the window was
+  opened again. The window now serves the agents, the phones and a run whether it shows or not,
+  and flashes its taskbar button when it asks you something. Closed from the taskbar while
+  minimized with unsaved changes, it opens to ask.
+- An agent's client that reads only a tool's structured part (`structuredContent`) got little
+  of the answer: `run` its exit code, `eval` its value. That part now holds what the text says.
+- An agent's command approved after its call ended went to the card. The time you take to answer
+  an approval no longer counts in the call's time limit, an approval waits 10 minutes at most,
+  and a command of a call already stopped or past its time limit is never sent ("Not sent").
+- A run went on after its connection was lost, each command failing at once. It stops now at the
+  first error that ends the connection, and says to connect again.
+- The window didn't look at the reader during a run. It looks between commands now, and tells a
+  card taken out and put back between two looks.
+- The top line said "Connected", green, after the card was taken out. It reads "Connection lost ·
+  the card is gone" now, in amber, beside Reconnect.
+- An agent's call through the window waited without a word behind a script's form, a dialog or
+  About. It is answered at once that it didn't start, and why, or after 5 seconds behind your run
+  or command; `readers`, `exchanges`, `describe` and `reference` go meanwhile.
+- An agent's call took the late answer of a command you had stopped waiting for. The window tells
+  you your command's answer now.
+- A long answer's line hid its time and check past the pane's edge: a 256-byte answer that failed
+  its check looked passed. They stay in view now, the bytes giving way first.
+- A stop that came while the JavaScript console's engine was starting was forgotten, and left a
+  loop running.
+- At the window's smallest size, rows ran past their panes and buttons went out of reach. Each
+  row takes its pane's width now, a long name cut with "…" and whole on hover.
+- The detail of a contactless storage card's ATR named numbers that aren't in PC/SC's table, and
+  not Jewel, Topaz or FeliCa: it follows tables 2 and 3 of PC/SC part 3's supplemental document
+  now. Class FF commands are named
+  by the document that defines them, and those the detail called "Not a PC/SC part 3 command"
+  have names: VERIFY (`FF 20`), MANAGE SESSION, TRANSPARENT EXCHANGE and SWITCH PROTOCOL
+  (`FF C2`), INCREMENT / DECREMENT VALUE. What an agent may send without asking doesn't change.
+- An agent's run in the window left out its script's steps, which yours lists ("Step: Select"),
+  and a command of it that got no answer read "FAIL: failed" after its error: the steps are listed
+  now, and the error says it all.
+- Smaller flaws: long bytes pushed their field's name out of copied trees; what you type and the
+  expected answers are in monospace, and the window's own words no longer are; "3 readers found.",
+  "Disconnected (power down)"; the log's question answers "Add to it", "Start again" or "Cancel";
+  About writes "Windows (x86_64)".
 
 ## [1.4.0] - 2026-12-19
 
@@ -564,5 +429,6 @@ First public release, under the Apache License 2.0.
 - A simulated reader and card (`--demo`), the help (F1), light and dark themes.
 - Builds for Windows (x64), Linux (x64, glibc 2.28 and later) and macOS (Apple silicon).
 
+[1.5.0]: https://github.com/ialto/apdustudio/releases/tag/v1.5.0
 [1.4.0]: https://github.com/ialto/apdustudio/releases/tag/v1.4.0
 [1.3.0]: https://github.com/ialto/apdustudio/releases/tag/v1.3.0

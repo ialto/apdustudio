@@ -291,6 +291,14 @@ impl CardSystem for Service {
     fn contactless(&self, reader: &str) -> Option<super::Contactless> {
         self.inner.contactless(reader)
     }
+
+    fn state_note(&self, reader: &str) -> Option<String> {
+        self.inner.state_note(reader)
+    }
+
+    fn unlisted_phones(&self) -> usize {
+        self.inner.unlisted_phones()
+    }
 }
 
 impl Service {}
@@ -312,6 +320,8 @@ struct Connection {
     stalled: Cell<Option<u64>>,
     /// The last command didn't go: its call was stopped before (`UNSENT`).
     unsent: Cell<bool>,
+    /// The link's measure of the last command (`CardLink::measured`), read with its answer.
+    measured: Cell<Option<Duration>>,
     /// The connection's number (`CardLink::id`).
     id: u64,
     direct: bool,
@@ -366,6 +376,7 @@ impl Connection {
             thread: Some(thread),
             stalled: Cell::new(None),
             unsent: Cell::new(false),
+            measured: Cell::new(None),
             id: {
                 /// The last number given to a connection.
                 static LAST: AtomicU64 = AtomicU64::new(0);
@@ -509,6 +520,11 @@ fn bytes(r: &Result<Vec<u8>, Error>) -> LateAnswer {
     r.clone().map(Some)
 }
 
+/// A command's answer kept for a late look, without the link's measure of it.
+fn measured_bytes(r: &Result<(Vec<u8>, Option<Duration>), Error>) -> LateAnswer {
+    r.as_ref().map(|(b, _)| Some(b.clone())).map_err(|e| *e)
+}
+
 fn nothing<T>(r: &Result<T, Error>) -> LateAnswer {
     match r {
         Ok(_) => Ok(None),
@@ -542,17 +558,25 @@ impl CardLink for Connection {
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
         let cmd = apdu.to_vec();
         let sender = self.sender;
+        self.measured.set(None);
         self.may_send()?;
-        self.call(
+        let (answer, measured) = self.call(
             || command_text(apdu),
-            bytes,
+            measured_bytes,
             on(move |l| {
                 if let Some(s) = sender {
                     l.sent_by(s);
                 }
-                l.transmit(&cmd, max_response)
+                let answer = l.transmit(&cmd, max_response)?;
+                Ok((answer, l.measured()))
             }),
-        )
+        )?;
+        self.measured.set(measured);
+        Ok(answer)
+    }
+
+    fn measured(&self) -> Option<Duration> {
+        self.measured.get()
     }
 
     fn sent_by(&mut self, sender: Sender) {

@@ -5,7 +5,11 @@
 //! system's settings folder: the theme, and whether 61xx and 6Cxx are followed.
 //!
 //! The file has a `version`. A file from a newer ApduStudio is read for what this version
-//! knows, and never written over, so a newer version's settings are not lost.
+//! knows, and never written over, so a newer version's settings are not lost. A file says
+//! version 2 only once it holds what version 1 doesn't know (the phones, their port, their
+//! time): ApduStudio 1.4.0, which writes version 1, then leaves it alone, and a person going back
+//! to it loses no phone; a file without them says version 1, which 1.4.0 reads whole and keeps
+//! writing.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,7 +20,11 @@ use crate::reader::phone::pairing::Paired;
 use crate::reader::phone::tls::Fingerprint;
 
 /// The version this ApduStudio reads and writes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+/// The version of a file with nothing of version 2's in it: 1.4.0 and before write it, and
+/// read all of it.
+const FIRST_VERSION: u32 = 1;
 
 const FILE_NAME: &str = "ApduStudio.toml";
 
@@ -55,7 +63,9 @@ pub struct Settings {
     /// The time a card has for each command through a phone, in ms (phone link §9.3); None:
     /// `phone::COMMAND_TIMEOUT`.
     pub phone_timeout: Option<u32>,
-    /// The version the file was written with (`VERSION` for new settings).
+    /// The version of the file, when a newer ApduStudio wrote it (then it is never written
+    /// over); `VERSION` otherwise: a file of this version or an earlier one is this version's
+    /// to write, with the version `file_version` says.
     pub version: u32,
 }
 
@@ -131,6 +141,16 @@ impl Settings {
     /// Written by a newer ApduStudio: read, but never written over.
     pub fn is_newer(&self) -> bool {
         self.version > VERSION
+    }
+
+    /// The version the file says: 2 once it holds a phone, its port or its time, which version
+    /// 1 doesn't know, so that 1.4.0 doesn't write over them; 1 otherwise.
+    pub fn file_version(&self) -> u32 {
+        if self.phones.is_empty() && self.phone_port.is_none() && self.phone_timeout.is_none() {
+            FIRST_VERSION
+        } else {
+            VERSION
+        }
     }
 }
 
@@ -229,8 +249,8 @@ pub fn parse(text: &str) -> Settings {
         let value = raw.trim_matches('"');
         match key.trim() {
             "version" => {
-                if let Ok(v) = value.parse() {
-                    s.version = v;
+                if let Ok(v) = value.parse::<u32>() {
+                    s.version = v.max(VERSION);
                 }
             }
             "theme" => {
@@ -270,7 +290,7 @@ pub fn to_text(s: &Settings) -> String {
         "# ApduStudio settings\nversion = {}\n# system, light or dark\ntheme = \"{}\"\n\
          # send GET RESPONSE after 61xx and the command again after 6Cxx: true or false\n\
          follow_up = {}\n",
-        VERSION,
+        s.file_version(),
         theme_name(s.theme),
         s.follow_up
     );
@@ -684,6 +704,137 @@ pub mod tests {
         assert_eq!(parse("phone_timeout = 600001").phone_timeout, None);
         assert_eq!(parse("phone_timeout = 600000").phone_timeout, Some(600_000));
         assert!(!to_text(&Settings::default()).contains("phone_timeout"));
+    }
+
+    /// A file ApduStudio 1.4.0 wrote, every key set (made-up paths and commands): 1.5.0 reads
+    /// all of it, adds no phone, and writes it back as it was.
+    #[test]
+    fn a_file_1_4_0_wrote_is_read_whole_and_written_back_as_it_was() {
+        let text = "# ApduStudio settings\nversion = 1\n# system, light or dark\n\
+            theme = \"dark\"\n\
+            # send GET RESPONSE after 61xx and the command again after 6Cxx: true or false\n\
+            follow_up = true\n\
+            # the folders JavaScript scripts import libraries from\n\
+            libraries = ['C:\\cards\\libraries', \"D:\\\\O'Neill\\\\libs\"]\n\
+            # the program JavaScript scripts open in\n\
+            editor = 'C:\\Programs\\Editor\\editor.exe'\n\
+            # the JavaScript modules that decode every exchange\n\
+            decoders = ['demo-decoder.js']\n\
+            # the commands libraries declare as reading that an agent sends without asking\n\
+            trusted_reading = ['8? B2']\n\
+            # the scripts opened last\n\
+            recent = ['C:\\cards\\read.js', 'C:\\cards\\demo.apdu']\n\
+            # where Start log writes\nlog_file = 'C:\\cards\\logs\\session.log'\n\
+            # the reader chosen when the window closed\nlast_reader = 'Example Reader 0'\n\
+            # the commands typed in the command line\n\
+            history = ['00 A4 04 00 06 F0 41 50 44 55 01', '00 B0 00 00 02']\n\
+            # the CCID escape commands sent\nescape_history = ['01 02 03']\n\
+            # the readers chosen for each JavaScript script's aliases\n[readers]\n\
+            'C:\\cards\\read.js' = ['sam=Example Reader 1', 'card=Example Reader 0']\n";
+        let s = parse(text);
+        assert_eq!(s.theme, ThemePreference::Dark);
+        assert!(s.follow_up);
+        assert_eq!(
+            s.libraries,
+            [
+                PathBuf::from(r"C:\cards\libraries"),
+                PathBuf::from(r"D:\O'Neill\libs")
+            ]
+        );
+        assert_eq!(
+            s.editor,
+            Some(PathBuf::from(r"C:\Programs\Editor\editor.exe"))
+        );
+        assert_eq!(s.decoders, ["demo-decoder.js"]);
+        assert_eq!(s.trusted_reading, ["8? B2"]);
+        assert_eq!(s.recent.len(), 2);
+        assert_eq!(
+            s.log_file,
+            Some(PathBuf::from(r"C:\cards\logs\session.log"))
+        );
+        assert_eq!(s.last_reader.as_deref(), Some("Example Reader 0"));
+        assert_eq!(s.history.len(), 2);
+        assert_eq!(s.escape_history, ["01 02 03"]);
+        let read = PathBuf::from(r"C:\cards\read.js");
+        assert_eq!(
+            s.script_readers,
+            [
+                (
+                    read.clone(),
+                    "sam".to_string(),
+                    "Example Reader 1".to_string()
+                ),
+                (read, "card".to_string(), "Example Reader 0".to_string()),
+            ]
+        );
+        assert!(s.phones.is_empty());
+        assert_eq!((s.phone_port, s.phone_timeout), (None, None));
+        assert!(!s.is_newer());
+        assert_eq!(to_text(&s), text, "written back as 1.4.0 wrote it");
+    }
+
+    /// A file says version 2 once it holds a phone, the phones' port or their time, each alone
+    /// enough: 1.4.0 reads it then, but doesn't write over it. Without them it says version 1,
+    /// as 1.4.0 writes it. This version reads both as its own.
+    #[test]
+    fn the_file_says_version_2_only_once_it_holds_what_1_4_0_doesn_t_know() {
+        let plain = Settings {
+            theme: ThemePreference::Light,
+            history: vec!["00 B0 00 00 02".into()],
+            ..Settings::default()
+        };
+        assert!(to_text(&plain).starts_with("# ApduStudio settings\nversion = 1\n"));
+        let paired = Paired {
+            device: "Example phone".into(),
+            fingerprint: Fingerprint([0x5A; 32]),
+            paired: "2026-12-24".into(),
+            last_linked: String::new(),
+        };
+        for (what, s) in [
+            (
+                "a paired phone",
+                Settings {
+                    phones: vec![paired],
+                    ..plain.clone()
+                },
+            ),
+            (
+                "the phones' port",
+                Settings {
+                    phone_port: Some(47_401),
+                    ..plain.clone()
+                },
+            ),
+            (
+                "the phones' time",
+                Settings {
+                    phone_timeout: Some(2_500),
+                    ..plain.clone()
+                },
+            ),
+        ] {
+            let text = to_text(&s);
+            assert!(
+                text.starts_with("# ApduStudio settings\nversion = 2\n"),
+                "{what}: {text}"
+            );
+            let again = parse(&text);
+            assert!(!again.is_newer(), "{what}: this version's own");
+            assert_eq!(again, s, "{what}: read back whole");
+            // Its phones forgotten, the file is one 1.4.0 writes again.
+            let forgotten = Settings {
+                phones: Vec::new(),
+                phone_port: None,
+                phone_timeout: None,
+                ..again
+            };
+            assert!(to_text(&forgotten).contains("\nversion = 1\n"), "{what}");
+        }
+        assert_eq!(
+            parse(&to_text(&plain)),
+            plain,
+            "a version 1 file is this version's too"
+        );
     }
 
     #[test]

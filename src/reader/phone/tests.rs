@@ -312,6 +312,131 @@ fn a_command_goes_to_the_card_and_class_ff_to_the_phone() {
     );
 }
 
+/// A command's time is the phone's measure of the card's exchange (§6, `us`), not the PC's
+/// clock, which the network and the phone's own time fill: here 3 ms on the card, 40 ms and
+/// more on the way. A command the phone answers alone took 0. The round trip comes apart, and
+/// the legs of a 61xx suite add up their measures. A PC/SC reader measures nothing: its time is
+/// the PC's, with no round trip apart.
+#[test]
+fn a_command_s_time_is_the_phone_s_measure_and_the_round_trip_comes_apart() {
+    const CARD: Duration = Duration::from_millis(3);
+    const WAY: Duration = Duration::from_millis(40);
+    let phones = Phones::default();
+    let c = card();
+    let reader = Simulated::reader_for(&c);
+    reader.answer(&SELECT, &FCI);
+    // A command whose answer comes in two: 61 02, then GET RESPONSE.
+    let more = [0x00, 0xCA, 0xDF, 0x20, 0x00];
+    reader.answer(&more, &[0x61, 0x02]);
+    reader.answer(&[0x00, 0xC0, 0x00, 0x00, 0x02], &[0x10, 0x8A, 0x90, 0x00]);
+    let mut sim = Simulated::new(c, reader.clone());
+    sim.delay = WAY;
+    sim.measure = Some(CARD);
+    phones.add_simulated("Demo", Arc::new(sim));
+    let (mut s, _) = system(&phones);
+    let mut l = s
+        .connect("Phone Demo (NFC)", Share::Shared, Proto::Any)
+        .unwrap();
+    let t = card::transmit_timed(l.as_mut(), &SELECT, 256).unwrap();
+    assert_eq!((t.reply, t.took), (FCI.to_vec(), CARD));
+    assert!(t.round_trip.is_some_and(|r| r >= WAY), "{:?}", t.round_trip);
+    // GET DATA of the UID: the phone answers alone, nothing reaches the card.
+    let t = card::transmit_timed(l.as_mut(), &card::GET_UID, 256).unwrap();
+    assert_eq!(t.took, Duration::ZERO);
+    assert!(t.round_trip.is_some_and(|r| r >= WAY), "{:?}", t.round_trip);
+    let f = card::transmit_following(l.as_mut(), &more, 256, true);
+    assert_eq!(f.answer, Ok((vec![0x10, 0x8A, 0x90, 0x00], CARD * 2)));
+    assert_eq!(
+        f.legs.iter().map(|g| g.took).collect::<Vec<_>>(),
+        [CARD, CARD]
+    );
+    assert!(
+        f.round_trip().is_some_and(|r| r >= WAY * 2),
+        "{:?}",
+        f.round_trip()
+    );
+    // A failed command leaves no measure behind.
+    assert!(card::transmit_timed(l.as_mut(), &[0x00], 256).is_err());
+    assert_eq!(l.measured(), None);
+    // The PC/SC reader beside it.
+    let mut pcsc = s
+        .connect("PC/SC Reader 0", Share::Shared, Proto::Any)
+        .unwrap();
+    let t = card::transmit_timed(pcsc.as_mut(), &SELECT, 256).unwrap();
+    assert_eq!(t.round_trip, None);
+    assert!(t.took < WAY, "{:?}", t.took);
+}
+
+/// §8.5's table on the simulated phone: for a storage card, a class FF instruction its class
+/// doesn't take gets 6A 81 from the phone, before the card; the others go to the card (None
+/// here), and a command of another class gets 68 00.
+#[test]
+fn the_simulated_phone_refuses_what_8_5_s_table_doesn_t_give_a_storage_card() {
+    use super::codec::{StorageClass, Tag, Tech};
+    use super::link::Facts;
+    let a = Tech::A {
+        atqa: [0x44, 0x00],
+        sak: 0x00,
+    };
+    let f = Tech::F {
+        pmm: [0; 8],
+        system_code: [0x12, 0xFC],
+    };
+    let v = Tech::V {
+        dsfid: 0,
+        response_flags: 0,
+    };
+    let facts = |tech: &Tech, class: Option<StorageClass>| Facts {
+        tag: Tag {
+            uid: vec![0x08, 0xA1, 0x23, 0x45],
+            tech: tech.clone(),
+            storage_classes: class.into_iter().collect(),
+        },
+        historical: None,
+        hi_layer_response: None,
+    };
+    let classic = facts(&a, Some(StorageClass::MifareClassic));
+    let ultralight = facts(&a, Some(StorageClass::MifareUltralight));
+    let nfc_v = facts(&v, None);
+    let nfc_a = facts(&a, None);
+    let nfc_f = facts(&f, None);
+    let commands: [&[u8]; 6] = [
+        &[0xFF, 0xB0, 0x00, 0x00, 0x04],
+        &[0xFF, 0xD6, 0x00, 0x00, 0x04, 1, 2, 3, 4],
+        &[0xFF, 0x82, 0x00, 0x00, 0x06, 0, 0, 0, 0, 0, 0],
+        &[0xFF, 0x86, 0x00, 0x00, 0x05, 0x01, 0x00, 0x04, 0x60, 0x00],
+        &[0xFF, 0xC2, 0x00, 0x00, 0x02, 0x80, 0x00],
+        &[0xFF, 0xC2, 0x00, 0x01, 0x02, 0x5F, 0x46],
+    ];
+    let refused = Some(vec![0x6A, 0x81]);
+    // Rows: READ BINARY, UPDATE BINARY, LOAD KEYS, GENERAL AUTHENTICATE, FF C2 00 00,
+    // FF C2 00 01. Columns: MifareClassic, MifareUltralight, NfcV, NfcA, NfcF.
+    let table = [
+        [true, true, true, false, false],
+        [true, true, true, false, false],
+        [true, true, true, true, true],
+        [true, false, false, false, false],
+        [true, true, true, true, true],
+        [false, true, true, true, true],
+    ];
+    for (c, row) in commands.iter().zip(table) {
+        for (who, goes) in [&classic, &ultralight, &nfc_v, &nfc_a, &nfc_f]
+            .iter()
+            .zip(row)
+        {
+            let want = if goes { None } else { refused.clone() };
+            let got = super::simulated::reader_answer(who, false, c);
+            assert_eq!(got, want, "{c:02X?} on {:?}", who.tag);
+        }
+    }
+    for who in [&classic, &nfc_v, &nfc_f] {
+        let other = super::simulated::reader_answer(who, false, &[0xFF, 0xA4, 0x00, 0x00]);
+        assert_eq!(other, refused, "an instruction the table doesn't list");
+        let not_ff = super::simulated::reader_answer(who, false, &[0x00, 0xB0, 0x00, 0x00, 0x04]);
+        assert_eq!(not_ff, Some(vec![0x68, 0x00]));
+    }
+}
+
 /// A card lost: SCARD_W_REMOVED_CARD with the phone's words, until Reconnect once it is back.
 #[test]
 fn a_card_lost_is_said_and_reconnects() {
@@ -322,9 +447,9 @@ fn a_card_lost_is_said_and_reconnects() {
     let mut l = s
         .connect("Phone Demo (NFC)", Share::Shared, Proto::Any)
         .unwrap();
-    assert!(card::transmit(l.as_mut(), &SELECT, 256).is_ok());
+    assert!(card::transmit_timed(l.as_mut(), &SELECT, 256).is_ok());
     p.lay(false);
-    let e = card::transmit(l.as_mut(), &SELECT, 256).unwrap_err();
+    let e = card::transmit_timed(l.as_mut(), &SELECT, 256).unwrap_err();
     assert_eq!(e, ExchangeError::Said(Error::RemovedCard, CARD_LEFT.into()));
     assert!(e.to_string().contains("SCARD_W_REMOVED_CARD"), "{e}");
     assert_eq!(l.status().err(), Some(Error::RemovedCard));
@@ -400,14 +525,14 @@ fn a_command_too_long_is_refused_before_it_is_sent() {
         .unwrap();
     let mut long = vec![0x00, 0xD6, 0x00, 0x00, 0x00, 0x01, 0x10];
     long.extend(vec![0xAB; 0x110]);
-    let e = card::transmit(l.as_mut(), &long, 256).unwrap_err();
+    let e = card::transmit_timed(l.as_mut(), &long, 256).unwrap_err();
     assert_eq!(
         e.to_string(),
         "This command has 279 bytes; the phone sends 261 at most \
          (SCARD_E_INVALID_PARAMETER, 0x80100004)"
     );
     let extended = [0x00, 0xB0, 0x00, 0x00, 0x00, 0x01, 0x00];
-    let e = card::transmit(l.as_mut(), &extended, 256).unwrap_err();
+    let e = card::transmit_timed(l.as_mut(), &extended, 256).unwrap_err();
     assert!(e.to_string().contains("uses extended length"), "{e}");
     assert!(reader.sent_to("phone").is_empty(), "nothing sent");
     assert_eq!(thousands(65_279), "65,279");
@@ -449,7 +574,7 @@ fn a_storage_card_is_served_through_a_phone() {
     let status = l.status().unwrap();
     assert_eq!((status.protocol, status.atr), (Some(Protocol::T1), atr));
     let send = |l: &mut Box<dyn CardLink>, apdu: &[u8]| {
-        card::transmit(l.as_mut(), apdu, 256).map(|(answer, _)| answer)
+        card::transmit_timed(l.as_mut(), apdu, 256).map(|t| t.reply)
     };
     assert_eq!(
         send(&mut l, &[0xFF, 0xCA, 0x00, 0x00, 0x00]).unwrap(),
@@ -562,7 +687,7 @@ fn the_link_ended_on_the_phone_is_said() {
         .connect("Phone Demo (NFC)", Share::Shared, Proto::Any)
         .unwrap();
     p.stop("The person at the phone stopped the link.");
-    let e = card::transmit(l.as_mut(), &SELECT, 256).unwrap_err();
+    let e = card::transmit_timed(l.as_mut(), &SELECT, 256).unwrap_err();
     assert_eq!(
         e,
         ExchangeError::Said(
@@ -606,7 +731,7 @@ fn direct_reaches_the_phone_and_escape_commands_are_refused() {
         Some("A phone reader takes no escape commands.")
     );
     assert_eq!(
-        card::transmit(l.as_mut(), &SELECT, 256),
+        card::transmit_timed(l.as_mut(), &SELECT, 256),
         Err(ExchangeError::Direct)
     );
 }

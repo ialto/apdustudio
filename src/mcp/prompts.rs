@@ -3,8 +3,8 @@
 
 //! The prompts: a task's opening message for an agent, with its method. MCP serves them
 //! (`prompts/list`, `prompts/get`: a client shows them as commands), and the help shows them
-//! filled with their defaults, to copy into any agent. The rules (test cards, reading commands,
-//! the person's approval) are the server's instructions and the tools' descriptions, not
+//! filled with their defaults, to copy into any agent. The rules (the person's cards, reading
+//! commands, the person's approval) are the server's instructions and the tools' descriptions, not
 //! these texts: they say what to do and how.
 
 use serde_json::{json, Map, Value};

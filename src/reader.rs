@@ -243,6 +243,17 @@ pub trait CardSystem: Send {
     fn contactless(&self, _reader: &str) -> Option<Contactless> {
         None
     }
+
+    /// In words, the state of a reader whose state tells no card in or out: a phone's
+    /// "paired, not linked", or why its reader isn't ready. None for a PC/SC reader.
+    fn state_note(&self, _reader: &str) -> Option<String> {
+        None
+    }
+
+    /// The paired phones `readers` leaves out because ApduStudio isn't listening for them.
+    fn unlisted_phones(&self) -> usize {
+        0
+    }
 }
 
 /// What a reader told of a contactless card as it found it, beyond the ATR it built: a phone's
@@ -358,6 +369,13 @@ pub trait CardLink: Send {
     /// there now, if any.
     fn contactless(&self) -> Result<Option<Contactless>, Error> {
         Ok(None)
+    }
+    /// The reader's own measure of the last `transmit`'s exchange with the card, without the
+    /// time it took to reach the reader: a phone's `us` (phone link §6), zero when the phone
+    /// answered alone. None for a PC/SC reader, which measures nothing, or after a `transmit`
+    /// that failed: the PC's clock then tells the time.
+    fn measured(&self) -> Option<Duration> {
+        None
     }
     /// What stops this connection's call in flight from another thread, when its link can be
     /// told to stop: a phone's sends `cancel` (phone link §9.4). `stall` then waits for the

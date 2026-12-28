@@ -210,18 +210,46 @@ pub fn connection_text(reader: &str, share: crate::reader::Share, protocol: &str
     )
 }
 
-/// Sends an APDU with SCardTransmit. Returns the answer and how long it took.
-pub fn transmit(
+/// An answer and its times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timed {
+    pub reply: Vec<u8>,
+    /// How long the card took: the reader's own measure when it gives one (a phone's, without
+    /// the network; zero when the phone answered alone), else the PC's clock, the reader's time
+    /// included.
+    pub took: Duration,
+    /// Through a reader that measures, the PC's clock: the whole way there and back, the
+    /// network included. None through a PC/SC reader, whose time is `took`.
+    pub round_trip: Option<Duration>,
+}
+
+/// Sends an APDU with SCardTransmit. Returns the answer and how long the card took, with the
+/// round trip when the reader measured the card's time itself (phone link §6, `us`).
+pub fn transmit_timed(
     link: &mut dyn CardLink,
     apdu: &[u8],
     response_buffer: usize,
-) -> Result<(Vec<u8>, Duration), ExchangeError> {
+) -> Result<Timed, ExchangeError> {
     if link.direct() {
         return Err(ExchangeError::Direct);
     }
     let t = Instant::now();
     match link.transmit(apdu, response_buffer + 2) {
-        Ok(r) => Ok((r, t.elapsed())),
+        Ok(reply) => {
+            let elapsed = t.elapsed();
+            Ok(match link.measured() {
+                Some(took) => Timed {
+                    reply,
+                    took,
+                    round_trip: Some(elapsed),
+                },
+                None => Timed {
+                    reply,
+                    took: elapsed,
+                    round_trip: None,
+                },
+            })
+        }
         Err(e) => Err(exchange_error(link, e, t)),
     }
 }
@@ -231,7 +259,10 @@ pub fn transmit(
 pub struct Leg {
     pub sent: Vec<u8>,
     pub reply: Vec<u8>,
+    /// How long the card took (`Timed::took`).
     pub took: Duration,
+    /// The round trip, through a reader that measures (`Timed::round_trip`).
+    pub round_trip: Option<Duration>,
 }
 
 /// Most commands sent for one when following 61xx and 6Cxx: a card that keeps asking stops here.
@@ -245,6 +276,17 @@ pub struct Followed {
     /// The whole answer (every leg's data, then the last status word) and the total time, or
     /// why the last command failed.
     pub answer: Result<(Vec<u8>, Duration), ExchangeError>,
+}
+
+impl Followed {
+    /// The legs' round trips together, through a reader that measures the card's time; None
+    /// through a PC/SC reader, or with no answer.
+    pub fn round_trip(&self) -> Option<Duration> {
+        self.legs
+            .iter()
+            .filter_map(|l| l.round_trip)
+            .reduce(Duration::saturating_add)
+    }
 }
 
 /// The class of a GET RESPONSE that follows a command of class `cla` (ISO/IEC 7816-4): the same
@@ -288,7 +330,11 @@ pub fn transmit_following(
     let mut total = Duration::ZERO;
     let mut sent = apdu.to_vec();
     loop {
-        let (reply, took) = match transmit(link, &sent, response_buffer) {
+        let Timed {
+            reply,
+            took,
+            round_trip,
+        } = match transmit_timed(link, &sent, response_buffer) {
             Ok(x) => x,
             Err(e) => {
                 return Followed {
@@ -306,6 +352,7 @@ pub fn transmit_following(
             sent: sent.clone(),
             reply,
             took,
+            round_trip,
         });
         data.extend_from_slice(&body);
         let room = legs.len() < MAX_LEGS && data.len() <= response_buffer;
@@ -1052,7 +1099,7 @@ mod tests {
         let mut s = (f.opener())().expect("fake service");
         let mut l = s.connect("R", Share::Direct, Proto::Any).expect("direct");
         assert!(l.direct());
-        let e = transmit(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256).unwrap_err();
+        let e = transmit_timed(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256).unwrap_err();
         assert_eq!(e, ExchangeError::Direct);
         assert_eq!(e.to_string(), DIRECT);
         let f2 = transmit_following(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256, true);
@@ -1065,7 +1112,7 @@ mod tests {
         l.reconnect(Share::Shared, Proto::Any, Disp::Leave)
             .expect("shared");
         assert!(!l.direct());
-        assert!(transmit(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256).is_ok());
+        assert!(transmit_timed(l.as_mut(), &[0x00, 0x84, 0x00, 0x00, 0x08], 256).is_ok());
     }
 
     #[test]

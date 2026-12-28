@@ -820,7 +820,10 @@ mod tests {
         phones.set_paired(&settings::load(&path).0.phones);
         // Written by a newer version: not changed.
         let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, text.replace("version = 1", "version = 2")).unwrap();
+        let (this, newer) = (settings::VERSION, settings::VERSION + 1);
+        let newer_text = text.replace(&format!("version = {this}"), &format!("version = {newer}"));
+        assert_ne!(newer_text, text, "a phone makes the file this version's");
+        std::fs::write(&path, newer_text).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         let mut err = Vec::new();
         let n = Notice {

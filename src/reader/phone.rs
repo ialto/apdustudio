@@ -490,6 +490,32 @@ impl Phones {
 
     /// What the phone of `reader` told of the card activated on it now (§6.1, `card`); None for
     /// a reader that isn't a phone's, with no card, or while the phone isn't there.
+    /// In words, the state of a listed phone's reader that has no card state to give: "paired,
+    /// not linked", or linked and why its reader isn't ready. None for a reader that isn't a
+    /// listed phone's, or one ready.
+    pub fn state_note(&self, reader: &str) -> Option<String> {
+        let (_, link) = self.entry(reader).ok()?;
+        let Some(link) = link.filter(|l| l.ended().is_none()) else {
+            return Some("paired, not linked".into());
+        };
+        match link.view().reader {
+            None => Some("linked, its reader not told yet".into()),
+            Some(r) => r.unavailable().map(|w| format!("linked, not ready. {w}")),
+        }
+    }
+
+    /// The paired phones the readers leave out, ApduStudio not listening for them.
+    pub fn unlisted(&self) -> usize {
+        let r = self.lock();
+        if r.listening {
+            return 0;
+        }
+        r.entries
+            .iter()
+            .filter(|e| e.fingerprint.is_some() && e.link.is_none())
+            .count()
+    }
+
     pub fn contactless(&self, reader: &str) -> Option<super::Contactless> {
         if !self.has(reader) {
             return None;
@@ -642,6 +668,14 @@ impl CardSystem for WithPhones {
     fn contactless(&self, reader: &str) -> Option<super::Contactless> {
         self.phones.contactless(reader)
     }
+
+    fn state_note(&self, reader: &str) -> Option<String> {
+        self.phones.state_note(reader)
+    }
+
+    fn unlisted_phones(&self) -> usize {
+        self.phones.unlisted()
+    }
 }
 
 impl WithPhones {
@@ -684,6 +718,9 @@ struct PhoneCard {
     stop: Stop,
     /// Who sends the next commands, and their exchange's number (§9.5).
     sender: Option<Sender>,
+    /// The phone's measure of the last command's exchange with the card (`us`, §6), None when
+    /// it failed.
+    measured: Option<Duration>,
 }
 
 /// Stops a phone card's command in flight: the phone is sent `cancel` (§9.4).
@@ -725,6 +762,7 @@ impl PhoneCard {
             said: RefCell::new(None),
             stop: Stop::default(),
             sender: None,
+            measured: None,
         };
         card.link()?;
         if !card.direct {
@@ -1023,6 +1061,7 @@ impl CardLink for PhoneCard {
     }
 
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {
+        self.measured = None;
         if self.direct {
             // card::transmit says why first.
             return Err(Error::ProtoMismatch);
@@ -1086,6 +1125,7 @@ impl CardLink for PhoneCard {
             Ok(a) if a.bytes.len() > max_response => Err(Error::InsufficientBuffer),
             Ok(a) => {
                 self.longest.1 = self.longest.1.max(apdu.len());
+                self.measured = Some(a.took);
                 Ok(a.bytes)
             }
             Err(f) => self.failed(f, apdu.len(), timeout),
@@ -1094,6 +1134,10 @@ impl CardLink for PhoneCard {
 
     fn control(&mut self, _code: u32, _data: &[u8], _max: usize) -> Result<Vec<u8>, Error> {
         self.fail(Error::UnsupportedFeature, NO_ESCAPE)
+    }
+
+    fn measured(&self) -> Option<Duration> {
+        self.measured
     }
 
     fn attribute(&self, attr: Attribute) -> Result<Vec<u8>, Error> {

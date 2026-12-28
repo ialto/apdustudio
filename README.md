@@ -31,8 +31,8 @@ With your reader and a card:
    card, **Card info** gives its UID, beside the ATR.
 4. Send a command that only reads, the SELECT of the master file for one: type
    `00 A4 00 00 02 3F 00` in the command line, at the bottom, and press Enter. Click the
-   exchange to see the command and the answer decoded. Keep what writes, presents a PIN or
-   authenticates for test cards: a wrong PIN or key counts against the card's tries.
+   exchange to see the command and the answer decoded. A command that writes, presents a PIN or
+   authenticates goes too: a wrong PIN or key counts against the card's tries, and can block it.
 
 Without a card, `--demo` gives simulated readers, a card's and a SAM's, and two simulated
 phones, one holding a contactless card, the other a storage card:
@@ -59,6 +59,11 @@ Then, with your reader:
 - [let an agent drive the card](#agents-mcp) (Claude Code, Codex...), with your approval;
 - [use a phone as a contactless reader](#a-phone-as-a-contactless-reader), over the local
   network.
+
+ApduStudio works with any card, and doesn't ask which. What you do with it is your
+responsibility: having the right to read or change the card, and what becomes of the data it
+holds. That data can go to three places: an agent's model, ApduStudio's log if you start one, and
+on some phones Android's own NFC log.
 
 ## Download
 
@@ -242,6 +247,8 @@ Ultralight or Classic, one of the FeliCa family, an ISO/IEC 15693 tag) is served
 class FF commands, as a USB reader whose firmware maps them serves it. The protocol between them
 is in [docs/phone-link.md](docs/phone-link.md).
 
+### Installing and pairing
+
 To start:
 
 1. Install ApduStudio for Android on the phone: Android 10 or later, with NFC, and a camera to
@@ -253,6 +260,41 @@ To start:
 3. Tick **Listen for the paired phones**, if it isn't. The phone links, and its reader is chosen
    when the reader chosen isn't there (a paired phone that isn't linked, say). Hold a card
    against the phone's back, and **Connect**.
+
+**Pairing.** **Pair a phone...** in the Phones dialog, or `apdustudio-cli phone pair`, shows a
+QR code to scan with the app: the PC's addresses, the port, the fingerprint of ApduStudio's key,
+and a token valid for two minutes. The code is shown as a QR code only, never as text to type or
+copy. The phone then shows a value of four groups of four characters, and the window, or the
+terminal, asks: "A phone that calls itself "Pixel 6" asks to pair. Pair it only if its screen
+shows C145 444E A191 87A5. It will then be able to act as a reader for ApduStudio." The value
+comes from the token and the two keys: a device that read the code over your shoulder, or on a
+shared screen, shows another. A second device presenting the code while you are asked stops the
+pairing, as three wrong codes do; with no answer within two minutes, the phone is told nobody
+answered. A phone that stops pairing while you are asked withdraws the question, and the code
+stays valid until its two minutes end, to be scanned again. `apdustudio-cli phone pair` asks on
+a terminal only. The settings keep the phone's name, as ApduStudio shows it
+everywhere, to agents too: on one line, 40 characters at most, spaces and line breaks made one
+space, without the characters that show nothing or could make it read as another text (format
+characters, the bidirectional controls and the invisible tags among them, unassigned and
+private-use ones; a name left empty is shown "Phone", the next "Phone (2)", their readers "Phone
+(NFC)" and "Phone (2) (NFC)"). They keep its key's fingerprint too, and the days it paired
+and last linked, which the Phones dialog and `apdustudio-cli phone list` show; **Forget**, or
+`apdustudio-cli phone forget`, ends the pairing. Forgotten while it is linked, the phone is told
+so, its link ends at once, and it forgets this PC too. A phone that forgets this PC while it is
+linked tells it, and ApduStudio forgets the phone too and says so; one forgotten while it
+isn't linked stays here, with the day it last linked, until you forget it.
+
+**ApduStudio's key.** ApduStudio makes its key and certificate the first time it listens. The
+key makes this PC for every paired phone, so it is kept apart from the settings, for you alone:
+on Windows in `%LOCALAPPDATA%\ApduStudio\phone-link.key` (the local profile, which a domain
+doesn't copy to its servers), encrypted for you by Windows (DPAPI); on Linux in
+`$XDG_DATA_HOME/apdu-studio/` (else `~/.local/share/apdu-studio/`) and on macOS in
+`~/Library/Application Support/ApduStudio/`, readable by you only. Nothing of it goes to the
+log, `--json`, scripts or agents. **New identity...** in the Phones dialog, or
+`apdustudio-cli phone new-identity`, makes another, if the key may have leaked: every paired
+phone is forgotten then, and pairs again.
+
+### Listening on the network
 
 **ApduStudio listens on the network only when you say so.** Nothing listens until you tick
 **Listen for the paired phones** in the **Phones...** dialog (a green dot and the adapter beside
@@ -291,59 +333,48 @@ resume its last session. A phone ApduStudio doesn't know reads why, the TLS aler
 the firewall's question: allow ApduStudio on **private networks** only; ApduStudio adds no rule
 itself. JavaScript scripts still have no network: a script sees a reader, never the link.
 
-**When a phone doesn't link.** If the phone keeps trying to link and the window tells no link,
-nothing reaches ApduStudio, which can't see why. Check two things:
-- The phone is on the network of an address named beside **Phones...**. A guest Wi-Fi often
-  keeps its devices apart, and mobile data reaches no PC.
-- The firewall lets ApduStudio take connections there. On Windows, closing the firewall's
-  question, or answering **Block**, leaves inbound rules that block the program. In **Windows
-  Defender Firewall with Advanced Security**, under **Inbound Rules**, they bear the program's
-  name with a block sign. Open each, choose **Allow the connection** and keep it to the
-  **Private** profile; or delete them, and Windows asks again at the next listening. A copy of
-  ApduStudio in another folder (a new download, a build of your own) is another program to the
-  firewall, which asks again. On macOS, the firewall's **Options...** in **System Settings**,
-  **Network**, list ApduStudio. On Linux, the distribution's firewall (ufw, firewalld) must let
-  the local network reach TCP port 7816, or the one set in `phone_port`.
+### The cards a phone serves
 
-**Versions of the link.** The phone and ApduStudio speak the highest version of the link they
-both know. With none in common, ApduStudio says which to update, ApduStudio or the app on the
-phone, and the phone says the same. A link that ends on an error says so in the window's log;
-the log file, when one is open, keeps the details, the phone's own words cleaned as its name is.
+- **Card info** shows what the phone told of the card as it found it, which a PC/SC reader keeps
+  to itself, decoded by ISO/IEC 14443-3: a type A card's UID, ATQA and SAK; a type B card's PUPI,
+  application data and protocol information (its largest frame, its frame waiting time, its bit
+  rates, NAD and CID). An NFC-F or NFC-V card's own values show as bytes; a storage card's facts
+  add the longest command the phone takes for it and the longest frame it sends the card at once.
+  The exchanges show one line, with the card's UID (a type B card's PUPI, an NFC-F card's IDm),
+  which the detail opens on: the fields in columns, as an ATR's, then the ATR the phone built,
+  decoded. Nothing is sent to the card, and no connection is needed; the log keeps it all. Android
+  gives the SAK of the last cascade level only, and of the ATS the historical bytes only. Scripts
+  read the same with `reader().contactless` and decode it with `decode.contactless`; agents find
+  it in `readers` and `connect`.
+- The phone answers GET DATA itself for any card, with values of its own beyond part 3's: P1
+  `F0` to `F8` give what it told of the card (the ATQA, the SAK, a type B card's application
+  data and protocol information, the PMm and system code of an NFC-F card, the DSFID and
+  response flags of an NFC-V card, the higher-layer response), which the decoders name as
+  ApduStudio's own. Any other class FF command to an ISO-DEP card gets `6A 81`, and none reaches
+  the card.
+- A card moved away from the phone is lost: the window says so, and **Reconnect** connects
+  again once it is back. A connection is bound to the card as the phone activated it: once the
+  phone activates a card again, laid again or reset, the connection says so until it
+  reconnects.
 
-**Pairing.** **Pair a phone...** in the Phones dialog, or `apdustudio-cli phone pair`, shows a
-QR code to scan with the app: the PC's addresses, the port, the fingerprint of ApduStudio's key,
-and a token valid for two minutes. The code is shown as a QR code only, never as text to type or
-copy. The phone then shows a value of four groups of four characters, and the window, or the
-terminal, asks: "A phone that calls itself "Pixel 6" asks to pair. Pair it only if its screen
-shows C145 444E A191 87A5. It will then be able to act as a reader for ApduStudio." The value
-comes from the token and the two keys: a device that read the code over your shoulder, or on a
-shared screen, shows another. A second device presenting the code while you are asked stops the
-pairing, as three wrong codes do; with no answer within two minutes, the phone is told nobody
-answered. A phone that stops pairing while you are asked withdraws the question, and the code
-stays valid until its two minutes end, to be scanned again. `apdustudio-cli phone pair` asks on
-a terminal only. The settings keep the phone's name, as ApduStudio shows it
-everywhere, to agents too: on one line, 40 characters at most, spaces and line breaks made one
-space, without the characters that show nothing or could make it read as another text (format
-characters, the bidirectional controls and the invisible tags among them, unassigned and
-private-use ones; a name left empty is shown "Phone", the next "Phone (2)", their readers "Phone
-(NFC)" and "Phone (2) (NFC)"). They keep its key's fingerprint too, and the days it paired
-and last linked, which the Phones dialog and `apdustudio-cli phone list` show; **Forget**, or
-`apdustudio-cli phone forget`, ends the pairing. Forgotten while it is linked, the phone is told
-so, its link ends at once, and it forgets this PC too. A phone that forgets this PC while it is
-linked tells it, and ApduStudio forgets the phone too and says so; one forgotten while it
-isn't linked stays here, with the day it last linked, until you forget it.
+### Storage cards
 
-**ApduStudio's key.** ApduStudio makes its key and certificate the first time it listens. The
-key makes this PC for every paired phone, so it is kept apart from the settings, for you alone:
-on Windows in `%LOCALAPPDATA%\ApduStudio\phone-link.key` (the local profile, which a domain
-doesn't copy to its servers), encrypted for you by Windows (DPAPI); on Linux in
-`$XDG_DATA_HOME/apdu-studio/` (else `~/.local/share/apdu-studio/`) and on macOS in
-`~/Library/Application Support/ApduStudio/`, readable by you only. Nothing of it goes to the
-log, `--json`, scripts or agents. **New identity...** in the Phones dialog, or
-`apdustudio-cli phone new-identity`, makes another, if the key may have leaked: every paired
-phone is forgotten then, and pairs again.
+- **A storage card**, one that doesn't follow ISO/IEC 14443-4 (MIFARE Ultralight or Classic, one
+  of the FeliCa family, an ISO/IEC 15693 tag, an NFC-A or NFC-B memory card), is a card like any
+  other: present, with the ATR PC/SC part 3 builds for it (its standard and Android's guess of its
+  name in it), over T=1.
+- It takes PC/SC's class FF commands, which the phone carries out with the class Android offers
+  for the card, as a USB reader's firmware does: GET DATA, READ BINARY and UPDATE BINARY (pages or
+  blocks), LOAD KEYS (kept in the phone's memory until the link ends) and GENERAL AUTHENTICATE (a
+  MIFARE Classic sector), and the transparent exchange of PC/SC's supplement for contactless cards
+  (`FF C2 00 01`), which carries a frame of the card's family to it as it is, and its answer back.
+  A command of another class gets `68 00`.
+- ApduStudio makes none of them up: they come from your commands, scripts and libraries, and the
+  same script reaches the card through a PC/SC reader that maps the same commands.
+  [docs/phone-link.md](docs/phone-link.md) says what each does on a phone, and where a phone's
+  answers differ from a PC/SC reader's.
 
-What a phone does differently from a USB reader:
+### Where a phone differs from a USB reader
 
 - **Power down** is refused, as no call turns the phone's field off: take the card away and lay
   it back, or disconnect with Leave or Reset. The window's Disconnect resets the card instead:
@@ -358,18 +389,6 @@ What a phone does differently from a USB reader:
   before it goes, with the phone's limit; for a storage card, longer than the phone takes for
   it ("This command has 300 bytes; the phone takes 283 at most for this card."). When a long
   command fails, ApduStudio says the longest that went through with that card.
-- **Card info** shows what the phone told of the card as it found it, which a PC/SC reader keeps
-  to itself, decoded by ISO/IEC 14443-3: a type A card's UID, ATQA and SAK; a type B card's PUPI,
-  application data and protocol information (its largest frame, its frame waiting time, its
-  bit rates, NAD and CID). An NFC-F or NFC-V card's own values show as bytes; a storage card's
-  facts add the longest command the phone takes for it and the longest frame it sends the card
-  at once. The exchanges show one line, with the card's UID (a type B card's PUPI,
-  an NFC-F card's IDm), which the detail opens on: the fields in columns, as an ATR's, then the
-  ATR the phone built, decoded. Nothing is sent to the card, and
-  no connection is needed; the log keeps it all. Android gives the SAK of the last cascade level
-  only, and of the ATS the historical bytes only. Scripts read the same with
-  `reader().contactless` and decode it with `decode.contactless`; agents find it in `readers`
-  and `connect`.
 - The phone is told, for its screen, each command's name, whether it only reads, who sent it
   (you, a script, or an agent, and whether you approved it), and its exchange's number: the
   one the window shows under each exchange's time, which its saved exchanges and the agents'
@@ -387,16 +406,16 @@ What a phone does differently from a USB reader:
   it) about 1.5 s only, so that a card lifted during a loop of reads doesn't hold the next
   command for the whole time; the error then says so: "The card didn't answer within 1.57 s,
   which the phone shortened after a failed command, ..."
+- A command's time, in the exchanges and the report, a script's `took` and JSON's `ms`, is the
+  phone's measure of the card's exchange, without the network's, which varies and can take tens
+  of milliseconds over Wi-Fi; 0 when the phone answered alone, as to GET DATA of the UID. The
+  exchange's detail gives both: the card's time and the whole, with the network.
 - Stop or Esc, an agent's cancel or time limit, or `--timeout` stops a phone's command: the
   phone is told, and the command ends as the phone says. Stopped before the card had it, the
   command fails and nothing reached the card. Stopped while the card had it, the phone
   activates the card again: the command fails, whether the card received it isn't known, and
   the connection says so until it reconnects. If the card answered as the phone stopped, the
   answer is the command's. A phone's command is never left waiting as a USB reader's can be.
-- A card moved away from the phone is lost: the window says so, and **Reconnect** connects
-  again once it is back. A connection is bound to the card as the phone activated it: once the
-  phone activates a card again, laid again or reset, the connection says so until it
-  reconnects.
 - Each link is told in the exchanges, once, where it came in and the phone's reader as it
   begins: "Pixel 6 linked over Wi-Fi 192.168.1.20: its reader is ready." So is its end, and why,
   a connection open or not; one that ends without a word from the phone reads "The link to
@@ -415,35 +434,42 @@ What a phone does differently from a USB reader:
   connection is then lost, as when the card was taken away, and **Reconnect** connects to it
   again. An app that leaves the screen with its link up tells its card gone as it goes: the
   connection is lost at once, and the card told removed, then put in as the app comes back.
-- **A storage card**, one that doesn't follow ISO/IEC 14443-4 (MIFARE Ultralight or Classic, one
-  of the FeliCa family, an ISO/IEC 15693 tag, an NFC-A or NFC-B memory card), is a card like any
-  other: present, with the ATR PC/SC part 3 builds for it (its standard and Android's guess of
-  its name in it), over T=1. It takes PC/SC's class FF commands, which the phone carries out
-  with the class Android offers for the card, as a USB reader's firmware does: GET DATA, READ
-  BINARY and UPDATE BINARY (pages or blocks), LOAD KEYS (kept in the phone's memory until the
-  link ends) and GENERAL AUTHENTICATE (a MIFARE Classic sector), and the transparent exchange of
-  PC/SC's supplement for contactless cards (`FF C2 00 01`), which carries a frame of the card's
-  family to it as it is, and its answer back. A command of another class gets `68 00`.
-  ApduStudio makes none of them up: they come from your commands, scripts and libraries, and the
-  same script reaches the card through a PC/SC reader that maps the same commands.
-  [docs/phone-link.md](docs/phone-link.md) says what each does on a phone, and where a phone's
-  answers differ from a PC/SC reader's.
-- The phone answers GET DATA itself for any card, with values of its own beyond part 3's: P1
-  `F0` to `F8` give what it told of the card (the ATQA, the SAK, a type B card's application
-  data and protocol information, the PMm and system code of an NFC-F card, the DSFID and
-  response flags of an NFC-V card, the higher-layer response), which the decoders name as
-  ApduStudio's own. Any other class FF command to an ISO-DEP card gets `6A 81`, and none reaches
-  the card.
 - The reader is there while the phone is linked, with its app on the screen and its NFC on;
   otherwise connecting says what to do. A link that ends during a command fails it, and
   ApduStudio doesn't send it again: whether the card received it isn't known. Two connections
   to one phone take turns.
 
+### Agents
+
 An agent reaches phones through the window only: its commands to a phone wait for the same
-approval as to any reader, which names the phone, and the phone approves nothing. What you
-allow for the session ends once the phone activates a card again, laid again or reset: another
-card of the same product has the same ATR. `apdustudio-cli mcp` alone lists no
-phone and opens no port. With `--demo`, the simulated phones are listed and nothing listens.
+approval as to any reader, which names the phone, and the phone approves nothing. What you allow
+for the session ends once the phone activates a card again, laid again or reset: another card of
+the same product has the same ATR. `apdustudio-cli mcp` alone lists no phone and opens no port.
+With `--demo`, the simulated phones are listed and nothing listens. While the window doesn't
+listen, an agent's `readers` says how many paired phones it leaves out; a paired phone that isn't
+linked reads "paired, not linked". `connect` to an NFC-F card says that its frames go through the
+transparent exchange (`FF C2 00 01`), which waits for your approval.
+
+### When a phone doesn't link
+
+If the phone keeps trying to link and the window tells no link, nothing reaches ApduStudio, which
+can't see why. Check two things:
+- The phone is on the network of an address named beside **Phones...**. A guest Wi-Fi often
+  keeps its devices apart, and mobile data reaches no PC.
+- The firewall lets ApduStudio take connections there. On Windows, closing the firewall's
+  question, or answering **Block**, leaves inbound rules that block the program. In **Windows
+  Defender Firewall with Advanced Security**, under **Inbound Rules**, they bear the program's
+  name with a block sign. Open each, choose **Allow the connection** and keep it to the
+  **Private** profile; or delete them, and Windows asks again at the next listening. A copy of
+  ApduStudio in another folder (a new download, a build of your own) is another program to the
+  firewall, which asks again. On macOS, the firewall's **Options...** in **System Settings**,
+  **Network**, list ApduStudio. On Linux, the distribution's firewall (ufw, firewalld) must let
+  the local network reach TCP port 7816, or the one set in `phone_port`.
+
+**Versions of the link.** The phone and ApduStudio speak the highest version of the link they
+both know. With none in common, ApduStudio says which to update, ApduStudio or the app on the
+phone, and the phone says the same. A link that ends on an error says so in the window's log;
+the log file, when one is open, keeps the details, the phone's own words cleaned as its name is.
 
 ## Scripts (`.apdu`)
 
@@ -662,8 +688,8 @@ test-card:
       with: { name: card-run, path: run.log, retention-days: 7 }
 ```
 
-The log holds every command and answer: keep it a short time, with test cards and test keys
-only. On a hosted runner, `--demo` runs a script on the simulated card: it checks that the
+The log holds every command and answer, keys and PINs included: keep it a short time, and only
+where the card's data may go. On a hosted runner, `--demo` runs a script on the simulated card: it checks that the
 script reads, imports its libraries and runs, not how a card answers.
 
 ## Agents (MCP)
@@ -775,12 +801,13 @@ the same approval, and an agent reaches phones through the window only.
 | Option of `mcp` | Does |
 |---|---|
 | `--allow CMD` | Without the window, let these commands go too: CLA and INS, then P1 and P2 if they matter, `?` for any hex digit (`--allow "80 60" --allow "8? D6 ?? 01"`); for a session no one watches. `--allow "FF C2"` would let the agent send any frame to a contactless card through a transparent exchange, one that writes, locks or presents a password included: the frame isn't judged |
-| `--dangerously-allow-all-commands` | Without the window, let every command go, one that writes, verifies a PIN or authenticates too: nothing stops a wrong PIN or key, whose tries can block the card. The agent is told so; test cards only |
+| `--dangerously-allow-all-commands` | Without the window, let every command go, one that writes, verifies a PIN or authenticates too: nothing stops a wrong PIN or key, whose tries can block the card. The agent is told so |
 | `--no-window` | Serve the agent here even when the window is open (`--demo` does too) |
 | `--lib`, `--decoder`, `--no-decoders`, `--allow-read`, `--allow-write` | As for `run`, without the window |
 
-Test cards only: the commands, the answers and what a script prints (keys included) reach the
-agent's model. `run` stops after 300 seconds, `eval` and `send` after 60, unless their
+Any card may be on the reader, a test card or a real one: you answer for the cards you use and
+for what you have the agent do with them. The commands, the answers and what a script prints
+(keys included) reach the agent's model. `run` stops after 300 seconds, `eval` and `send` after 60, unless their
 `timeout` says otherwise. That limit is the card's: the time the person takes to answer an
 approval in the window doesn't count. An approval waits for them 10 minutes at most, then goes:
 nothing is sent, and the agent reads why and to call again once they are there. Given late, an
@@ -815,7 +842,7 @@ phones are kept for the next runs, in `ApduStudio.toml`:
 
 ```toml
 # ApduStudio settings
-version = 1
+version = 2
 # system, light or dark
 theme = "dark"
 # send GET RESPONSE after 61xx and the command again after 6Cxx: true or false
@@ -845,7 +872,9 @@ phone_timeout = 5000
   change them, so that one doesn't write over the other's. ApduStudio's key for the phones isn't
   in the file: see [ApduStudio's key](#a-phone-as-a-contactless-reader).
 - A file written by a newer ApduStudio (a higher `version`) is read for what this version knows,
-  and never written over.
+  and never written over. The file says `version = 2` once it holds a paired phone,
+  `phone_port` or `phone_timeout`, else `version = 1`: ApduStudio 1.4.0 reads a version 1 file
+  whole and writes it, and leaves a version 2 file alone, so going back to it loses no phone.
 
 ## The log file
 

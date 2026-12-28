@@ -128,7 +128,7 @@ fn initialize_lists_and_calls_the_tools() {
     assert!(init["instructions"]
         .as_str()
         .unwrap()
-        .contains("Test cards only"));
+        .contains("the person answers for the cards they use"));
 
     let tools = m[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -414,10 +414,13 @@ fn a_time_limit_cancels_and_says_so() {
     }
     assert!(cancel.cancelled() && cancel.timed_out());
 
-    // Dropped in time: nothing happens.
+    // Dropped in time: nothing happens, even when the watchdog's thread runs past the limit only.
     let calm = Cancel::default();
-    drop(calm.after(Duration::from_millis(20)));
-    std::thread::sleep(Duration::from_millis(60));
+    let (watchdog, ended) = mpsc::channel();
+    drop(watchdog);
+    calm.watch(&ended, Duration::ZERO, Instant::now(), Duration::ZERO);
+    drop(calm.after(Duration::from_millis(250)));
+    std::thread::sleep(Duration::from_millis(400));
     assert!(!calm.cancelled());
 
     let r = Reply::from_json(&Reply::error("no card").to_json());

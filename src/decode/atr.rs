@@ -606,11 +606,13 @@ fn contactless(atr: &[u8]) -> Option<Contactless> {
     let mut iso_historical = false;
     if let [0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, ss, n1, n2, rest @ ..] = h {
         let nn = u16::from_be_bytes([*n1, *n2]);
-        f.meaning = format!(
-            "Storage card (PC/SC RID A0 00 00 03 06): {}; {}",
-            storage_standard(*ss),
-            storage_card(nn)
-        );
+        let (standard, name) = (storage_standard(*ss), storage_card(nn));
+        // FeliCa is both a standard (SS) and a card's name (NN): said once.
+        f.meaning = if name == standard {
+            format!("Storage card (PC/SC RID A0 00 00 03 06): {standard}")
+        } else {
+            format!("Storage card (PC/SC RID A0 00 00 03 06): {standard}; {name}")
+        };
         let mut reserved = field(
             at(15, rest.len()),
             "Reserved",

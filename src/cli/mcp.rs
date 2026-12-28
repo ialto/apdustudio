@@ -33,7 +33,8 @@ pub(super) fn serve_stdio(a: RunArgs, s: Serving, open: SystemOpener, err: &mut 
         crate::app::APP_VERSION,
         if s.all {
             "; without the window, every command goes, one that writes, verifies a PIN or \
-             authenticates too (--dangerously-allow-all-commands): test cards only"
+             authenticates too (--dangerously-allow-all-commands): a wrong PIN or key counts \
+             against the card's tries, and can block it"
         } else {
             ""
         },
@@ -391,6 +392,20 @@ impl LentCalls {
     }
 }
 
+/// What `readers` says of `n` paired phones ApduStudio doesn't list, not listening for them,
+/// and how to list them: a line, or nothing for none.
+fn unlisted_text(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => format!("1 phone is paired, but not listed: {NOT_LISTENING}\n"),
+        n => format!("{n} phones are paired, but not listed: {NOT_LISTENING}\n"),
+    }
+}
+
+/// Why a paired phone isn't listed, and what to do.
+const NOT_LISTENING: &str = "ApduStudio's window isn't listening for phones. The person turns \
+                             it on in the window: Phones..., Listen for the paired phones.";
+
 /// One look at the commands the readers haven't answered (`Local::look_at_stalls`).
 struct StallLook {
     /// Those the readers answered at last since the last look, each once.
@@ -711,11 +726,20 @@ impl Local {
         let look = self.look_at_stalls();
         let stalls = look.stalls.clone();
         self.look = Some(look);
-        let names = self.reader_names()?;
+        // Paired phones aren't readers while ApduStudio doesn't listen for them: said with the
+        // list, or with PC/SC's error when there is no list.
+        let unlisted = self.system().map_or(0, |s| s.unlisted_phones());
+        let names = self.reader_names().map_err(|e| {
+            format!("{e}\n{}", unlisted_text(unlisted))
+                .trim_end()
+                .to_string()
+        })?;
         let system = self.system()?;
         let states: Vec<ReaderStatus> = system.reader_states(&names).unwrap_or_default();
         // What a phone told of the card on it: nothing is sent, no connection needed.
         let facts: Vec<Option<Contactless>> = names.iter().map(|n| system.contactless(n)).collect();
+        // A phone's reader with no card state says why in words.
+        let notes: Vec<Option<String>> = names.iter().map(|n| system.state_note(n)).collect();
         let connected = self.card.as_ref().map(|c| c.name.clone());
         let mut text = String::new();
         let mut list = Vec::new();
@@ -730,8 +754,10 @@ impl Local {
                 (Some(true), Some(a)) => format!("card, ATR {a}"),
                 (Some(true), None) => "card".into(),
                 (Some(false), _) => "no card".into(),
-                // Windows' while a Direct connection holds the reader.
-                (None, _) if st.is_some() => "state unavailable".into(),
+                // A phone's reader says why; Windows' while a Direct connection holds the reader.
+                (None, _) if st.is_some() => notes[i]
+                    .clone()
+                    .unwrap_or_else(|| "state unavailable".into()),
                 _ => "state unknown".into(),
             };
             let here = connected.as_deref() == Some(name.as_str());
@@ -767,6 +793,7 @@ impl Local {
         if names.is_empty() {
             text.push_str("No reader.\n");
         }
+        text.push_str(&unlisted_text(unlisted));
         let reading = self.reading();
         if !reading.declared.is_empty() {
             text.push_str(&format!(
@@ -978,7 +1005,13 @@ impl Local {
                 if target == Target::Card {
                     if let Some((a, b, meaning)) = crate::iso::sw_of(r) {
                         let m = meaning.unwrap_or_else(|| "not defined by ISO/IEC 7816-4".into());
-                        text.push_str(&format!("Status word {a:02X}{b:02X}: {m}\n"));
+                        // A class FF command is the reader's to carry out (PC/SC part 3).
+                        let whose = if apdu.first() == Some(&0xFF) {
+                            ", the reader's, not the card's (a class FF command)"
+                        } else {
+                            ""
+                        };
+                        text.push_str(&format!("Status word {a:02X}{b:02X}{whose}: {m}\n"));
                         data["sw"] = json!(format!("{a:02X}{b:02X}"));
                         data["meaning"] = json!(m);
                         data["data"] = json!(hex(&r[..r.len() - 2]));
@@ -1851,17 +1884,31 @@ fn card_state(link: &dyn CardLink) -> (Option<Vec<u8>>, String, Option<Contactle
 /// What a reader told of a card, as `readers` and `connect` say it: a line, then its fields
 /// decoded, as Card info shows them.
 fn contactless_text(c: &Contactless) -> String {
+    use crate::reader::phone::codec::Tech;
     let tree = card_info::tree(c);
     let source = match &tree.value {
         Some(decode::Value::Bytes(b)) => b.clone(),
         _ => Vec::new(),
     };
-    format!(
+    let mut text = format!(
         "Contactless: {}\n{}",
         card_info::line(c),
         decode::to_text(&tree.children, &source).trim_end()
-    )
+    );
+    // PC/SC part 3's commands for storage cards address pages and blocks, which an NFC-F card
+    // doesn't have: its own frames go through the supplement's transparent exchange.
+    if c.storage && matches!(c.facts.tag.tech, Tech::F { .. }) {
+        text.push_str(NFC_F_FRAMES);
+    }
+    text
 }
+
+/// What `connect` says of an NFC-F card.
+const NFC_F_FRAMES: &str = "\nAn NFC-F card: PC/SC part 3's READ BINARY and UPDATE BINARY \
+    (FF B0, FF D6) don't apply to it. Its own frames go through the transparent exchange of \
+    PC/SC's supplement for contactless cards (FF C2 00 01), which carries a frame to the card as \
+    it is and its answer back. Each waits for the person's approval: ApduStudio can't tell a \
+    frame that reads from one that writes.";
 
 /// What a reader told of a card, in a line of its values: "ATQA 04 00, SAK 20, historical bytes
 /// 41 50 44 55".

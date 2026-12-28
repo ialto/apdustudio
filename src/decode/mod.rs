@@ -468,6 +468,20 @@ mod tests {
             )
         };
         assert_eq!(named(0x11, 0x003B), ("FeliCa".into(), "FeliCa".into()));
+        // The line gives FeliCa once, the standard and the card's name being one word.
+        let line = |ss, nn| {
+            find(&storage(ss, nn, 0), "Contactless card")
+                .meaning
+                .clone()
+        };
+        assert_eq!(
+            line(0x11, 0x003B),
+            "Storage card (PC/SC RID A0 00 00 03 06): FeliCa"
+        );
+        assert_eq!(
+            line(0x03, 0x002F),
+            "Storage card (PC/SC RID A0 00 00 03 06): ISO/IEC 14443 A, part 3; Jewel"
+        );
         assert_eq!(named(0x03, 0x002F).1, "Jewel");
         assert_eq!(named(0x03, 0x0030).1, "Topaz");
         assert_eq!(named(0x03, 0x0003).1, "MIFARE Ultralight");
@@ -814,6 +828,19 @@ mod tests {
         assert_eq!(find(&other, "Data").meaning, "5 bytes");
         let reader = response_to(Some(&[0xFF, 0xCA, 0xDF, 0x20, 0x00]), &r);
         assert_eq!(find(&reader, "Data").meaning, "5 bytes");
+        // A class FF command's status word is the reader's (PC/SC part 3), not the card's.
+        let refused = response_to(Some(&[0xFF, 0xB0, 0x00, 0x00, 0x10]), &[0x6A, 0x81]);
+        let sw = find(&refused, SW);
+        assert_eq!(
+            sw.meaning,
+            "The reader's, not the card's: the reader carries out a class FF command itself. \
+             Function not supported"
+        );
+        assert_eq!(sw.reference, "PC/SC part 3, §3.2.2.1");
+        let card = response_to(Some(&[0x00, 0xB0, 0x00, 0x00, 0x10]), &[0x6A, 0x81]);
+        let sw = find(&card, SW);
+        assert_eq!(sw.meaning, "Checking error. Function not supported");
+        assert_eq!(sw.reference, "ISO/IEC 7816-4 §5.6");
         // A one-byte tag: P1 00.
         let one = [0x9A, 0x01, 0x07, 0x90, 0x00];
         assert_eq!(find(&response(&one), "Data").meaning, "3 bytes");

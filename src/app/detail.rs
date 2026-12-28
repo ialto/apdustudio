@@ -161,10 +161,11 @@ impl ApduStudio {
                     plain,
                     decoded,
                     via,
+                    round_trip,
                 } => {
                     // No time when it has none, rather than a lone "-".
                     let took = took
-                        .map(|d| format!("  ·  {} ms", d.as_millis()))
+                        .map(|d| exchange_times(d, *round_trip))
                         .unwrap_or_default();
                     let to = match via {
                         Some(v) => format!(
@@ -779,9 +780,49 @@ fn highlighted(
     job
 }
 
+/// An exchange's times, after its number: the card's, and through a phone the round trip with
+/// the network apart, the card's being the phone's measure (phone link §6, `us`), zero when the
+/// phone answered alone.
+pub(super) fn exchange_times(
+    took: std::time::Duration,
+    round_trip: Option<std::time::Duration>,
+) -> String {
+    let ms = |d: std::time::Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
+    match round_trip {
+        Some(all) if took.is_zero() => format!(
+            "  ·  the phone answered alone  ·  {} in all, with the network",
+            ms(all)
+        ),
+        Some(all) => format!(
+            "  ·  {} at the card, by the phone  ·  {} in all, with the network",
+            ms(took),
+            ms(all)
+        ),
+        None => format!("  ·  {} ms", took.as_millis()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An exchange through a phone gives the card's time, the phone's measure, and the round
+    /// trip with the network; one the phone answered alone says so. A PC/SC reader's has one
+    /// time, as before.
+    #[test]
+    fn an_exchange_through_a_phone_tells_the_card_s_time_and_the_round_trip() {
+        use std::time::Duration;
+        let us = Duration::from_micros;
+        assert_eq!(
+            exchange_times(us(3_200), Some(us(52_430))),
+            "  ·  3.2 ms at the card, by the phone  ·  52.4 ms in all, with the network"
+        );
+        assert_eq!(
+            exchange_times(Duration::ZERO, Some(us(80_000))),
+            "  ·  the phone answered alone  ·  80.0 ms in all, with the network"
+        );
+        assert_eq!(exchange_times(us(12_900), None), "  ·  12 ms");
+    }
 
     #[test]
     fn long_byte_runs_are_shortened_on_a_byte_boundary() {
@@ -855,6 +896,7 @@ mod tests {
             took: None,
             verdict: Verdict::Failed("Compare error!".into()),
             plain: None,
+            round_trip: None,
             decoded: Vec::new(),
             via: None,
         });
@@ -874,6 +916,7 @@ mod tests {
             took: None,
             verdict: Verdict::Unchecked,
             plain: None,
+            round_trip: None,
             decoded: Vec::new(),
             via: None,
         });
@@ -889,6 +932,7 @@ mod tests {
             took: None,
             verdict: Verdict::Unchecked,
             plain: None,
+            round_trip: None,
             decoded: Vec::new(),
             via: Some(super::super::transcript::Via {
                 alias: "sam".into(),

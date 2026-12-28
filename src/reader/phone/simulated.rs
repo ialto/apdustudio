@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::codec::{Tag, Tech};
+use super::codec::{StorageClass, Tag, Tech};
 use super::link::{
     Activation, Answer, Command, Facts, Failure, Gone, Limits, PhoneLink, Reader, Stop, View, Words,
 };
@@ -53,14 +53,21 @@ impl TypeA {
 /// What the app answers itself (phone link §8.4, §8.5): GET DATA (PC/SC part 3, 3.2.2.1.3) for
 /// any card, from what it told of it (`facts`); `6A 81` to any other class FF instruction for an
 /// ISO-DEP card; `68 00` to a command of another class for a storage card, which takes no APDU.
-/// None for any other command, which goes to the card: for a storage card, the class FF
-/// commands the phone would carry out, which the fake card answers as its script says.
+/// For a storage card, `6A 81` to an instruction §8.5's table doesn't give for its class
+/// (`refused`). None for any other command, which goes to the card: for a storage card, the
+/// class FF commands the phone would carry out, which the fake card answers as its script says.
 pub fn reader_answer(facts: &Facts, iso_dep: bool, apdu: &[u8]) -> Option<Vec<u8>> {
     let [0xFF, ins, ..] = apdu else {
         return (!iso_dep).then(|| vec![0x68, 0x00]);
     };
+    if *ins != 0xCA && iso_dep {
+        return Some(vec![0x6A, 0x81]);
+    }
+    if refused(facts, apdu) {
+        return Some(vec![0x6A, 0x81]);
+    }
     if *ins != 0xCA {
-        return iso_dep.then(|| vec![0x6A, 0x81]);
+        return None;
     }
     // 5 bytes, no data and a short Le.
     let [_, _, p1, p2, le] = apdu else {
@@ -105,6 +112,26 @@ pub fn reader_answer(facts: &Facts, iso_dep: bool, apdu: &[u8]) -> Option<Vec<u8
     Some(data)
 }
 
+/// A class FF command §8.5's table doesn't give a storage card of its class: the first class
+/// the phone told (`MifareClassic`, `MifareUltralight`), else its technology's (`NfcA`, `NfcB`,
+/// `NfcF`, `NfcV`). LOAD KEYS and GET DATA go for every class, and the transparent exchange
+/// (`FF C2 00 00`, `FF C2 00 01`) for each but `MifareClassic`, which takes `FF C2 00 00` only;
+/// READ BINARY and UPDATE BINARY go for `MifareClassic`, `MifareUltralight` and `NfcV`; GENERAL
+/// AUTHENTICATE for `MifareClassic` only. Any other instruction is refused.
+fn refused(facts: &Facts, apdu: &[u8]) -> bool {
+    let class = facts.tag.storage_classes.first().copied();
+    let classic = class == Some(StorageClass::MifareClassic);
+    let blocks = class.is_some() || matches!(facts.tag.tech, Tech::V { .. });
+    match apdu {
+        [_, 0xCA | 0x82, ..] => false,
+        [_, 0xB0 | 0xD6, ..] => !blocks,
+        [_, 0x86, ..] => !classic,
+        [_, 0xC2, 0x00, 0x01, ..] => classic,
+        [_, 0xC2, ..] => false,
+        _ => true,
+    }
+}
+
 /// A simulated phone holding a card of a fake reader: an ISO-DEP card of type A, unless told
 /// otherwise (`type_b`, `storage`).
 pub struct Simulated {
@@ -122,8 +149,12 @@ pub struct Simulated {
     /// held during a command, apart from `state`, which the reader's state reads meanwhile.
     conn: Mutex<Option<(Box<dyn CardLink>, u64)>>,
     state: Mutex<State>,
-    /// How long the phone takes on each command (a real one takes a few milliseconds).
+    /// How long the phone takes on each command (a real one takes a few milliseconds), before
+    /// the card has it: outside its measure, as the network is.
     pub delay: Duration,
+    /// The measure it gives each command the card answers (`us`, §6), in place of the time the
+    /// fake card took: a test's, far from the time the command takes.
+    pub measure: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -168,6 +199,7 @@ impl Simulated {
                 ..State::default()
             }),
             delay: Duration::ZERO,
+            measure: None,
         }
     }
 
@@ -468,10 +500,12 @@ impl PhoneLink for Simulated {
             *conn = Some((link, count));
         }
         let (link, _) = conn.as_mut().expect("connected");
+        // The phone's measure: the card's exchange alone (§6, `us`).
+        let at = Instant::now();
         match link.transmit(&command.apdu, 65_538) {
             Ok(bytes) => Ok(Answer {
                 bytes,
-                took: t.elapsed(),
+                took: self.measure.unwrap_or_else(|| at.elapsed()),
             }),
             Err(Error::RemovedCard | Error::NoSmartcard) => {
                 *conn = None;

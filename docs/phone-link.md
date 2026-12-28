@@ -561,7 +561,7 @@ with the card's other facts; nothing else depends on them.
 | `id` | Integer | Always | The request's |
 | `outcome` | Word | Always | How it ended (§9.6) |
 | `answer` | Bytes, 2 to 65,538 | `ok` of a command | The answer as the card gave it, its status word included, or the phone's own to a class FF command (§8.4) and to any command for a storage card (§8.5). `IsoDep` giving fewer than 2 bytes is `failed`, not `ok` |
-| `us` | Integer | Always | The phone's own measure of `IsoDep.transceive`, in microseconds, without the network; for a storage card, of the calls that reached the card, together (§8.5); for a reset, from reader mode turned off to the card activated or given up; 0 when nothing reached the card (a class FF command the phone answers alone, a refusal). The PC shows it as the phone's measure, never as its own |
+| `us` | Integer | Always | The phone's own measure of `IsoDep.transceive`, in microseconds, without the network; for a storage card, of the calls that reached the card, together (§8.5); for a reset, from reader mode turned off to the card activated or given up; 0 when nothing reached the card (a class FF command the phone answers alone, a refusal). The PC gives it as the command's time, to the person, scripts and agents alike, and says it is the phone's measure; its own, with the network, comes apart, in the exchange's detail |
 | `nfc_timeout` | Integer ≥ 1 | `timeout` of a command; optional | The NFC timeout the phone set for the command, when it bounded it below the one §9.3 computes: W, after a failure (§9.3). Absent otherwise, and on any other outcome |
 
 **`pong`**: the answer to `ping`. No field.
@@ -932,7 +932,7 @@ of other than 6 bytes, `69 89`. Then `90 00`. A key replaces the one of the same
 last as long as the link: the phone drops them when it ends, and MUST NOT write them to its
 storage or its log. They serve any card of the link. A LOAD KEYS shows on the phone's screen like
 any command, key included, and stays among its exchanges as long as they do (§12): as the PIN of a
-VERIFY does, and as in ApduStudio's window. The keys are a test card's.
+VERIFY does, and as in ApduStudio's window: with a real card's keys, mind who sees the screen.
 
 **GENERAL AUTHENTICATE**, `FF 86 00 00 05 01 MSB LSB type number` (part 3, §3.2.2.1.6), for
 `MifareClassic`. The checks: a form other than these 10 bytes, `67 00`; P1-P2 other than `00 00`,
@@ -1420,7 +1420,8 @@ them:
   just after a failed one, about 1.5 s.
 - **The reader comes and goes** with the link: `SCARD_E_READER_UNAVAILABLE` while it isn't
   linked (§8.1).
-- **Durations**: `us` is the phone's measure, without the network.
+- **Durations**: a command's time is the phone's measure (`us`), without the network, and 0 when
+  nothing reached the card.
 
 ## 11. Keepalive, the end of a link, reconnecting
 
@@ -1517,8 +1518,8 @@ card, and declares no `HostApduService`; commands come only from ApduStudio, eac
 phone with its words (§9.5); reader mode works only while the app is in the foreground; pairing
 is by a QR code on the PC's screen, confirmed in the window; both ends take only local addresses
 (§3.2). Latency tells nothing: a first command after a pause sometimes took 60 to 90 ms over
-Wi-Fi in the study, even with the low-latency lock held. Payment cards aren't limited, as
-through a PC/SC reader: ApduStudio is for test cards.
+Wi-Fi in the study, even with the low-latency lock held. No card is refused for what it is, a
+payment card included, as through a PC/SC reader: the person answers for the cards they use.
 
 **The approval stays in the window.** No message carries an approval, and no message from the
 phone starts a command. `show.approved` tells the phone's screen what the window decided; the
@@ -1540,8 +1541,8 @@ Android's log. Android's NFC snoop log records exchanges with the card, out of t
 some phones keep it by default in its filtered form (the Pixel 6 does), and a developer can set
 it to full in the developer options. The key of a LOAD KEYS (§8.5) is on the phone's screen, and
 among its exchanges, as the command's bytes; it also goes to the phone's NFC controller at each
-authentication, so a snoop log set to full may hold it. ApduStudio is for test cards, with keys
-made for tests.
+authentication, so a snoop log set to full may hold it. With a real card's keys, check that log's
+setting first, or use a PC/SC reader.
 
 **ApduStudio's first network access.** The listener is off until the person turns it on, in the
 window or with `apdustudio-cli`, never in the MCP server alone, and stops when the program that

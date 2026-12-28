@@ -418,6 +418,19 @@ pub fn response_to(command: Option<&[u8]>, resp: &[u8]) -> Vec<Field> {
         0x6C => meaning.push_str(&format!(". Send the command again with Le = {b:02X}")),
         _ => {}
     }
+    // A class FF command is the reader's to carry out (PC/SC part 3): the status word is the
+    // reader's, not the card's, whatever data the card gave it.
+    if let Some(&[0xFF, ..]) = command {
+        let m = iso::sw_meaning(a, b).unwrap_or_else(|| "Not an ISO/IEC 7816-4 meaning".into());
+        let mut said = format!(
+            "The reader's, not the card's: the reader carries out a class FF command itself. {m}"
+        );
+        if a == 0x6C {
+            said.push_str(&format!(". Send the command again with Le = {b:02X}"));
+        }
+        out.push(field(at(data.len(), 2), SW, said, PCSC3_CMD));
+        return out;
+    }
     out.push(field(at(data.len(), 2), SW, meaning, ISO4_SW));
     out
 }

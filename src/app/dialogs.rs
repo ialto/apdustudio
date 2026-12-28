@@ -328,8 +328,8 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
         ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "A command that writes, verifies a PIN or authenticates can change the card or \
-                 count a try: test cards only.",
+                "A command that writes, verifies a PIN or authenticates can change the card: a \
+                 wrong PIN or key counts against the card's tries, and can block it.",
             )
             .color(p.weak),
         );

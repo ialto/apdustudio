@@ -130,8 +130,12 @@ pub enum Outcome {
         /// The alias of the reader it went to, in a script with several readers.
         reader: Option<String>,
         apdu: Vec<u8>,
-        /// The answer and how long it took, or why there is none.
+        /// The answer and how long the card took, or why there is none. Through a reader that
+        /// measures the card's time (a phone), its measure, without the network (`card::Timed`).
         reply: Result<(Vec<u8>, Duration), String>,
+        /// Through a reader that measures the card's time, the round trip, the network
+        /// included; None through a PC/SC reader.
+        round_trip: Option<Duration>,
         /// Why the answer isn't the expected one; with none expected, why it isn't a success
         /// (an error status word, `iso::sw_problem`).
         mismatch: Option<String>,
@@ -201,7 +205,12 @@ pub struct ExchangeRecord {
     pub response: Option<String>,
     /// A card's status word ("9000").
     pub sw: Option<String>,
+    /// How long the card took: through a phone, the phone's measure, without the network.
     pub ms: Option<f64>,
+    /// Through a phone, the round trip, the network included; absent through a PC/SC reader,
+    /// whose `ms` is the whole time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_trip_ms: Option<f64>,
     /// Why there is no answer.
     pub error: Option<String>,
     pub expected: Option<String>,
@@ -239,6 +248,7 @@ impl ExchangeRecord {
                 reader,
                 apdu,
                 reply,
+                round_trip,
                 mismatch,
                 ..
             } => {
@@ -246,7 +256,10 @@ impl ExchangeRecord {
                 r.reader = reader.clone();
                 r.command = Some(scenario::hex_spaced(apdu));
                 match reply {
-                    Ok((resp, took)) => r.answer(*target, resp, Some(*took)),
+                    Ok((resp, took)) => {
+                        r.answer(*target, resp, Some(*took));
+                        r.round_trip_ms = round_trip.map(millis);
+                    }
                     Err(e) => r.error = Some(e.clone()),
                 }
                 r.verdict = Some(done.mark.word().into());
@@ -596,8 +609,8 @@ impl Run {
                 Outcome::Skipped(why.into())
             }
             (false, Ok(apdu)) => {
-                let (res, legs) = match (link, cmd.target) {
-                    (None, _) => (Err(card::ExchangeError::NoCard), Vec::new()),
+                let (res, legs, round_trip) = match (link, cmd.target) {
+                    (None, _) => (Err(card::ExchangeError::NoCard), Vec::new(), None),
                     (Some(link), Target::Card) => {
                         link.sent_by(Sender {
                             origin: self.origin,
@@ -611,7 +624,8 @@ impl Run {
                             settings.response_buffer,
                             settings.follow_up,
                         );
-                        (f.answer, f.legs)
+                        let round_trip = f.round_trip().filter(|_| f.answer.is_ok());
+                        (f.answer, f.legs, round_trip)
                     }
                     (Some(link), Target::Reader) => {
                         let key = cmd.reader.clone().unwrap_or_default();
@@ -628,7 +642,7 @@ impl Run {
                             .control(code, &apdu, settings.response_buffer)
                             .map(|r| (r, t.elapsed()))
                             .map_err(|e| card::exchange_error(link, e, t));
-                        (r, Vec::new())
+                        (r, Vec::new(), None)
                     }
                 };
                 // The commands GET RESPONSE or a new Le added, each with its answer.
@@ -715,6 +729,7 @@ impl Run {
                     reader: cmd.reader.clone(),
                     apdu,
                     reply,
+                    round_trip,
                     mismatch,
                     legs,
                 }

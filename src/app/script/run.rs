@@ -173,6 +173,7 @@ impl ApduStudio {
                 target,
                 apdu,
                 reply,
+                round_trip,
                 mismatch,
                 legs,
                 ..
@@ -190,14 +191,16 @@ impl ApduStudio {
                         Ok((a, d)) => (Ok(a.clone()), Some(*d)),
                         Err(e) => (Err(e.clone()), None),
                     };
-                    self.transcript.exchange_as(
+                    let id = self.transcript.exchange_as(
                         done.exchange,
                         channel,
                         apdu.clone(),
                         answer,
                         took,
                         verdict,
-                    )
+                    );
+                    self.transcript.set_round_trip(id, *round_trip);
+                    id
                 } else {
                     let whole = reply.as_ref().ok().map(|(a, _)| a.clone());
                     let err = reply.as_ref().err().cloned();

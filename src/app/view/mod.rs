@@ -387,6 +387,7 @@ mod tests {
             took: None,
             verdict: Verdict::Unchecked,
             plain: None,
+            round_trip: None,
             decoded: Vec::new(),
             via: None,
         };

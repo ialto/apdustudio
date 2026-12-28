@@ -38,8 +38,9 @@ ApduStudio sends commands (APDUs) to smart cards through PC/SC, in a session tha
 between your calls: connect to a reader, send commands, run scripts (.apdu, .js), evaluate \
 JavaScript with its API.
 
-Test cards only: the commands, the answers and what a script prints (keys included) reach \
-your model.
+Any card may be on the reader, a test card or a real one: the person answers for the cards \
+they use and for what they have you do with them. The commands, the answers and what a script \
+prints (keys included) reach your model.
 
 Reading commands go at once: SELECT, READ BINARY, READ RECORD, GET DATA, GET CHALLENGE and \
 GET RESPONSE in the ISO/IEC 7816-4 interindustry class, PC/SC's GET DATA and READ BINARY \
@@ -220,22 +221,31 @@ impl Cancel {
         let (tx, rx) = mpsc::channel::<()>();
         let me = self.clone();
         let (start, before) = (Instant::now(), self.stopped_for());
-        std::thread::spawn(move || loop {
-            let stopped = me.stopped_for().saturating_sub(before);
+        std::thread::spawn(move || me.watch(&rx, limit, start, before));
+        Watchdog(Some(tx))
+    }
+
+    /// The watchdog's thread: waits for `limit` from `start`, or for the watchdog's end (`rx`).
+    /// `before` is how long the clock had been stopped at `start`.
+    fn watch(&self, rx: &mpsc::Receiver<()>, limit: Duration, start: Instant, before: Duration) {
+        loop {
+            let stopped = self.stopped_for().saturating_sub(before);
             let used = start.elapsed().saturating_sub(stopped);
-            let wait = if me.paused() {
+            let wait = if self.paused() {
                 PAUSED_POLL
-            } else if used >= limit {
-                me.time_out();
-                return;
             } else {
-                limit - used
+                limit.saturating_sub(used)
             };
+            // The watchdog's end counts first: a loaded machine can run this thread past the limit
+            // of a call that ended in time.
             if !matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Timeout)) {
                 return;
             }
-        });
-        Watchdog(Some(tx))
+            if wait.is_zero() {
+                self.time_out();
+                return;
+            }
+        }
     }
 
     /// Stops the call as its time limit does (`after`).
