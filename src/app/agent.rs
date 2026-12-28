@@ -153,6 +153,29 @@ pub(super) struct Approval {
     _paused: Option<crate::mcp::Pause>,
 }
 
+/// What a CCID escape command is, for the person who allows them for the session: the help
+/// and the README say it in the same words.
+pub(super) const ESCAPE_RISK: &str = "CCID escape commands are the reader maker's own: they can \
+change the reader's settings and, on some readers, reach the card too, and ApduStudio can't \
+tell what they do.";
+
+/// What a command to the reader with a control code of the agent's choice may do, said where
+/// the approval warns of a card command's.
+pub(super) const CODE_RISK: &str = "A control code of the agent's choice reaches what the \
+reader's driver gives under it: on some drivers, the card's power, or a PIN typed on the \
+reader's keypad (PC/SC part 10). ApduStudio can't tell what it does.";
+
+/// A command's kind, as the approval and its notes name it: a command to the reader with a
+/// control code of the agent's choice says the code, and who chose it. (A `.apdu` script's
+/// `reader:` line takes no code: only a JavaScript `control(command, code)` or `send`'s `code`
+/// gives one.)
+pub(super) fn command_kind(c: &Outgoing) -> String {
+    match (c.target, c.code) {
+        (Target::Reader, Some(code)) => guard::chosen_code(code),
+        _ => guard::kind(c.target, &c.apdu),
+    }
+}
+
 /// What "for the session" would allow, and the words that say so.
 pub(super) struct ForSession {
     /// The bytes a command starts with to be allowed: its CLA and INS; for PC/SC's `FF C2`,
@@ -167,7 +190,8 @@ pub(super) struct ForSession {
 }
 
 impl Approval {
-    /// What "for the session" would allow: one card command's kind (`ForSession`).
+    /// What "for the session" would allow: one card command's kind, or every CCID escape
+    /// command to the reader (`ForSession`).
     pub(super) fn for_session(&self) -> Option<ForSession> {
         if self.script.is_some() {
             return None;
@@ -175,6 +199,24 @@ impl Approval {
         let [c] = &self.commands[..] else {
             return None;
         };
+        if self.escape() {
+            // A phone refuses them before anyone is asked; a reader without a name can't be
+            // told from another.
+            if self.phone || self.to.reader.is_empty() {
+                return None;
+            }
+            return Some(ForSession {
+                key: Vec::new(),
+                name: "CCID escape commands".into(),
+                button: "Allow CCID escape commands for the session".into(),
+                tip: format!(
+                    "Every CCID escape command from any agent goes to this reader without asking \
+                     until ApduStudio closes, whatever it carries, and whatever card the reader \
+                     holds; a reader of another name asks again, and so does a command with \
+                     another control code. {ESCAPE_RISK}"
+                ),
+            });
+        }
         if c.target != Target::Card || c.apdu.len() < 2 {
             return None;
         }
@@ -213,6 +255,15 @@ impl Approval {
         })
     }
 
+    /// One CCID escape command, not a script's, with the escape code the reader lists: what
+    /// "for the session" allows is the reader's, not a card's. A command to the reader with a
+    /// control code of the agent's choice isn't one: it reaches what the driver gives under that
+    /// code, and asks each time.
+    fn escape(&self) -> bool {
+        self.script.is_none()
+            && matches!(&self.commands[..], [c] if c.target == Target::Reader && c.code.is_none())
+    }
+
     /// Where a script runs, for the dialog: " on the card in ACS ACR122U 0".
     pub(super) fn on_card(&self) -> String {
         match (self.to.reader.is_empty(), self.phone) {
@@ -243,6 +294,9 @@ impl Approval {
     fn what(&self) -> String {
         match (&self.script, &self.commands[..]) {
             (Some(p), _) => format!("the run of {}", p.display()),
+            (None, [c]) if c.target == Target::Reader => {
+                format!("{}, {}", hex_spaced(&c.apdu), command_kind(c))
+            }
             (None, [c]) => format!(
                 "{}, {}",
                 hex_spaced(&c.apdu),
@@ -307,6 +361,9 @@ pub(super) struct AgentState {
     /// The card commands the person allowed for the session, each for a reader and its card:
     /// another reader, or another card, asks again.
     approved: Vec<Allowed>,
+    /// The readers whose CCID escape commands the person allowed for the session, until
+    /// ApduStudio closes: the reader's, not a card's, so a change of card keeps them.
+    escapes: HashSet<String>,
     /// The exchanges the agent's calls made, by their entry in the transcript: the call that
     /// made each ("send", "run x.js") and its record, as the `exchanges` tool gives them.
     entries: HashMap<u64, (String, ExchangeRecord)>,
@@ -333,6 +390,7 @@ impl Default for AgentState {
             channel: None,
             client: None,
             approved: Vec::new(),
+            escapes: HashSet::new(),
             entries: HashMap::new(),
             ctx: None,
         }
@@ -1206,12 +1264,19 @@ impl ApduStudio {
             _paused: self.agent.current.as_ref().map(|c| c.cancel.pause()),
         };
         if let Some(s) = ap.for_session() {
-            let here = self.allowance(&ap.to, s.key);
-            if self.agent.approved.contains(&here) {
-                let _ = ap.reply.send(Ok(()));
-                return;
+            if ap.escape() {
+                if self.agent.escapes.contains(&ap.to.reader) {
+                    let _ = ap.reply.send(Ok(()));
+                    return;
+                }
+            } else {
+                let here = self.allowance(&ap.to, s.key);
+                if self.agent.approved.contains(&here) {
+                    let _ = ap.reply.send(Ok(()));
+                    return;
+                }
+                ap.allowance = Some(here);
             }
-            ap.allowance = Some(here);
         }
         // In front of About and Phones, which hold no call: the person sees the approval at once.
         let at = self
@@ -1307,7 +1372,7 @@ impl ApduStudio {
     }
 
     /// The person's answer: `ok` sends (or runs), `session` allows the command's CLA and INS
-    /// for the rest of the session.
+    /// to that card for the rest of the session, or every CCID escape command to that reader.
     pub(super) fn agent_answered(&mut self, ap: Approval, ok: bool, session: bool) {
         if !ok {
             let what = ap.what();
@@ -1345,7 +1410,17 @@ impl ApduStudio {
                 ),
             );
         }
-        if session {
+        if session && ap.escape() && ap.for_session().is_some() {
+            self.agent.escapes.insert(ap.to.reader.clone());
+            self.transcript.note(
+                Level::Info,
+                format!(
+                    "Agents may send CCID escape commands to {} until ApduStudio closes, \
+                     whatever card it holds.",
+                    ap.to.reader
+                ),
+            );
+        } else if session {
             if let (Some(s), Some(asked)) = (ap.for_session(), ap.allowance.clone()) {
                 let on = if ap.phone { "on" } else { "in" };
                 // The card there now: on a phone, another laid while the approval showed has

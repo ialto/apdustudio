@@ -813,7 +813,12 @@ a PIN or authenticates, of a proprietary class, a CCID escape command) waits for
 answer in the window, which names the reader the command goes to: **Send**, **Allow ... for the
 session** (that CLA and INS, and the P1 and P2 that tell PC/SC's `FF C2` commands apart, to that
 card in that reader, until ApduStudio closes, the connection ends or the card is taken out), or
-**Refuse**. The
+**Refuse**. For a CCID escape command, **Allow CCID escape commands for the session** lets every
+escape command from any agent go to that reader until ApduStudio closes, whatever card it holds;
+a reader of another name asks again, and a command to the reader with a control code of the
+agent's choice asks each time, its code shown. CCID escape commands are the reader maker's own:
+they can change the reader's settings and, on some readers, reach the card too, and ApduStudio
+can't tell what they do. The
 approval shows each command whole, as the card would get it, with nothing on hover only; a
 transparent exchange's, each frame it carries, and its data whole when they don't all read as
 BER-TLV objects. Allowed for the session, a transparent exchange lets any frame go, one that

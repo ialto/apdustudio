@@ -179,7 +179,7 @@ A `Reader` has:
 | Member | Does |
 |---|---|
 | `send(command, options?)` | Sends a command to the card, and returns its `Response` |
-| `control(command, code?)`, `control(command, options?)` | Sends a CCID escape command to the reader, and returns its `Response`. The control code is the one the reader lists (`FEATURE_CCID_ESC_COMMAND`), else the system's `IOCTL_CCID_ESCAPE`, as the window's **CCID escape** uses; `code`, or `options.code`, gives another: `control("FF 00", controlCode(3400))`. `options` takes `step` and `expect` too |
+| `control(command, code?)`, `control(command, options?)` | Sends a CCID escape command to the reader, and returns its `Response`. The control code is the one the reader lists (`FEATURE_CCID_ESC_COMMAND`), else the system's `IOCTL_CCID_ESCAPE`, as the window's **CCID escape** uses; `code`, or `options.code`, gives another: `control("FF 00", controlCode(3400))`. `options` takes `step` and `expect` too. Run by an agent in the window, a command with a `code` of its own asks the person each time, its code shown, even once they allowed the reader's escape commands for the session |
 | `atr` | The card's ATR |
 | `name` | The reader's name |
 | `contactless` | What the reader told of the card as it found it: a phone's reader tells it, a PC/SC reader doesn't (`null`). See [Contactless cards](#contactless-cards) |
@@ -737,7 +737,9 @@ const records = await import("mycards/records.js")
 - Enter evaluates; Shift+Enter starts a new line; ↑ and ↓ go through the entries.
 - The functions of `apdustudio`, `apdustudio/crypto` and `apdustudio/ui` are globals, and the
   modules too, by name: `crypto`, `decode`, `ui`, `fs` (`decode.atr(...)`, `fs.readText(...)`).
-  `import(...)` loads a library or a file, from the library folders or the open script's folder.
+  `import(...)` loads a library or a file, from the library folders or the open script's folder;
+  with no script open, from the folder ApduStudio was started from, read-only or not (your home
+  folder when that is `/`, as from Finder). An agent's `eval` starts from the same.
 - The entry, its value and its `console` lines show in the exchanges, between the commands it
   sent; the log has them too. An error shows with its place.
 - Variables and functions last from one entry to the next; `await` works at the top level.

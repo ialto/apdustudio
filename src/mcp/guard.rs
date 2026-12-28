@@ -152,6 +152,22 @@ pub fn name(target: Target, apdu: &[u8]) -> String {
     }
 }
 
+/// A command's name, as `name` gives it, with the control code a command to the reader was
+/// given (`code`): a code of the agent's choice says the code, and who chose it, since it isn't
+/// necessarily the reader's escape code.
+pub fn name_with_code(target: Target, apdu: &[u8], code: Option<u32>) -> String {
+    match (target, code) {
+        (Target::Reader, Some(code)) => chosen_code(code),
+        _ => name(target, apdu),
+    }
+}
+
+/// A command to the reader with a control code of the agent's choice, as the approval and the
+/// refusals name it.
+pub fn chosen_code(code: u32) -> String {
+    format!("a command to the reader with the control code {code:#010X} (chosen by the agent)")
+}
+
 /// The most bytes of a frame a name shows.
 const FRAME_SHOWN: usize = 12;
 

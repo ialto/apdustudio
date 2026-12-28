@@ -395,6 +395,21 @@ mod tests {
         assert_eq!(found, vec!["CCID escape"]);
     }
 
+    /// The risk of allowing CCID escape commands for the session is said as the approval's
+    /// tooltip says it.
+    #[test]
+    fn the_help_says_the_risk_of_escape_commands_as_the_approval_does() {
+        let agents = TOPICS
+            .iter()
+            .find(|t| t.text().contains("Allow for the session"))
+            .expect("the agents' topic");
+        assert!(
+            agents.text().contains(crate::app::agent::ESCAPE_RISK),
+            "{}",
+            agents.text()
+        );
+    }
+
     /// The numbers the help gives are the program's: one changed there must change here.
     #[test]
     fn the_numbers_are_the_program_s() {

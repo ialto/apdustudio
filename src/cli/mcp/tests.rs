@@ -107,6 +107,17 @@ fn the_session_keeps_its_connection_and_sends_reading_commands_only() {
         json!({ "command": "01 02", "to": "reader" }),
     );
     assert!(r.text.contains("a CCID escape command"), "{}", r.text);
+    // One with a control code of the agent's choice is named by its code.
+    let coded = json!({ "command": "01 02", "to": "reader", "code": 0x1234_5678 });
+    let r = call(&mut s, "send", coded);
+    assert!(
+        r.text.contains(
+            "didn't send 01 02, a command to the reader with the control code 0x12345678 (chosen \
+             by the agent): it isn't a reading command."
+        ),
+        "{}",
+        r.text
+    );
     assert_eq!(transmits(&f).len(), 2);
 
     // Mistakes say what is wrong.

@@ -270,7 +270,7 @@ fn escape_refused(cmd: &Outgoing, to: Option<&Destination>) -> Result<(), String
             Some(why) => Err(format!(
                 "ApduStudio didn't send {}, {}, to {}: {why}",
                 hex(&cmd.apdu),
-                guard::name(cmd.target, &cmd.apdu),
+                guard::name_with_code(cmd.target, &cmd.apdu, cmd.code),
                 d.reader
             )),
             None => Ok(()),
@@ -619,7 +619,7 @@ impl Local {
                      ApduStudio's window, an agent sends reading commands only; in the window, \
                      the person approves the others. ({options}.)",
                     hex(&cmd.apdu),
-                    guard::name(cmd.target, &cmd.apdu),
+                    guard::name_with_code(cmd.target, &cmd.apdu, cmd.code),
                     untrusted_note(reading, cmd),
                 ))
             }

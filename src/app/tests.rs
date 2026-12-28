@@ -7077,6 +7077,180 @@ fn an_agent_s_escape_to_a_phone_is_refused_without_asking() {
     assert!(a.dialogs.is_empty(), "nothing asked");
 }
 
+/// An agent's CCID escape command allowed for the session: every escape command to that reader
+/// goes without asking until ApduStudio closes, whatever its bytes, a script's too, and after a
+/// change of card, which ends what was allowed for the card. Another reader asks again, and so
+/// does a card command. The third button and its tooltip say so, and the risk.
+#[test]
+fn escape_commands_allowed_for_the_session_are_the_reader_s_until_apdustudio_closes() {
+    use serde_json::json;
+    const OTHER: &str = "Other Reader 1";
+    const VERIFY: &str = "00 20 00 80 04 31 32 33 34";
+    let f = FakeSystem::with_card(READER, &ATR);
+    f.add_reader(OTHER, &[0x3B, 0x00]);
+    f.answer(&SELECT_DEMO, &[0x90, 0x00]);
+    for data in [
+        &[0x01, 0x02][..],
+        &[0x05, 0x06, 0x07],
+        &[0x0A, 0x0B],
+        &[0x09],
+    ] {
+        f.answer_control(card::IOCTL_CCID_ESCAPE, data, &[0x00]);
+    }
+    let sent = |data: &[u8]| {
+        f.sent()
+            .iter()
+            .filter(|s| matches!(s, Sent::Control(_, d) if d == data))
+            .count()
+    };
+    let mut a = connected(&f);
+    let r = agent(&mut a, "connect", json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", json!({ "command": "01 02", "to": "reader" }));
+    let ap = asked_approval(&mut a);
+    let s = ap.for_session().expect("for the session");
+    assert_eq!(s.button, "Allow CCID escape commands for the session");
+    assert!(s.tip.contains("from any agent"), "{}", s.tip);
+    assert!(
+        s.tip.contains("a reader of another name asks again"),
+        "{}",
+        s.tip
+    );
+    assert!(s.tip.contains("another control code"), "{}", s.tip);
+    assert!(s.tip.ends_with(super::agent::ESCAPE_RISK), "{}", s.tip);
+    a.agent_answered(ap, true, true);
+    assert!(!agent_reply(&mut a, &rx).error);
+    assert_eq!(sent(&[0x01, 0x02]), 1);
+    let infos = a.transcript.notes(Level::Info);
+    assert!(
+        infos.iter().any(|m| m
+            == &format!(
+                "Agents may send CCID escape commands to {READER} until ApduStudio closes, \
+                 whatever card it holds."
+            )),
+        "{infos:?}"
+    );
+    // Another escape command, then a script's: they go.
+    let r = agent(
+        &mut a,
+        "send",
+        json!({ "command": "05 06 07", "to": "reader" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    let r = agent(
+        &mut a,
+        "eval",
+        json!({ "code": "reader().control('0A 0B').data.length" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(a.dialogs.is_empty(), "nothing asked");
+    assert_eq!((sent(&[0x05, 0x06, 0x07]), sent(&[0x0A, 0x0B])), (1, 1));
+    // A command to the reader with a control code of the agent's choice isn't an escape
+    // command: it asks each time, from send, eval or a .js script run, and nothing goes while
+    // it asks. The approval shows the code and who chose it, with no third button and its own
+    // warning.
+    let coded = json!({ "command": "0C 0D", "to": "reader", "code": 0x1234_5678 });
+    let rx = a.agent_test_call("send", coded);
+    let ap = asked_approval(&mut a);
+    assert_eq!(sent(&[0x0C, 0x0D]), 0, "nothing goes while it asks");
+    assert!(ap.for_session().is_none(), "no third button");
+    let kind = "a command to the reader with the control code 0x12345678 (chosen by the agent)";
+    assert_eq!(super::agent::command_kind(&ap.commands[0]), kind);
+    assert_eq!(
+        dialogs::approval_risks(&ap.commands),
+        [super::agent::CODE_RISK]
+    );
+    a.dialogs.push_front(dialogs::Dialog::Agent(ap));
+    let shown = draw(&mut a, false, 2);
+    assert!(shown.contains(kind), "{shown}");
+    assert!(shown.contains(super::agent::CODE_RISK), "{shown}");
+    assert!(!shown.contains("for the session"), "{shown}");
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, false, false);
+    let r = agent_reply(&mut a, &rx);
+    assert!(r.text.contains(&format!("0C 0D, {kind}")), "{}", r.text);
+    let refusals = messages(&a);
+    assert!(
+        refusals
+            .last()
+            .is_some_and(|m| m.ends_with(&format!("0C 0D, {kind}"))),
+        "{refusals:?}"
+    );
+    let code = "reader().control('0C 0D', 0x12345678)";
+    let rx = a.agent_test_call("eval", json!({ "code": code }));
+    let ap = asked_approval(&mut a);
+    assert_eq!(ap.commands[0].code, Some(0x1234_5678));
+    assert!(ap.for_session().is_none(), "no third button");
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+    let p = js_script(
+        "agent-control-code",
+        r#"
+import { reader } from "apdustudio";
+export default function () {
+  reader().control("0C 0D", 0x12345678);
+}
+"#,
+    );
+    let rx = a.agent_test_call("run", json!({ "script": p.to_string_lossy() }));
+    let ap = asked_approval(&mut a);
+    assert_eq!(sent(&[0x0C, 0x0D]), 0, "nothing goes while it asks");
+    assert_eq!(super::agent::command_kind(&ap.commands[0]), kind);
+    assert!(ap.for_session().is_none(), "no third button");
+    a.agent_answered(ap, false, false);
+    agent_reply(&mut a, &rx);
+    assert_eq!(sent(&[0x0C, 0x0D]), 0, "nothing sent");
+    // A card command asks: allowed for the session, for this card.
+    let rx = a.agent_test_call("send", json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, true, true);
+    assert!(!agent_reply(&mut a, &rx).error);
+    // Another reader asks again, with the escape command's warning; Send there holds for that
+    // command only: the script's next asks.
+    let r = agent(&mut a, "connect", json!({ "reader": OTHER }));
+    assert!(!r.error, "{}", r.text);
+    let rx = a.agent_test_call("send", json!({ "command": "01 02", "to": "reader" }));
+    let ap = asked_approval(&mut a);
+    assert_eq!(ap.to.reader, OTHER);
+    assert_eq!(
+        dialogs::approval_risks(&ap.commands),
+        [super::agent::ESCAPE_RISK]
+    );
+    a.agent_answered(ap, true, false);
+    assert!(!agent_reply(&mut a, &rx).error);
+    let code = "reader().control('0A 0B')";
+    let rx = a.agent_test_call("eval", json!({ "code": code }));
+    let ap = asked_approval(&mut a);
+    assert_eq!(ap.to.reader, OTHER, "a script's asks too");
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+    assert_eq!(
+        (sent(&[0x01, 0x02]), sent(&[0x0A, 0x0B])),
+        (2, 1),
+        "the one sent, and nothing more"
+    );
+    // Another card: the person's Run connects to it, which ends what was allowed for the card
+    // before, not the reader's escape commands.
+    f.set_card(None);
+    f.set_card(Some(FakeCard {
+        atr: ATR.to_vec(),
+        protocol: Protocol::T1,
+    }));
+    select_demo_script(&mut a, 1);
+    run_to_end(&mut a);
+    assert_eq!(a.status, "Run finished: 1 passed, 0 failed.");
+    let r = agent(&mut a, "connect", json!({ "reader": READER }));
+    assert!(!r.error, "{}", r.text);
+    let r = agent(&mut a, "send", json!({ "command": "09", "to": "reader" }));
+    assert!(!r.error, "{}", r.text);
+    assert!(a.dialogs.is_empty(), "nothing asked");
+    assert_eq!(sent(&[0x09]), 1);
+    let rx = a.agent_test_call("send", json!({ "command": VERIFY }));
+    let ap = asked_approval(&mut a);
+    a.agent_answered(ap, false, false);
+    assert!(agent_reply(&mut a, &rx).error);
+}
+
 // ------------------------------------------------------- cards that come and go, Disconnect
 
 /// The demo's readers and its phone, connected to the phone, with the phone to lift its card.

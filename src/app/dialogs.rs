@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use super::agent::Approval;
+use super::agent::{command_kind, Approval, CODE_RISK, ESCAPE_RISK};
 use super::phones::PairAsk;
 use super::widgets::{app_icon, centred_beside, ialto_credit, Palette};
 use super::{build_label, version_line, ApduStudio, APP_NAME, APP_VERSION};
@@ -326,13 +326,9 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
                     });
             });
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "A command that writes, verifies a PIN or authenticates can change the card: a \
-                 wrong PIN or key counts against the card's tries, and can block it.",
-            )
-            .color(p.weak),
-        );
+        for risk in approval_risks(&ap.commands) {
+            ui.label(RichText::new(risk).color(p.weak));
+        }
         if !ap.declared.is_empty() {
             ui.add_space(6.0);
             for d in &ap.declared {
@@ -381,6 +377,27 @@ fn agent_ui(ctx: &egui::Context, ap: &mut Approval, a: &mut Answer) {
     });
 }
 
+/// What the approval warns of, below its commands: a card command's risk, an escape command's,
+/// a command's with a control code of the agent's choice, for each kind it holds.
+pub(super) fn approval_risks(commands: &[crate::js::host::Outgoing]) -> Vec<&'static str> {
+    use crate::scenario::Target;
+    let any = |f: &dyn Fn(&crate::js::host::Outgoing) -> bool| commands.iter().any(f);
+    let mut risks = Vec::new();
+    if any(&|c| c.target == Target::Card) {
+        risks.push(
+            "A command that writes, verifies a PIN or authenticates can change the card: a wrong \
+             PIN or key counts against the card's tries, and can block it.",
+        );
+    }
+    if any(&|c| c.target == Target::Reader && c.code.is_none()) {
+        risks.push(ESCAPE_RISK);
+    }
+    if any(&|c| c.target == Target::Reader && c.code.is_some()) {
+        risks.push(CODE_RISK);
+    }
+    risks
+}
+
 /// The height an agent's approval takes beside its list of commands: its title, words,
 /// warning and buttons.
 const APPROVAL_AROUND: f32 = 300.0;
@@ -394,7 +411,7 @@ const APPROVAL_BYTES: usize = 16;
 /// transparent exchange adds each frame the card would get, as it is, and its data when they
 /// don't all read as BER-TLV objects, which a reader may still send something of.
 fn command_rows(ui: &mut Ui, c: &crate::js::host::Outgoing) {
-    bytes_rows(ui, guard::kind(c.target, &c.apdu), &c.apdu);
+    bytes_rows(ui, command_kind(c), &c.apdu);
     let Some(f) = guard::frames(c.target, &c.apdu) else {
         return;
     };

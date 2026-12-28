@@ -58,7 +58,8 @@ a disk image.
   disk image, `ApduStudio-macos-arm64.dmg`: drag it to Applications, and it starts from Finder or
   the Dock without opening a terminal. It isn't signed with an Apple Developer ID nor notarized,
   so macOS asks once before its first start: the README's Download section says how to allow it.
-  Started from Finder, its log and its JavaScript console use your home folder.
+  Started from Finder, its log and its JavaScript console use your home folder; started from a
+  terminal, the folder it was started from, where the log goes home only if it can't write.
   `apdustudio-cli` and the examples stay in `ApduStudio-macos-arm64.tar.gz`, as before.
 - **Attested releases.** Each file of a release has a build provenance attestation, which says
   the Release workflow built it, from which tag and commit:
@@ -75,6 +76,10 @@ a disk image.
   connected again. The approval names the reader. An `FF C2` command is allowed by its P1 and P2
   too, so MANAGE SESSION, INCREMENT / DECREMENT VALUE and the transparent exchange are each asked
   on their own; the approval of a transparent exchange shows each frame the card would get.
+- An agent's CCID escape command can be allowed for the session too, where the window asked for
+  each: **Allow CCID escape commands for the session** lets every escape command go to that
+  reader until ApduStudio closes, whatever card it holds. A reader of another name asks again,
+  and a command with a control code of the agent's choice asks each time, its code shown.
 - The exchanges show the local time of day (`11:13:05.123`), where they showed the time since the
   window opened, with a line for each new day, in the list and in what Copy and Save... write.
 - Readers' state, Card state and Reader info are one line each in the exchanges; the detail shows

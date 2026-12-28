@@ -115,6 +115,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
             List(&[
                 "Enter evaluates; Shift+Enter starts a new line; Up and Down go through the entries.",
                 "The functions of apdustudio, apdustudio/crypto and apdustudio/ui are at hand (reader, bytes, hex, tlv, apdu, expect, aes, rsa, ec, prompt...), and the modules by name: crypto, decode, ui, fs.",
+                "import() and relative paths start from the open script's folder; with none open, from the folder ApduStudio was started from, read-only or not (your home folder when that is /, as from Finder).",
                 "The entry, its value and its console lines show in the exchanges, between the commands it sent, and in the log.",
                 "Variables last from one entry to the next; Reset starts a new console. await works at the top level.",
                 "Esc stops an entry. Its questions and file permissions are asked as a script's.",
@@ -447,8 +448,12 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                (one that writes, verifies a PIN or authenticates, of a proprietary class, a \
                CCID escape) waits for your answer, which names the reader: Send, Allow for the \
                session (its CLA and INS, P1 and P2 too for PC/SC's FF C2, to that card in that \
-               reader, until ApduStudio closes, the connection ends or the card is taken out), \
-               or Refuse. The \
+               reader, until ApduStudio closes, the connection ends or the card is taken out; \
+               for a CCID escape, every escape command to that reader until ApduStudio closes, \
+               whatever card it holds, but not one with a control code of the agent's choice, \
+               which asks each time), or Refuse. CCID escape commands are the reader maker's \
+               own: they can change the reader's settings and, on some readers, reach the card \
+               too, and ApduStudio can't tell what they do. The \
                approval shows each command whole, and each frame of a transparent exchange: \
                allowed for the session, a transparent exchange lets any frame go. A .apdu \
                script is asked once, before it runs. The time you take to answer doesn't count \

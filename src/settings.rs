@@ -184,21 +184,31 @@ pub fn default_path() -> Option<PathBuf> {
 /// start a program); then the home folder, which Finder and file managers show at once. A folder
 /// that can't be written in stays: a console mostly reads there (a library, a share).
 pub fn start_folder() -> PathBuf {
-    folder_from_start(&|_| true)
+    from_start(console_folder_in)
 }
 
 /// The folder of the log outside Windows: `start_folder`, unless it can't be written in; then
 /// the home folder. Not `~/Documents`: macOS asks the person before an application writes there.
 pub fn log_folder() -> PathBuf {
-    folder_from_start(&writable)
+    from_start(log_folder_in)
 }
 
-fn folder_from_start(writable: &dyn Fn(&Path) -> bool) -> PathBuf {
+/// `start_folder`'s rule: no file is made to try the folder.
+fn console_folder_in(cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    start_folder_in(cwd, home, &|_| true)
+}
+
+/// `log_folder`'s rule: a file is made and removed to try the folder (`writable`).
+fn log_folder_in(cwd: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    start_folder_in(cwd, home, &writable)
+}
+
+fn from_start(rule: fn(Option<&Path>, Option<&Path>) -> Option<PathBuf>) -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let cwd = std::env::current_dir().ok();
-    start_folder_in(cwd.as_deref(), home.as_deref(), writable).unwrap_or_else(|| PathBuf::from("."))
+    rule(cwd.as_deref(), home.as_deref()).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// `start_folder`'s and `log_folder`'s rule: `cwd` unless it is a root or `writable` says no,
@@ -604,6 +614,35 @@ pub mod tests {
             .join(format!(".apdustudio-{}.tmp", std::process::id()))
             .exists());
         assert!(!writable(&dir.join("apdustudio-no-such-folder")));
+    }
+
+    /// A console started in a folder it can't write in keeps it, to read its scripts there, and
+    /// makes no file to find out; the log, which must write, goes to the home folder. A folder
+    /// that isn't there stands for one that can't be written in: no file can be made in it.
+    #[test]
+    fn a_console_keeps_a_folder_it_can_t_write_in_and_the_log_leaves_it() {
+        let home = std::env::temp_dir();
+        let locked = home.join(format!("apdustudio-locked-{}", std::process::id()));
+        assert!(!locked.exists());
+        assert!(!writable(&locked));
+        assert_eq!(
+            console_folder_in(Some(&locked), Some(&home)),
+            Some(locked.clone())
+        );
+        assert_eq!(
+            log_folder_in(Some(&locked), Some(&home)),
+            Some(home.clone())
+        );
+        // A folder it can write in, for both; the log's try leaves nothing behind.
+        let open = home.join(format!("apdustudio-open-{}", std::process::id()));
+        std::fs::create_dir_all(&open).unwrap();
+        assert_eq!(
+            console_folder_in(Some(&open), Some(&home)),
+            Some(open.clone())
+        );
+        assert_eq!(log_folder_in(Some(&open), Some(&home)), Some(open.clone()));
+        assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0, "no file left");
+        std::fs::remove_dir(&open).unwrap();
     }
 
     /// A file path of its own in the system's temporary folder, for one test.
