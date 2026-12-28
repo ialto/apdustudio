@@ -137,11 +137,15 @@ outside this check.
 After a version changes in `gradle/libs.versions.toml` or in the wrapper (with the
 `distributionSha256Sum` that services.gradle.org publishes beside the zip), write the list
 again from `android/`, online, with every task the checks run. Gradle keeps the sums of
-versions no longer used: delete the list first, so that they go.
+versions no longer used: delete the list first, so that they go. Give it an empty folder for its
+cache, deleted afterwards: it lists only the files it reads, and a cache in use has some, such as
+the POM of a library's parent, that it doesn't read again. The list then lacks them, the build
+passes on this machine, and it fails on a new one, as the release workflow's always is.
 
 ```sh
 rm gradle/verification-metadata.xml
-./gradlew --write-verification-metadata sha256 :app:testDebugUnitTest :app:assembleDebug \
+export GRADLE_USER_HOME="$(mktemp -d)"   # about 1 GB; unset it and delete the folder at the end
+./gradlew --no-daemon --write-verification-metadata sha256 :app:testDebugUnitTest :app:assembleDebug \
   :app:assembleRelease :app:lintDebug :app:checkReleaseLogs :app:bundleRelease :app:lintRelease
 ```
 
