@@ -23,7 +23,7 @@ comes before its release, and every build after the one before it, as Google Pla
 `.github/scripts/android-version.py` computes them, and runs its examples with no argument.
 A build from Android Studio or `./gradlew` without a tag is version 0.1.0, code 1.
 
-Test builds go to the internal and closed tests; releases go to production.
+Test builds go to the internal and closed tests; releases go to the open test, then to production.
 
 ## The first release
 
@@ -66,9 +66,10 @@ with it, in this order:
    Play and the PC's release candidate are tried together, while a fault of the phone link can
    still be fixed on both sides.
 3. **ApduStudio 1.5.0**, then the site, which publishes the privacy policy at `/privacy/`.
-4. **Production.** The privacy policy's address and the data safety form in the console, the
-   listing with fastlane, then the tag `android-v1.0.0`, whose bundle goes from the internal test
-   to production, sent to Google for review.
+4. **Open test.** The privacy policy's address and the data safety form in the console, the
+   listing, then the tag `android-v1.0.0`, whose bundle goes to the open test, sent to Google for
+   review: anyone can then join the test and install the app from Google Play.
+5. **Production.** The same bundle, promoted from the open test once people have used it.
 
 ## Once
 
@@ -252,8 +253,9 @@ The console's dashboard says which applies.
    traces: the App bundle explorer lists it as the deobfuscation file. If it doesn't, upload the
    mapping of the run's artifact there.
 4. **The listing,** when it changed: the Android listing workflow (below).
-5. **Production,** once the build is tried: in the console, promote the internal test's release to
-   production, and send it for review.
+5. **The open test, then production,** once the build is tried: in the console, promote the
+   internal test's release to the open test, later the open test's to production, and send each for
+   review.
 
 By hand, as for the first bundle or if the last job fails: download the run's artifact
 `ApduStudio-android-<version>` (Actions, Android release, the run, Artifacts), not

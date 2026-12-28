@@ -7,7 +7,7 @@ release's notes on GitHub. The format follows
 the patch number, and a change that breaks scripts, the settings file or the command line the
 major number.
 
-## [1.5.0] - 2026-12-24
+## [1.5.0] - 2026-12-28
 
 A phone with NFC becomes a contactless reader, for smart cards and storage cards alike, and
 scripts and agents read what it found of the card. **Run** connects again when the card changed,
