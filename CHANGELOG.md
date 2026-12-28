@@ -123,7 +123,8 @@ a disk image.
 - An agent's call took the late answer of a command you had stopped waiting for. The window tells
   you your command's answer now.
 - A long answer's line hid its time and check past the pane's edge: a 256-byte answer that failed
-  its check looked passed. They stay in view now, the bytes giving way first.
+  its check looked passed. They stay in view now, with the status word at the answer's end, the
+  bytes before it giving way first.
 - A stop that came while the JavaScript console's engine was starting was forgotten, and left a
   loop running.
 - At the window's smallest size, rows ran past their panes and buttons went out of reach. Each

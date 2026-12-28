@@ -63,15 +63,22 @@ fn line_job(pieces: &[(&str, Color32)], font: &FontId) -> LayoutJob {
     job
 }
 
-/// The first `n` of `bytes` for the list, and how many there are when that isn't all.
-pub(in crate::app) fn shown_bytes(bytes: &[u8], n: usize) -> String {
-    match bytes.get(..n) {
-        Some(head) if n < bytes.len() && n > 0 => {
-            format!("{} … ({} bytes)", hex(head), bytes.len())
-        }
-        Some(_) if n < bytes.len() => format!("… ({} bytes)", bytes.len()),
-        _ => hex(bytes),
+/// `n` of `bytes` for the list, and how many there are when that isn't all: the first ones, then
+/// the last `end` of them (an answer's status word is its last two).
+pub(in crate::app) fn shown_bytes(bytes: &[u8], n: usize, end: usize) -> String {
+    if n >= bytes.len() {
+        return hex(bytes);
     }
+    let end = end.min(n);
+    let (head, tail) = (&bytes[..n - end], &bytes[bytes.len() - end..]);
+    let mut s = hex(head);
+    s.push_str(if head.is_empty() { "… " } else { " … " });
+    if !tail.is_empty() {
+        s.push_str(&hex(tail));
+        s.push(' ');
+    }
+    s.push_str(&format!("({} bytes)", bytes.len()));
+    s
 }
 
 /// `text` in `n` characters at most, its end in "…" when cut.
@@ -88,9 +95,11 @@ fn cut_to(text: &str, n: usize) -> String {
 /// `ms` and `check`, then `more` (the status word's meaning). The time and the check stay in
 /// view: the bytes give way first, to whole bytes and their count (8 at least while the meaning
 /// shows, 2 after), then the meaning, then the check's end, cut with "…" (a long answer's FAIL
-/// ran off the line, which looked passed). The detail shows it all.
+/// ran off the line, which looked passed). The last `end` bytes stay, those before them giving
+/// way: an answer's status word, which a long one's line left out. The detail shows it all.
 fn fit_line(
     bytes: &[u8],
+    end: usize,
     (ms, check, more): (&str, &str, &str),
     room: usize,
 ) -> (String, String, String) {
@@ -99,15 +108,19 @@ fn fit_line(
     let fit = |tail: usize, least: usize| {
         (least.min(most)..=most)
             .rev()
-            .find(|&n| len(&shown_bytes(bytes, n)) + tail <= room)
+            .find(|&n| len(&shown_bytes(bytes, n, end)) + tail <= room)
     };
     if let Some(n) = fit(len(ms) + len(check) + len(more), 8) {
-        return (shown_bytes(bytes, n), check.to_string(), more.to_string());
+        return (
+            shown_bytes(bytes, n, end),
+            check.to_string(),
+            more.to_string(),
+        );
     }
     if let Some(n) = fit(len(ms) + len(check), 2) {
-        return (shown_bytes(bytes, n), check.to_string(), String::new());
+        return (shown_bytes(bytes, n, end), check.to_string(), String::new());
     }
-    let shown = shown_bytes(bytes, bytes.len().min(2));
+    let shown = shown_bytes(bytes, bytes.len().min(2), end);
     let left = room.saturating_sub(len(&shown) + len(ms));
     (shown, cut_to(check, left), String::new())
 }
@@ -400,7 +413,8 @@ mod tests {
 
     /// A 256-byte answer's line was cut at the pane's edge before its count, time and FAIL, so
     /// the failed exchange looked passed. The bytes give way to them, then the meaning, then
-    /// the check's end; the line never takes more than its room.
+    /// the check's end; the line never takes more than its room. An answer's status word, its
+    /// last two bytes, stays whatever the room.
     #[test]
     fn a_long_answer_keeps_its_time_and_check_in_view() {
         let answer: Vec<u8> = (0..=255).collect();
@@ -408,10 +422,13 @@ mod tests {
         let len = |s: &str| s.chars().count();
         let line = |(b, c, m): &(String, String, String), ms: &str| format!("{b}{ms}{c}{m}");
         for room in [40, 52, 60, 80, 120, 200] {
-            let f = fit_line(&answer, ("   3 ms", fail, ""), room);
+            let f = fit_line(&answer, 2, ("   3 ms", fail, ""), room);
             let l = line(&f, "   3 ms");
             assert!(len(&l) <= room, "{room}: {l}");
-            assert!(f.0.ends_with("… (256 bytes)"), "{room}: the count, {l}");
+            assert!(
+                f.0.ends_with("… FE FF (256 bytes)"),
+                "{room}: the status word and the count, {l}"
+            );
             if room >= 70 {
                 assert_eq!(f.1, fail, "{room}: the check whole");
             } else {
@@ -422,26 +439,33 @@ mod tests {
             }
         }
         // Wide enough, the bytes take what the check leaves, whole bytes only.
-        let f = fit_line(&answer, ("   3 ms", fail, ""), 200);
-        assert_eq!(f.0, shown_bytes(&answer, 45), "45 bytes in 200 characters");
-        let f = fit_line(&answer, ("   3 ms", fail, ""), 400);
-        assert_eq!(f.0, shown_bytes(&answer, 48), "48 bytes at most");
+        let f = fit_line(&answer, 2, ("   3 ms", fail, ""), 200);
+        assert_eq!(
+            f.0,
+            shown_bytes(&answer, 45, 2),
+            "45 bytes in 200 characters"
+        );
+        let f = fit_line(&answer, 2, ("   3 ms", fail, ""), 400);
+        assert_eq!(f.0, shown_bytes(&answer, 48, 2), "48 bytes at most");
         // The meaning goes before the bytes fall under 8, and comes back with room.
         let meaning = "   · Success";
-        let f = fit_line(&answer[..20], ("   0 ms", "   ok", meaning), 50);
+        let f = fit_line(&answer[..20], 2, ("   0 ms", "   ok", meaning), 50);
         assert_eq!((f.1.as_str(), f.2.as_str()), ("   ok", ""), "{f:?}");
-        assert_eq!(f.0, "00 01 02 03 04 05 06 07 … (20 bytes)", "{f:?}");
-        let f = fit_line(&answer[..20], ("   0 ms", "   ok", meaning), 80);
+        assert_eq!(f.0, "00 01 02 03 04 05 … 12 13 (20 bytes)", "{f:?}");
+        let f = fit_line(&answer[..20], 2, ("   0 ms", "   ok", meaning), 80);
         assert_eq!(f.2, meaning);
         assert!(len(&line(&f, "   0 ms")) <= 80);
         // What fits is left whole.
-        let f = fit_line(&[0x90, 0x00], ("   0 ms", "   ok", meaning), 80);
+        let f = fit_line(&[0x90, 0x00], 2, ("   0 ms", "   ok", meaning), 80);
         assert_eq!(f, ("90 00".into(), "   ok".into(), meaning.into()));
-        // A sent line: the bytes, then the exchange's tag, whole.
-        let f = fit_line(&answer[..200], ("", "   card", ""), 60);
+        // Nothing left out, no "…": 50 bytes are 48 and their count, 48 are all there.
+        assert!(shown_bytes(&answer[..50], 48, 2).ends_with(" 2D … 30 31 (50 bytes)"));
+        assert_eq!(shown_bytes(&answer[..48], 48, 2), hex(&answer[..48]));
+        // A sent line: its first bytes, then the exchange's tag, whole.
+        let f = fit_line(&answer[..200], 0, ("", "   card", ""), 60);
         assert_eq!(f.1, "   card");
         assert!(
-            len(&f.0) + len(&f.1) <= 60 && f.0.ends_with("(200 bytes)"),
+            len(&f.0) + len(&f.1) <= 60 && f.0.ends_with("… (200 bytes)"),
             "{f:?}"
         );
     }

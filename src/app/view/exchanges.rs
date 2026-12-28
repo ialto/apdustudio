@@ -276,7 +276,7 @@ fn paint_entry(
         } => {
             let tag = format!("   {}", exchange_label(*channel, via.as_ref()));
             let room = width.saturating_sub(2);
-            let (sent_hex, tag, _) = fit_line(sent, ("", &tag, ""), room);
+            let (sent_hex, tag, _) = fit_line(sent, 0, ("", &tag, ""), room);
             row(
                 0,
                 &[
@@ -325,7 +325,7 @@ fn paint_entry(
                     .unwrap_or_default(),
                 Verdict::Failed(_) => String::new(),
             };
-            let (got, check, meaning) = fit_line(r, (&ms, &check, &meaning), room);
+            let (got, check, meaning) = fit_line(r, 2, (&ms, &check, &meaning), room);
             let meaning_color = match (verdict, iso::level_of(r)) {
                 (Verdict::Unchecked, Some(iso::SwLevel::Warning)) => p.warn,
                 (Verdict::Unchecked, Some(iso::SwLevel::Error)) => p.err,
