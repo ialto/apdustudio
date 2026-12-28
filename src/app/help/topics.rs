@@ -307,9 +307,12 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 ("Linux, macOS", "IOCTL_SMARTCARD_VENDOR_IFD_EXCHANGE, SCARD_CTL_CODE(1) = 0x42000001"),
             ]),
             P("Drivers refuse escape commands until they are allowed: with Windows' own CCID \
-               driver, the reader's EscapeCommandEnable registry value (a DWORD) must be \
-               non-zero; with pcsc-lite, ifdDriverOptions in the CCID driver's Info.plist must \
-               include 0x0001."),
+               driver, the reader's EscapeCommandEnable value (a DWORD), in its \
+               WUDFUsbccidDriver registry key under Device Parameters, must be non-zero; with \
+               pcsc-lite, ifdDriverOptions in the CCID driver's Info.plist must include 0x0001; \
+               Apple's own driver on macOS can't be set, and lets only a few through. A reader \
+               maker's driver may have its own setting. docs/system-setup.md, in ApduStudio's \
+               repository, says how to set, check and undo each."),
         ],
     },
     Topic {
@@ -466,8 +469,8 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                --dangerously-allow-all-commands (every one: the agent is told that nothing \
                stops a wrong PIN or key). Any card may be on the reader: you answer for the \
                cards you use and for what you have the agent do with them. The commands, the \
-               answers and what a script prints reach the agent's model. A phone is a reader like the others, \
-               which agents reach through this window only."),
+               answers and what a script prints reach the agent's model. A phone is a reader \
+               like the others, which agents reach through this window only."),
             H("Task prompts"),
             P("A prompt starts a task with its method. Copy one into the agent, changed as you \
                need. A client that lists a server's prompts also offers them as commands, and \

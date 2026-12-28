@@ -1370,6 +1370,35 @@ export function decode(exchange, context) {
         assert!(parse(&args("init --lib")).is_err());
     }
 
+    /// No reader: nothing on the standard output, in text or JSON, and 0, as before; the
+    /// standard error says so, what to do, and where to read more.
+    #[test]
+    fn readers_without_a_reader_says_what_to_do_on_the_standard_error() {
+        let f = FakeSystem::default();
+        for line in ["readers", "readers --json"] {
+            let (code, out, err) = cli(&f, &args(line));
+            assert_eq!((code, out.as_str()), (PASSED, ""), "{line}");
+            assert_eq!(err, format!("{}\n", run::NO_READER), "{line}");
+        }
+        assert!(run::NO_READER.contains("Set up PC/SC on your system"));
+        // With --phones, a paired phone's reader is listed, unavailable until it links, and
+        // the listening says so: no word of a missing reader.
+        let phones = crate::reader::phone::Phones::default();
+        phones.set_paired(&[crate::reader::phone::pairing::Paired {
+            device: "Pixel 6".into(),
+            fingerprint: crate::reader::phone::tls::Fingerprint([1; 32]),
+            paired: "2026-12-19".into(),
+            last_linked: String::new(),
+        }]);
+        phones.set_listening(true);
+        let open = crate::reader::phone::opener(f.opener(), phones);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run::list_readers(&open, false, &mut out, &mut err), PASSED);
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.starts_with("0  Phone Pixel 6 (NFC)  ("), "{out}");
+        assert_eq!(String::from_utf8_lossy(&err), "");
+    }
+
     #[test]
     fn readers_are_listed_with_their_card() {
         let f = FakeSystem::with_card(READER, &ATR);

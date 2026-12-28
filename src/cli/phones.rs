@@ -871,6 +871,7 @@ mod tests {
         let (code, _, err) = cli("readers --phones", Some(&path));
         assert_eq!(code, NOT_RUN);
         assert!(err.contains("no phone is paired"), "{err}");
+        assert!(!err.contains("no PC/SC reader"), "said once: {err}");
         if let Some(dir) = path.parent().and_then(Path::parent) {
             let _ = std::fs::remove_dir_all(dir);
         }

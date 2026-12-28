@@ -50,6 +50,12 @@ pub(super) fn pick_reader(readers: &[String], wanted: Option<&str>) -> Result<St
     }
 }
 
+/// What `readers` writes on the standard error when there is no reader: the list stays empty,
+/// and the exit code 0, for the scripts that read them.
+pub(super) const NO_READER: &str = "apdustudio-cli: no PC/SC reader is connected. Plug one in, \
+then run apdustudio-cli readers again. If it still isn't listed, \"Set up PC/SC on your system\" \
+says what the system may need: docs/system-setup.md in https://github.com/ialto/apdustudio.";
+
 pub(super) fn list_readers(
     open: &SystemOpener,
     as_json: bool,
@@ -75,8 +81,14 @@ pub(super) fn list_readers(
     };
     let names = match system.readers() {
         Ok(n) => n,
+        // How WinSCard and pcsc-lite say there is none, which the pcsc crate gives as an empty
+        // list.
+        Err(reader::Error::NoReadersAvailable) => Vec::new(),
         Err(e) => return failed(e),
     };
+    if names.is_empty() {
+        let _ = writeln!(err, "{NO_READER}");
+    }
     let states = system.reader_states(&names).unwrap_or_default();
     for (i, name) in names.iter().enumerate() {
         let st = states.iter().find(|s| &s.name == name);

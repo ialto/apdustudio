@@ -64,6 +64,9 @@ a disk image.
 - **Attested releases.** Each file of a release has a build provenance attestation, which says
   the Release workflow built it, from which tag and commit:
   `gh attestation verify <file> --repo ialto/apdustudio` checks it.
+- **Set up PC/SC on your system** ([docs/system-setup.md](docs/system-setup.md)): what Windows,
+  Linux and macOS may need set for escape commands to a USB reader, for the commands Windows
+  sends to a card on its own and for who may use `pcscd`, each with how to check and undo it.
 
 ### Changed
 
@@ -96,6 +99,9 @@ a disk image.
 
 ### Fixed
 
+- `apdustudio-cli readers` with no reader wrote nothing: it now says on the standard error that
+  no PC/SC reader is connected, to plug one in, and where "Set up PC/SC on your system" is. The
+  standard output, `--json`'s lines and the exit code (0) don't change.
 - **A minimized window served no agent:** a call waited, without an answer, until the window was
   opened again. The window now serves the agents, the phones and a run whether it shows or not,
   and flashes its taskbar button when it asks you something. Closed from the taskbar while

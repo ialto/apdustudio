@@ -476,9 +476,11 @@ pub fn escape_code(link: &mut dyn CardLink) -> EscapeCode {
 
 /// What to check when the reader refuses an escape command.
 pub const ESCAPE_HINT: &str = if cfg!(windows) {
-    "Windows' own CCID driver accepts escape commands only for readers whose EscapeCommandEnable registry value (a DWORD) is non-zero; a reader maker's driver may have its own setting."
+    "Windows' own CCID driver accepts escape commands only for readers whose EscapeCommandEnable value (a DWORD), in the reader's WUDFUsbccidDriver registry key, is non-zero; a reader maker's driver may have its own setting."
+} else if cfg!(target_os = "macos") {
+    "Apple's own CCID driver accepts only the few escape commands it lets through by itself, and can't be set to accept others; a reader maker's driver may have its own setting."
 } else {
-    "pcsc-lite's CCID driver accepts escape commands only when ifdDriverOptions in its Info.plist has DRIVER_OPTION_CCID_EXCHANGE_AUTHORIZED (0x0001)."
+    "pcsc-lite's CCID driver accepts escape commands only when ifdDriverOptions in its Info.plist has DRIVER_OPTION_CCID_EXCHANGE_AUTHORIZED (0x0001); a reader maker's driver may have its own setting."
 };
 /// Most readers listed. The reader states are read in batches (`reader::STATUS_BATCH`), so
 /// this only bounds the list.

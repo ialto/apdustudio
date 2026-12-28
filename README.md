@@ -25,7 +25,8 @@ With your reader and a card:
    ./apdustudio-cli readers
    ```
 
-   Each reader is listed, with the card in it and the card's ATR.
+   Each reader is listed, with the card in it and the card's ATR. If yours isn't, see what the
+   system may need in [Set up PC/SC on your system](docs/system-setup.md).
 3. Start the window (`./ApduStudio`, or ApduStudio in Applications on macOS), choose the reader
    and press **Connect**. Click the Connected note in the exchanges: the card's ATR is decoded
    byte by byte. For a contactless card, **Card info** gives its UID, beside the ATR.
@@ -119,10 +120,12 @@ before the first start:
   | openSUSE | `sudo zypper install pcsc-lite pcsc-ccid Mesa-libGL1 Mesa-libEGL1 Mesa-dri libxkbcommon-x11-0 libXcursor1 libXrandr2 libXi6` |
   | Arch | `sudo pacman -S pcsclite ccid mesa libxkbcommon-x11 libxcursor libxrandr libxi` |
 
-  Then start the service: `sudo systemctl enable --now pcscd.socket`. Every build made on GitHub is started on
-  AlmaLinux 8 and 9, Fedora, Debian 12 and 13, Ubuntu 20.04 to 26.04, openSUSE Leap and Arch,
-  each with only the libraries of this list (not `pcscd`: the test uses the demo reader), under
-  X11. Wayland, which needs `libEGL`, isn't tested yet.
+  Then start the service: `sudo systemctl enable --now pcscd.socket`. A user who still finds no
+  reader may need a polkit rule:
+  [who may use pcscd](docs/system-setup.md#who-may-use-pcscd-on-linux). Every build made on
+  GitHub is started on AlmaLinux 8 and 9, Fedora, Debian 12 and 13, Ubuntu 20.04 to 26.04,
+  openSUSE Leap and Arch, each with only the libraries of this list (not `pcscd`: the test uses
+  the demo reader), under X11. Wayland, which needs `libEGL`, isn't tested yet.
 
 The window's title shows the version; **About...** (in the help, F1) also shows the build: the
 commit for an executable built by CI (`APDU_STUDIO_COMMIT`), "local build" otherwise. It names
@@ -140,8 +143,8 @@ cargo build --release
 target/release/ApduStudio [options] [script.apdu]     # target\release\ApduStudio.exe on Windows
 ```
 
-The release build is two executables with no installer (on Windows, about 10 MB for the window
-and 3 MB for `apdustudio-cli`).
+The release build is two executables with no installer (on Windows, about 12.5 MB for the window
+and 5 MB for `apdustudio-cli`).
 
 | System | Smart card service | To build |
 |---|---|---|
@@ -151,16 +154,10 @@ and 3 MB for `apdustudio-cli`).
 
 What changes from one system to another:
 
-- **SCardControl codes.** `SCARD_CTL_CODE(n)` is `0x00310000 | n << 2` on Windows and
-  `0x42000000 + n` with pcsc-lite (Linux, macOS), so the same function has a different code.
-- **CCID escape.** ApduStudio first asks the reader for its features (GET_FEATURE_REQUEST, PC/SC part
-  10) and uses the code it gives for FEATURE_CCID_ESC_COMMAND. Readers that list none get the
-  system's code: IOCTL_CCID_ESCAPE (`SCARD_CTL_CODE(3500)`) on Windows,
-  IOCTL_SMARTCARD_VENDOR_IFD_EXCHANGE (`SCARD_CTL_CODE(1)`) with pcsc-lite. The exchanges say which
-  code was used. The drivers refuse escape commands until they are allowed:
-  - with Windows' own CCID driver, the reader's `EscapeCommandEnable` registry value (a DWORD) must
-    be non-zero (a reader maker's driver may have its own setting);
-  - with pcsc-lite, `ifdDriverOptions` in the CCID driver's `Info.plist` must include `0x0001`.
+- **Escape commands and the system's settings.** The control codes of an escape command, and
+  what each system needs set before a USB reader takes them, are in
+  [Set up PC/SC on your system](docs/system-setup.md), with the commands Windows sends to a card
+  on its own and who may use `pcscd` on Linux.
 - **Log file.** On Windows the log goes next to the program. Elsewhere it goes to the folder
   ApduStudio was started from, or to your home folder when that is `/` or can't be written in, as
   for the application opened from Finder.
@@ -836,13 +833,14 @@ the same approval, and an agent reaches phones through the window only.
 
 Any card may be on the reader, a test card or a real one: you answer for the cards you use and
 for what you have the agent do with them. The commands, the answers and what a script prints
-(keys included) reach the agent's model. `run` stops after 300 seconds, `eval` and `send` after 60, unless their
-`timeout` says otherwise. That limit is the card's: the time the person takes to answer an
-approval in the window doesn't count. An approval waits for them 10 minutes at most, then goes:
-nothing is sent, and the agent reads why and to call again once they are there. Given late, an
-approval may find that the phone has forgotten the MIFARE Classic sector it authenticated: the
-command then answers `69 82`, and the sector needs authenticating again. Whatever
-happens, a command of a call that stopped or passed its time limit never goes, approved or not.
+(keys included) reach the agent's model. `run` stops after 300 seconds, `eval` and `send` after
+60, unless their `timeout` says otherwise. That limit is the card's: the time the person takes
+to answer an approval in the window doesn't count. An approval waits for them 10 minutes at
+most, then goes: nothing is sent, and the agent reads why and to call again once they are
+there. Given late, an approval may find that the phone has forgotten the MIFARE Classic sector
+it authenticated: the command then answers `69 82`, and the sector needs authenticating again.
+Whatever happens, a command of a call that stopped or passed its time limit never goes,
+approved or not.
 The agent's scripts ask no question: `params` gives the values, the defaults the rest.
 
 **A reader that doesn't answer** holds no call. A card may keep its reader waiting, and a reader
@@ -910,8 +908,8 @@ phone_timeout = 5000
 **Start log** writes `ApduStudio.log` (next to the executable on Windows, in the folder ApduStudio
 was started from elsewhere, or your home folder when that is `/` or read-only), or the file chosen
 with **...** beside it, which the settings keep. Each command, its answer and its check are
-written as below, with the time taken unless `--no-times` is given; a run writes its report, laid out the same way, which
-is also what `apdustudio-cli` prints:
+written as below, with the time taken unless `--no-times` is given; a run writes its report,
+laid out the same way, which is also what `apdustudio-cli` prints:
 
 ```text
 Run of demo.apdu, 1 iteration
