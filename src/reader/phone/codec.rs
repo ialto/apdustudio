@@ -254,8 +254,8 @@ pub enum Cause {
     Reset,
 }
 
-/// What Android tells of a card: its identifier, and its technology's own fields. For showing
-/// and logs only: the ATR is what ApduStudio decodes.
+/// What Android tells of a card: its identifier, and its technology's own fields. For showing,
+/// logs and scripts only (`reader::Contactless`): the ATR is what ApduStudio decodes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     /// `Tag.getId()`: a type A card's UID, a type B card's PUPI, an NFC-F card's IDm, an NFC-V
@@ -276,6 +276,23 @@ pub enum StorageClass {
     MifareClassic,
     /// `MifareUltralight`.
     MifareUltralight,
+}
+
+impl StorageClass {
+    /// Its name, as Android names the class: `MifareClassic`, `MifareUltralight`.
+    pub fn name(self) -> &'static str {
+        match self {
+            StorageClass::MifareClassic => "MifareClassic",
+            StorageClass::MifareUltralight => "MifareUltralight",
+        }
+    }
+
+    /// The class of Android that `name` names; None for one this ApduStudio doesn't know.
+    pub fn named(name: &str) -> Option<StorageClass> {
+        [StorageClass::MifareClassic, StorageClass::MifareUltralight]
+            .into_iter()
+            .find(|c| c.name() == name)
+    }
 }
 
 /// A card's technology, with the fields Android's public API gives of it.

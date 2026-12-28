@@ -6477,6 +6477,49 @@ fn the_phones_dialog_and_the_pairing_draw_in_both_themes() {
     assert!(messages(&a).iter().any(|m| m.contains("--demo only")));
 }
 
+/// An agent's connect to the demo's storage card tells what the phone told of it, and the
+/// window's connection keeps it for its scripts; nothing is sent, nothing asked.
+#[test]
+fn an_agent_s_connect_tells_the_card_s_facts_and_the_window_keeps_them() {
+    let mut a = with_demo_phone();
+    let r = agent(&mut a, "readers", serde_json::json!({}));
+    assert!(
+        r.text.ends_with(
+            "\n   Contactless: an NFC-V storage card, UID A1 23 45 67 89 AB 41 F0; DSFID 00, \
+             response flags 00"
+        ),
+        "{}",
+        r.text
+    );
+    let r = agent(
+        &mut a,
+        "connect",
+        serde_json::json!({ "reader": crate::demo::TAG_READER }),
+    );
+    assert!(
+        r.text
+            .contains("\nContactless: an NFC-V storage card, UID A1 23 45 67 89 AB 41 F0\n"),
+        "{}",
+        r.text
+    );
+    let data = r.data.expect("structured");
+    assert_eq!(data["contactless"]["tech"], "NFC-V");
+    assert_eq!(data["contactless"]["storage"], true);
+    let kept = |a: &ApduStudio| a.card_info.as_ref().and_then(|c| c.contactless.clone());
+    let facts = kept(&a).expect("the window keeps the facts");
+    assert!(facts.storage);
+    assert_eq!(facts.facts.tag.uid, crate::demo::TAG_UID);
+    // The agent's next call is lent them with the connection, and gives them back.
+    let r = agent(
+        &mut a,
+        "send",
+        serde_json::json!({ "command": "FF CA 00 00 00" }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert_eq!(kept(&a), Some(facts));
+    assert!(a.dialogs.is_empty());
+}
+
 /// The demo's window, its agent connected to the demo's storage card.
 fn on_the_demo_storage_card() -> ApduStudio {
     let mut a = with_demo_phone();
@@ -7753,6 +7796,93 @@ export default function () {
             &OTHER,
         );
     }
+}
+
+/// On a phone, a JavaScript run's reader().contactless gives what the phone told of the
+/// connection's card, nothing sent for it. Once another card is laid, Run connects again, and it
+/// gives the new card's, as reader().atr gives its ATR.
+#[test]
+fn reader_contactless_gives_the_connection_s_card_then_the_one_run_connected_to() {
+    use crate::reader::phone::simulated::TypeA;
+    let (mut a, sim) = on_the_phone_with_its_card();
+    let p = js_script(
+        "contactless",
+        r#"
+import { reader, hex } from "apdustudio";
+export default function () {
+  const c = reader().contactless;
+  console.log(`${c.tech}, storage ${c.storage}, UID ${hex(c.uid)}, SAK ${c.sak}`);
+  reader().send("00A4040006F04150445501");
+}
+"#,
+    );
+    a.open_path(p);
+    let from = a.transcript.len();
+    let heard = sim.heard().len();
+    run_js_to_end(&mut a, &|_| None);
+    let e = all_entries(&a);
+    let said = |uid: &str| format!("NFC-A, storage false, UID {uid}, SAK 32");
+    assert!(e[from..].contains(&said("08 A1 23 45")), "{e:?}");
+    // The SELECT only: nothing was sent for the facts, nothing asked.
+    let names: Vec<String> = sim.heard()[heard..]
+        .iter()
+        .map(|w| w.name.clone())
+        .collect();
+    assert_eq!(names, ["SELECT"]);
+    assert!(a.dialogs.is_empty());
+
+    let atr = a.card_info.as_ref().expect("connected").atr.clone();
+    sim.lay_another(TypeA {
+        uid: vec![0x08, 0x67, 0x89, 0xAB],
+        historical: crate::demo::PHONE_HISTORICAL.to_vec(),
+    });
+    let from = a.transcript.len();
+    run_js_to_end(&mut a, &|_| None);
+    let phone = crate::demo::PHONE_READER;
+    run_connected_again_first(&a, from, phone, "a card with the same ATR as before", &atr);
+    let e = all_entries(&a);
+    assert!(e[from..].contains(&said("08 67 89 AB")), "{e:?}");
+}
+
+/// In the window, a script's reconnect() reads the card it connects to: laid on the phone
+/// meanwhile, its UID is the new card's.
+#[test]
+fn a_script_s_reconnect_in_the_window_reads_the_new_card_s_facts() {
+    use crate::reader::phone::simulated::TypeA;
+    let (mut a, sim) = on_the_phone_with_its_card();
+    let p = js_script(
+        "contactless-reconnect",
+        r#"
+import { reader, hex } from "apdustudio";
+import { prompt } from "apdustudio/ui";
+export default function () {
+  console.log(`first ${hex(reader().contactless.uid)}`);
+  prompt("Lay another card", { name: "next" });
+  reader().reconnect({ disposition: "leave" });
+  console.log(`then ${hex(reader().contactless.uid)}`);
+}
+"#,
+    );
+    a.open_path(p);
+    let from = a.transcript.len();
+    run_js_to_end(&mut a, &|_| {
+        sim.lay_another(TypeA {
+            uid: vec![0x08, 0x67, 0x89, 0xAB],
+            historical: crate::demo::PHONE_HISTORICAL.to_vec(),
+        });
+        Some("yes".into())
+    });
+    let e = all_entries(&a);
+    assert!(
+        e[from..].contains(&"first 08 A1 23 45".to_string()),
+        "{e:?}"
+    );
+    assert!(e[from..].contains(&"then 08 67 89 AB".to_string()), "{e:?}");
+    let kept = a.card_info.as_ref().and_then(|c| c.contactless.clone());
+    assert_eq!(
+        kept.map(|c| c.facts.tag.uid),
+        Some(vec![0x08, 0x67, 0x89, 0xAB])
+    );
 }
 
 /// No card in the reader: the run doesn't start, and says to put one in (lay one on a phone);

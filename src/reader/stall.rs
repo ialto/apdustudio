@@ -287,6 +287,10 @@ impl CardSystem for Service {
     fn card_info(&self, reader: &str) -> Option<super::Info> {
         self.inner.card_info(reader)
     }
+
+    fn contactless(&self, reader: &str) -> Option<super::Contactless> {
+        self.inner.contactless(reader)
+    }
 }
 
 impl Service {}
@@ -618,6 +622,14 @@ impl CardLink for Connection {
 
     fn id(&self) -> Option<u64> {
         Some(self.id)
+    }
+
+    fn contactless(&self) -> Result<Option<super::Contactless>, Error> {
+        self.call(
+            || "what it found of the card".into(),
+            nothing,
+            on(|l| l.contactless()),
+        )
     }
 
     fn refuses_escape(&self) -> Option<String> {

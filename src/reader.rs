@@ -237,6 +237,27 @@ pub trait CardSystem: Send {
     fn card_info(&self, _reader: &str) -> Option<Info> {
         None
     }
+
+    /// What `reader` told of the card on it now (`Contactless`), with no connection to it:
+    /// None for a PC/SC reader, or with no card.
+    fn contactless(&self, _reader: &str) -> Option<Contactless> {
+        None
+    }
+}
+
+/// What a reader told of a contactless card as it found it, beyond the ATR it built: a phone's
+/// reader tells it (phone link §6.1, `card`); PC/SC passes on the ATR alone, which part 3
+/// builds from some of it. Nothing is sent to the card for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contactless {
+    /// Android's values: the card's identifier, its technology's fields and the classes
+    /// Android offers for its memory, with a type A card's historical bytes or a type B
+    /// card's higher-layer response.
+    pub facts: phone::link::Facts,
+    /// A storage card: the phone sends it frames of its own family, and carries out PC/SC's
+    /// class FF commands for it (phone link §6.1, `max_frame`); else a card that takes APDUs
+    /// (ISO/IEC 14443-4).
+    pub storage: bool,
 }
 
 /// Card info as a reader beyond PC/SC tells it (a phone's): a line that says what the card is,
@@ -330,6 +351,13 @@ pub trait CardLink: Send {
     /// another connection, and is asked again.
     fn id(&self) -> Option<u64> {
         None
+    }
+    /// What the reader told of the connection's card as it found it (`Contactless`), nothing
+    /// sent: None for a PC/SC reader. The connection's card, never one laid since: once it
+    /// left, the error `status` gives. A Direct connection, bound to no card, gives the card
+    /// there now, if any.
+    fn contactless(&self) -> Result<Option<Contactless>, Error> {
+        Ok(None)
     }
     /// What stops this connection's call in flight from another thread, when its link can be
     /// told to stop: a phone's sends `cancel` (phone link §9.4). `stall` then waits for the

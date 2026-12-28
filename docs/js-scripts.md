@@ -374,7 +374,7 @@ need a session that stays open; an assistant without a terminal needs tools.
 
 | Tool | Does |
 |---|---|
-| `readers` | The readers, and the card in each, with its ATR |
+| `readers` | The readers, and the card in each, with its ATR and what a phone told of it |
 | `connect`, `disconnect` | A reader, with the share mode and protocol; the card left, reset or unpowered |
 | `send` | One command: the answer, its status word and its ISO/IEC 7816 decoding |
 | `describe` | A script's description and parameters |

@@ -119,7 +119,7 @@ impl Readers {
         })
     }
 
-    /// The reader's name and the card's ATR.
+    /// The reader's name, the card's ATR and what the reader told of it.
     pub fn info(
         &mut self,
         first: &mut Option<Box<dyn CardLink>>,
@@ -130,7 +130,12 @@ impl Readers {
             .link(first, alias)?
             .ok_or_else(|| format!("{name}: disconnected (reconnect() connects it again)"))?;
         let atr = link.status().map_err(card::error_text)?.atr;
-        Ok(ReaderInfo { name, atr })
+        let contactless = link.contactless().map_err(card::error_text)?;
+        Ok(ReaderInfo {
+            name,
+            atr,
+            contactless,
+        })
     }
 
     /// The reader's name of an alias.

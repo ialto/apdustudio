@@ -79,7 +79,8 @@ pub struct Activation {
 }
 
 /// What the phone told of a card as it found it (§6.1, `card`): Android's values, for Card
-/// info and the log. Nothing derives a behaviour from them.
+/// info, the log, and scripts and agents (`reader::Contactless`). Nothing in ApduStudio derives
+/// a behaviour from them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     pub tag: super::codec::Tag,

@@ -20,7 +20,7 @@
 //! connections go through `stall`, as PC/SC's do. What a PC/SC service would say of a reader,
 //! this module says: the errors as PC/SC names them, and words that help (`CardLink::explain`).
 
-mod card_info;
+pub mod card_info;
 pub mod codec;
 pub mod connection;
 pub mod interfaces;
@@ -488,6 +488,16 @@ impl Phones {
         })
     }
 
+    /// What the phone of `reader` told of the card activated on it now (§6.1, `card`); None for
+    /// a reader that isn't a phone's, with no card, or while the phone isn't there.
+    pub fn contactless(&self, reader: &str) -> Option<super::Contactless> {
+        if !self.has(reader) {
+            return None;
+        }
+        let (_, view) = self.why_not(reader).ok()?;
+        view.card.as_ref().and_then(contactless_of)
+    }
+
     /// What connecting to `reader` gave, in words: §8.1's for a phone reader; None for
     /// another reader, or an error these words don't cover.
     pub fn explain(&self, reader: &str, e: Error) -> Option<String> {
@@ -628,6 +638,10 @@ impl CardSystem for WithPhones {
     fn card_info(&self, reader: &str) -> Option<super::Info> {
         self.phones.card_info(reader)
     }
+
+    fn contactless(&self, reader: &str) -> Option<super::Contactless> {
+        self.phones.contactless(reader)
+    }
 }
 
 impl WithPhones {
@@ -757,7 +771,7 @@ impl PhoneCard {
                 limits,
                 max_frame,
                 uid,
-                ..
+                facts,
             }) if number == bound => Ok(Bound {
                 link,
                 number,
@@ -765,6 +779,7 @@ impl PhoneCard {
                 storage: max_frame.is_some(),
                 atr,
                 uid,
+                facts,
             }),
             _ => self.card_gone(link.gone(bound)),
         }
@@ -919,6 +934,17 @@ struct Bound {
     storage: bool,
     atr: Vec<u8>,
     uid: Vec<u8>,
+    /// What the phone told of the card as it found it (§6.1).
+    facts: Option<Box<link::Facts>>,
+}
+
+/// What the phone told of the card of activation `a` (§6.1, `card`), as a reader tells it
+/// (`Contactless`); None from a phone that tells none of it (a test's).
+fn contactless_of(a: &Activation) -> Option<super::Contactless> {
+    a.facts.as_ref().map(|f| super::Contactless {
+        facts: (**f).clone(),
+        storage: a.max_frame.is_some(),
+    })
 }
 
 /// What a card that left says (§10.1).
@@ -984,6 +1010,16 @@ impl CardLink for PhoneCard {
 
     fn direct(&self) -> bool {
         self.direct
+    }
+
+    fn contactless(&self) -> Result<Option<super::Contactless>, Error> {
+        if self.direct {
+            let (_, view) = self.link()?;
+            return Ok(view.card.as_ref().and_then(contactless_of));
+        }
+        // The activation the connection is bound to (§8.2): an error once it ended.
+        let Bound { facts, storage, .. } = self.same_card()?;
+        Ok(facts.map(|f| super::Contactless { facts: *f, storage }))
     }
 
     fn transmit(&mut self, apdu: &[u8], max_response: usize) -> Result<Vec<u8>, Error> {

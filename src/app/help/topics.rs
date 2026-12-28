@@ -209,6 +209,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
                 "Run (F5) asks the parameters, then calls the default function once per iteration. Stop (Esc) ends it at once; a command on its way ends first, or is given up half a second later if the reader doesn't answer.",
                 "A script that uses several readers names them in meta.readers (readers: [\"card\", \"sam\"]) and reaches each with reader(\"sam\"). The first is the connected card; Run asks the others' readers, the one chosen last first. The exchanges and the report name each command's alias.",
                 "reader().reconnect() connects again, the card reset first (or unpowered, or left); disconnect() disconnects. control(command, code) sends a CCID escape command with another control code (controlCode(3400)).",
+                "reader().contactless gives what a phone told of the card as it found it (its technology, UID, ATQA and SAK...), nothing sent; null through a PC/SC reader. decode.contactless decodes it as Card info does.",
                 "Each command is judged, counted and reported as a .apdu script's. expect() and .expect() stop the run on a failure; expect.soft() and .check() count it and go on.",
                 ".expect(\"90 00\") with 2 bytes checks the status word; a longer pattern, the whole answer.",
                 "console.log and its kin, the steps, the checks and the files read or written appear in the exchanges and the report.",

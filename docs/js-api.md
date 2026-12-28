@@ -5,7 +5,7 @@ declares the same API with types: `apdustudio-cli init` writes it beside your sc
 [Editors](#editors)). The reasons behind it are in [js-scripts.md](js-scripts.md).
 
 - [A script](#a-script)
-- [`apdustudio`](#apdustudio): bytes, TLV, bits, the card, several readers, checks
+- [`apdustudio`](#apdustudio): bytes, TLV, bits, the card, contactless cards, several readers, checks
 - [`apdustudio/crypto`](#apdustudiocrypto): random, ciphers, MACs, hashes, RSA, elliptic curves
 - [`apdustudio/decode`](#apdustudiodecode): decoded structures, tag dictionaries, registered decoders
 - [`apdustudio/ui`](#apdustudioui): questions, forms, progress, views
@@ -182,6 +182,7 @@ A `Reader` has:
 | `control(command, code?)`, `control(command, options?)` | Sends a CCID escape command to the reader, and returns its `Response`. The control code is the one the reader lists (`FEATURE_CCID_ESC_COMMAND`), else the system's `IOCTL_CCID_ESCAPE`, as the window's **CCID escape** uses; `code`, or `options.code`, gives another: `control("FF 00", controlCode(3400))`. `options` takes `step` and `expect` too |
 | `atr` | The card's ATR |
 | `name` | The reader's name |
+| `contactless` | What the reader told of the card as it found it: a phone's reader tells it, a PC/SC reader doesn't (`null`). See [Contactless cards](#contactless-cards) |
 | `alias` | Its alias in `meta.readers`; `undefined` in a script without |
 | `reconnect(options?)` | Connects again (SCardReconnect), and returns the reader. `disposition`: what happens to the card first, `"reset"` (by default), `"unpower"` or `"leave"`; `share` (`"shared"`, `"exclusive"`, `"direct"`) and `protocol` (`"T0"`, `"T1"`, `"any"`): by default, the connection's. A disconnected reader is connected anew. The report notes it, with the new ATR |
 | `disconnect(disposition?)` | Disconnects: the card `"leave"` (by default), `"reset"` or `"unpower"`. A command sent afterwards gets no answer, until `reconnect()` |
@@ -239,6 +240,44 @@ command and the run ends with exit code 1. `examples/js/read-records.js` reads a
 const r = card.send(apdu(0x00, 0xb2, record, (sfi << 3) | 4, null, 256), { expect: "*" });
 if (r.sw === 0x6a83) return; // no more records
 ```
+
+### Contactless cards
+
+A phone's reader tells what it found of a contactless card before any command: its technology,
+its identifier and the values Android gives of it, which a PC/SC reader keeps to itself (it
+passes on the ATR it builds from some of them, PC/SC part 3). `reader().contactless` gives
+them, as **Card info** shows them: nothing is sent to the card, and nothing is asked. They are
+the connection's card's, as `atr` is, never a card's laid since: once the card left the phone,
+reading them throws, until `reconnect()`, which reads the new card's; **Run** connecting again
+does the same. In the window, `reader()` gives the connection's card's as Connect read them, as
+it gives its ATR, until the window sees the card leave.
+
+| Property | Is |
+|---|---|
+| `tech` | `"NFC-A"`, `"NFC-B"` (ISO/IEC 14443 type A, type B), `"NFC-F"` (JIS X 6319-4) or `"NFC-V"` (ISO/IEC 15693) |
+| `storage` | `true` for a storage card, which the phone sends frames of its own family, carrying out PC/SC's class FF commands for it; `false` for a card that takes APDUs (ISO/IEC 14443-4) |
+| `uid` | Its identifier: a type A card's UID, a type B card's PUPI, an NFC-F card's IDm, an NFC-V card's UID |
+| `atqa`, `sak` | NFC-A: the ATQA, in the order the card sends it, and the SAK, Android's of the last cascade level |
+| `applicationData`, `protocolInfo` | NFC-B: the ATQB's application data and protocol information |
+| `pmm`, `systemCode` | NFC-F: the PMm and the system code |
+| `dsfid`, `responseFlags` | NFC-V: the DSFID and the response flags |
+| `historical` | A type A card that takes APDUs: its historical bytes, all of them (the ATR holds 15 at most) |
+| `hiLayerResponse` | A type B card that takes APDUs: what it added to its answer to ATTRIB, when Android gives it |
+| `storageClasses` | The classes Android offers for the card's memory on this phone, which ApduStudio knows: `"MifareClassic"`, `"MifareUltralight"`. They say what the phone can reach, not what the card is |
+
+Bytes are `Uint8Array`s, `sak`, `dsfid` and `responseFlags` numbers; a field the card's
+technology doesn't give is `null`. `decode.contactless(c)` decodes them (see
+[`apdustudio/decode`](#apdustudiodecode)); `examples/js/card-family.js` says what kind of
+card is on a phone from them.
+
+```js
+const c = reader().contactless;
+if (c?.tech === "NFC-A" && !c.storage) console.log(`UID ${hex(c.uid)}, SAK ${hex([c.sak])}`);
+```
+
+Through a PC/SC reader, a script asks the reader for the card's identifier with GET DATA
+(`FF CA 00 00 00`, PC/SC part 3), a command like any other: it is sent, and shows in the
+exchanges. A phone answers it too.
 
 ### Several readers
 
@@ -450,6 +489,7 @@ field lights its bytes up in the dump.
 |---|---|
 | `atr(b)`, `command(b)` | The trees the detail shows for an ATR and a command |
 | `response(b, command?)` | The tree the detail shows for an answer (status word included). With the command it answers, the answer to GET DATA reads as BER-TLV when it is the object P1-P2 asked for |
+| `contactless(c)` | What a phone told of a card (`reader().contactless`, [Contactless cards](#contactless-cards)), as Card info shows it: a type A or B card's values decoded by ISO/IEC 14443-3, an NFC-F or NFC-V card's shown as they are. The root's `value` holds the bytes its fields lie in, one after another: `show(tree, { bytes: tree.value })` |
 | `tlv(b, options?)` | BER-TLV objects as a tree, each primitive object with its value bytes as `value`; throws if the bytes aren't wholly BER-TLV. `options` names tags: see [Tag dictionaries](#tag-dictionaries) |
 | `values(tree)` | Its values by name: a field with children gives an object of theirs, another its value; a name met twice gives a list |
 | `checkTree(tree, bytes)` | The tree as ApduStudio keeps it, or the error that says what is wrong |

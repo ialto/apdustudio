@@ -23,6 +23,53 @@ export function atr(b) {
   return builtin("atr", b);
 }
 
+/** The technologies of `reader().contactless`, with their own fields: a length in bytes, else a byte. */
+const TECHS = {
+  "NFC-A": { atqa: 2, sak: "byte" },
+  "NFC-B": { applicationData: 4, protocolInfo: "bytes" },
+  "NFC-F": { pmm: 8, systemCode: 2 },
+  "NFC-V": { dsfid: "byte", responseFlags: "byte" },
+};
+const STORAGE_CLASSES = ["MifareClassic", "MifareUltralight"];
+
+/**
+ * What a reader told of a contactless card (`reader().contactless`), decoded as Card info shows
+ * it: a type A or B card's values by ISO/IEC 14443-3, an NFC-F or NFC-V card's as they are. The
+ * root's value holds the bytes its fields lie in, one after another.
+ */
+export function contactless(c) {
+  if (c === null || typeof c !== "object" || Array.isArray(c) || c instanceof Uint8Array) {
+    throw new TypeError(`contactless: takes reader().contactless, not ${kind(c)}`);
+  }
+  const own = TECHS[c.tech];
+  if (!own) throw new TypeError(`contactless: tech is "NFC-A", "NFC-B", "NFC-F" or "NFC-V", not ${kind(c.tech)}`);
+  if (typeof c.storage !== "boolean") throw new TypeError(`contactless: storage is true or false, not ${kind(c.storage)}`);
+  const given = { tech: c.tech, storage: c.storage, uid: part(c, "uid", "bytes") };
+  for (const [k, size] of Object.entries(own)) given[k] = part(c, k, size);
+  for (const k of ["historical", "hiLayerResponse"]) given[k] = c[k] === null || c[k] === undefined ? null : part(c, k, "bytes");
+  const classes = c.storageClasses ?? [];
+  if (!Array.isArray(classes)) throw new TypeError(`contactless: storageClasses is a list, not ${kind(classes)}`);
+  for (const s of classes) {
+    if (!STORAGE_CLASSES.includes(s)) throw new TypeError(`contactless: storageClasses: ${kind(s)} isn't one of ${STORAGE_CLASSES.join(", ")}`);
+  }
+  given.storageClasses = [...classes];
+  return native.contactless(given);
+}
+
+/** A field of `reader().contactless`, checked: bytes, `n` bytes, or a byte. */
+function part(c, k, size) {
+  const v = c[k];
+  const what = size === "byte" ? "a byte" : size === "bytes" ? "bytes" : `${size} bytes`;
+  if (v === null || v === undefined) throw new TypeError(`contactless: an ${c.tech} card's ${k} is ${what}, ${v === null ? "not null" : "and it is missing"}`);
+  if (size === "byte") {
+    if (!Number.isInteger(v) || v < 0 || v > 255) throw new TypeError(`contactless: ${k} is a byte, from 0 to 255, not ${kind(v)}`);
+    return v;
+  }
+  const b = bytes(v);
+  if (typeof size === "number" && b.length !== size) throw new RangeError(`contactless: ${k} is ${size} bytes, not ${b.length}`);
+  return b;
+}
+
 /** A command APDU, decoded (ISO/IEC 7816-4 §5, PC/SC part 3 for class FF). */
 export function command(b) {
   return builtin("command", b);

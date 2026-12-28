@@ -752,6 +752,44 @@ fn a_phone_s_reader_gives_card_info_and_a_pc_sc_reader_none() {
     );
 }
 
+/// What the phone told of a card (§6.1): the system gives the card on the phone now, with no
+/// connection; a connection gives its card's, and once that card left, the error its status
+/// gives, whatever card is laid since; a Direct connection gives the card there now. A PC/SC
+/// reader tells none.
+#[test]
+fn a_phone_tells_its_card_s_facts_and_a_connection_its_own_card_s() {
+    let phones = Phones::default();
+    let (p, _) = phone();
+    phones.add_simulated("Demo", p.clone());
+    let (mut s, _) = system(&phones);
+    let name = "Phone Demo (NFC)";
+    let uid = |c: Option<crate::reader::Contactless>| c.map(|c| c.facts.tag.uid);
+    assert_eq!(s.contactless("PC/SC Reader 0"), None);
+    assert_eq!(uid(s.contactless(name)), Some(card().uid));
+    let pcsc = s
+        .connect("PC/SC Reader 0", Share::Shared, Proto::Any)
+        .unwrap();
+    assert_eq!(pcsc.contactless(), Ok(None));
+    let l = s.connect(name, Share::Shared, Proto::Any).unwrap();
+    let mine = l.contactless().expect("the card's").expect("a phone's");
+    assert!(!mine.storage);
+    assert_eq!(mine.facts.tag.uid, card().uid);
+    assert_eq!(mine.facts.historical.as_deref(), Some(&b"APDU"[..]));
+
+    let other = vec![0x08, 0x67, 0x89, 0xAB];
+    p.lay_another(TypeA {
+        uid: other.clone(),
+        historical: b"APDU".to_vec(),
+    });
+    assert_eq!(l.contactless(), Err(Error::RemovedCard));
+    assert_eq!(uid(s.contactless(name)), Some(other.clone()));
+    let direct = s.connect(name, Share::Direct, Proto::Any).unwrap();
+    assert_eq!(uid(direct.contactless().expect("the phone's")), Some(other));
+    p.lay(false);
+    assert_eq!(direct.contactless(), Ok(None));
+    assert_eq!(s.contactless(name), None);
+}
+
 /// §9.3: a command gives the card the settings' time, or its caller's when that is shorter.
 #[test]
 fn a_command_s_time_is_the_settings_or_its_caller_s_when_shorter() {

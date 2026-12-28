@@ -114,7 +114,8 @@ pub struct Simulated {
     /// A storage card's longest frame and its name in the ATR (NN NN, §8.3); None for an
     /// ISO-DEP card.
     storage: Option<(usize, [u8; 2])>,
-    card: TypeA,
+    /// The card on the phone, or the one last laid on it (`lay_another`).
+    card: Mutex<TypeA>,
     /// The fake reader `CARD_READER`, which holds the card.
     reader: FakeSystem,
     /// The phone's connection to the card, and the reader's count of cards in and out then:
@@ -157,7 +158,7 @@ impl Simulated {
             },
             told: None,
             storage: None,
-            card,
+            card: Mutex::new(card),
             reader,
             conn: Mutex::new(None),
             state: Mutex::new(State {
@@ -212,7 +213,7 @@ impl Simulated {
     /// (SS) by its technology; else an ISO-DEP card's.
     pub fn atr(&self) -> Vec<u8> {
         let Some((_, name)) = self.storage else {
-            return self.card.atr();
+            return self.card().atr();
         };
         let ss = match &self.told {
             Some(Tech::B { .. }) => 0x07,
@@ -232,11 +233,11 @@ impl Simulated {
     fn facts(&self) -> Facts {
         Facts {
             tag: Tag {
-                uid: self.card.uid.to_vec(),
+                uid: self.card().uid,
                 tech: self.tech(),
                 storage_classes: Vec::new(),
             },
-            historical: self.historical().map(<[u8]>::to_vec),
+            historical: self.historical(),
             hi_layer_response: None,
         }
     }
@@ -259,16 +260,33 @@ impl Simulated {
     }
 
     /// An ISO-DEP card of type A's historical bytes; None for another card.
-    fn historical(&self) -> Option<&[u8]> {
-        (self.told.is_none() && self.storage.is_none()).then_some(self.card.historical.as_slice())
+    fn historical(&self) -> Option<Vec<u8>> {
+        (self.told.is_none() && self.storage.is_none()).then(|| self.card().historical)
+    }
+
+    /// The card on the phone, or the one last laid on it.
+    fn card(&self) -> TypeA {
+        self.card
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Takes the card away (false) or lays it back (true).
     pub fn lay(&self, on: bool) {
         self.reader.set_card(on.then(|| FakeCard {
-            atr: self.card.atr(),
+            atr: self.card().atr(),
             protocol: Protocol::T1,
         }));
+    }
+
+    /// Takes the card away, and lays another on the phone: its commands go to the same fake
+    /// reader, as `reader_for` scripted it.
+    #[cfg(test)]
+    pub fn lay_another(&self, card: TypeA) {
+        self.lay(false);
+        *self.card.lock().unwrap_or_else(PoisonError::into_inner) = card;
+        self.lay(true);
     }
 
     /// The person at the phone stops the link.
@@ -373,7 +391,7 @@ impl PhoneLink for Simulated {
             atr: self.atr(),
             limits: self.limits,
             max_frame: self.storage.map(|(frame, _)| frame),
-            uid: self.card.uid.to_vec(),
+            uid: self.card().uid,
             facts: Some(Box::new(self.facts())),
         });
         let left = self

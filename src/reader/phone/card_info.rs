@@ -7,10 +7,10 @@
 //! response flags, are shown as bytes, their meaning being their families' (JIS X 6319-4,
 //! ISO/IEC 15693-3). Nothing is sent to the card: the phone told it all as it found it.
 
-use super::codec::{StorageClass, Tech};
+use super::codec::Tech;
 use super::link::{Activation, Facts};
 use crate::decode::{self, field, iso14443, Field, Span};
-use crate::reader::Info;
+use crate::reader::{Contactless, Info};
 
 const F: &str = "JIS X 6319-4";
 const V: &str = "ISO/IEC 15693-3";
@@ -153,10 +153,7 @@ pub fn facts(facts: Option<&Facts>, uid: &[u8]) -> (Vec<Field>, Vec<u8>) {
     let classes: Vec<&str> = facts
         .iter()
         .flat_map(|f| &f.tag.storage_classes)
-        .map(|c| match c {
-            StorageClass::MifareClassic => "MifareClassic",
-            StorageClass::MifareUltralight => "MifareUltralight",
-        })
+        .map(|c| c.name())
         .collect();
     if !classes.is_empty() {
         s.say(
@@ -170,30 +167,87 @@ pub fn facts(facts: Option<&Facts>, uid: &[u8]) -> (Vec<Field>, Vec<u8>) {
     (s.fields, s.source)
 }
 
+/// What a card is, in Card info's words: "a type A card that takes APDUs", "an NFC-V storage
+/// card". `tech` None: a phone that told none of it (a test's).
+pub fn what(storage: bool, tech: Option<&Tech>) -> &'static str {
+    match (storage, tech) {
+        (false, Some(Tech::A { .. })) => "a type A card that takes APDUs",
+        (false, Some(Tech::B { .. })) => "a type B card that takes APDUs",
+        (false, _) => "a card that takes APDUs",
+        (true, Some(Tech::A { .. })) => "a type A storage card",
+        (true, Some(Tech::B { .. })) => "a type B storage card",
+        (true, Some(Tech::F { .. })) => "an NFC-F storage card",
+        (true, Some(Tech::V { .. })) => "an NFC-V storage card",
+        (true, None) => "a storage card",
+    }
+}
+
+/// The name of a card's identifier: a type B card's PUPI, an NFC-F card's IDm, another's UID.
+pub fn id_name(tech: Option<&Tech>) -> &'static str {
+    match tech {
+        Some(Tech::B { .. }) => "PUPI",
+        Some(Tech::F { .. }) => "IDm",
+        _ => "UID",
+    }
+}
+
+/// Android gives a type A card's SAK of the last cascade level only.
+const LAST_SAK: &str = " (the SAK of the last cascade level)";
+
+/// What a reader told of a card, in a few words: "a type A card that takes APDUs, UID 08 A1 23
+/// 45".
+pub fn line(c: &Contactless) -> String {
+    let tech = Some(&c.facts.tag.tech);
+    let uid = &c.facts.tag.uid;
+    let mut s = what(c.storage, tech).to_string();
+    if !uid.is_empty() {
+        s.push_str(&format!(
+            ", {} {}",
+            id_name(tech),
+            crate::scenario::hex_spaced(uid)
+        ));
+    }
+    s
+}
+
+/// What a reader told of a card, decoded as Card info shows it (`facts`), under one field: its
+/// value holds the bytes the fields lie in, one after another.
+pub fn tree(c: &Contactless) -> Field {
+    let tech = &c.facts.tag.tech;
+    let (fields, source) = facts(Some(&c.facts), &c.facts.tag.uid);
+    let what = what(c.storage, Some(tech));
+    let sak = if matches!(tech, Tech::A { .. }) {
+        LAST_SAK
+    } else {
+        ""
+    };
+    let mut root = field(
+        Span::bytes(0, source.len()),
+        "Contactless card",
+        format!(
+            "{}{}, as the phone gives it{sak}",
+            what[..1].to_uppercase(),
+            &what[1..]
+        ),
+        "",
+    );
+    root.value = Some(decode::Value::Bytes(source));
+    root.children = fields;
+    root
+}
+
 /// Card info for the card `a` that the phone whose reader is `reader` activated: a line that
 /// says what it is, then its facts decoded (`facts`), the ATR the phone built, the longest
 /// command it takes and, for a storage card, the longest frame it sends the card.
 pub fn info(reader: &str, a: &Activation) -> Info {
     let tech = a.facts.as_ref().map(|f| &f.tag.tech);
-    let what = match (a.max_frame, tech) {
-        (None, Some(Tech::A { .. })) => "a type A card that takes APDUs",
-        (None, Some(Tech::B { .. })) => "a type B card that takes APDUs",
-        (None, _) => "a card that takes APDUs",
-        (Some(_), Some(Tech::A { .. })) => "a type A storage card",
-        (Some(_), Some(Tech::B { .. })) => "a type B storage card",
-        (Some(_), Some(Tech::F { .. })) => "an NFC-F storage card",
-        (Some(_), Some(Tech::V { .. })) => "an NFC-V storage card",
-        (Some(_), None) => "a storage card",
-    };
+    let what = what(a.max_frame.is_some(), tech);
     // Its identifier in the line, so that Find and the saved exchanges hold it.
-    let (id_name, id) = match &a.facts {
-        Some(f) => match f.tag.tech {
-            Tech::B { .. } => ("PUPI", f.tag.uid.as_slice()),
-            Tech::F { .. } => ("IDm", f.tag.uid.as_slice()),
-            _ => ("UID", f.tag.uid.as_slice()),
-        },
-        None => ("UID", a.uid.as_slice()),
+    let id = match &a.facts {
+        Some(f) => f.tag.uid.as_slice(),
+        None => a.uid.as_slice(),
     };
+    let id_name = id_name(tech);
     let id = if id.is_empty() {
         String::new()
     } else {
@@ -239,9 +293,8 @@ pub fn info(reader: &str, a: &Activation) -> Info {
             );
         }
     }
-    // Android gives the SAK of the last cascade level only.
     let sak = match tech {
-        Some(Tech::A { .. }) => " (the SAK of the last cascade level)",
+        Some(Tech::A { .. }) => LAST_SAK,
         _ => "",
     };
     Info {
@@ -263,7 +316,7 @@ fn text(reader: &str, a: &Activation) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::codec::Tag;
+    use super::super::codec::{StorageClass, Tag};
     use super::super::link::{Facts, Limits};
     use super::*;
 

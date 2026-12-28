@@ -222,6 +222,43 @@ fn every_javascript_example_passes_on_the_demo_readers() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The card-family example says what each demo phone told of its card, and that a PC/SC reader
+/// gives the ATR only; it sends nothing.
+#[test]
+fn the_card_family_example_tells_each_demo_card() {
+    let home = folder("card-family");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/js/card-family.js")
+        .display()
+        .to_string();
+    for (reader, said) in [
+        (
+            "0",
+            "ApduStudio Demo Reader 0 gives the card's ATR only, 3B 88 80 01 00 00 00 00 77 81 \
+             80 00 7F: a phone's reader tells more of a contactless card.",
+        ),
+        (
+            "2",
+            "Phone Demo (NFC): ISO/IEC 14443 type A, with a UID of single size, a card that \
+             takes APDUs",
+        ),
+        (
+            "3",
+            "Phone Demo 2 (NFC): ISO/IEC 15693, a vicinity card, a storage card",
+        ),
+    ] {
+        let args = ["run", &script, "--demo", "--no-input", "--reader", reader];
+        let (code, out, err) = run(&home, &args);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains(said), "{out}");
+        assert!(
+            out.contains("Result: 0 commands, 0 passed, 0 failed"),
+            "{out}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The MCP server over its standard input and output, as an agent's client starts it: the
 /// handshake, the tools, a call. The input's end lets it exit.
 #[test]

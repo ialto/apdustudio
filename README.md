@@ -367,7 +367,9 @@ What a phone does differently from a USB reader:
   an NFC-F card's IDm), which the detail opens on: the fields in columns, as an ATR's, then the
   ATR the phone built, decoded. Nothing is sent to the card, and
   no connection is needed; the log keeps it all. Android gives the SAK of the last cascade level
-  only, and of the ATS the historical bytes only.
+  only, and of the ATS the historical bytes only. Scripts read the same with
+  `reader().contactless` and decode it with `decode.contactless`; agents find it in `readers`
+  and `connect`.
 - The phone is told, for its screen, each command's name, whether it only reads, who sent it
   (you, a script, or an agent, and whether you approved it), and its exchange's number: the
   one the window shows under each exchange's time, which its saved exchanges and the agents'
@@ -709,8 +711,8 @@ client introduces itself (Claude Code, antigravity-client, Codex...).
 
 | Tool | Does |
 |---|---|
-| `readers` | The readers, the card in each with its ATR, and the reading commands the libraries declare |
-| `connect`, `disconnect` | A reader, with the share mode and protocol; the card left, reset or unpowered |
+| `readers` | The readers, the card in each with its ATR and what a phone told of it, and the reading commands the libraries declare |
+| `connect`, `disconnect` | A reader, with the share mode and protocol (`connect` decodes the ATR, and what a phone told of the card); the card left, reset or unpowered |
 | `send` | One command to the card, or a CCID escape command to its reader: the answer, its status word, and both decoded. It follows 61xx and 6Cxx by default (`follow_up`), where the window and `run` don't: an agent wants the whole answer, and a test script says what it sends |
 | `describe` | A script's description and parameters, or a `.apdu` script's commands |
 | `run` | A `.apdu` or `.js` script with its parameters: the exchanges and the summary, as `--json` writes them |
@@ -723,7 +725,9 @@ script's `describe`, as a structured part (`structuredContent`) that holds as mu
 clients give the agent that part alone. There, `run` and `eval` give their JSON lines as
 objects (`lines`) and what the script wrote on its error output (`errors`), `send` the
 follow-up's exchanges (`legs`) and the command and answer decoded (`decoded`), `connect` the
-share mode, the protocol and the ATR decoded, `readers` the libraries' reading commands, the
+share mode, the protocol, the ATR decoded and what a phone told of the card (`contactless`, the
+fields of `reader().contactless`, bytes in hex), `readers` the same for each phone's card, the
+libraries' reading commands, the
 person's `--allow` and a busy reader's unanswered command; the words the text adds (a
 connection made on the way, a time limit passed, a command a reader hasn't answered, the
 window open or closed) are in `notes`.

@@ -20,8 +20,9 @@ use crate::js::engine::Console;
 use crate::js::host::Served;
 use crate::mcp::guard::{self, Guard as Reading};
 use crate::mcp::{self as protocol, channel, Reply, Tools};
+use crate::reader::phone::card_info;
 use crate::reader::stall::{self, Late, Stall};
-use crate::reader::{Clearance, Error, ReaderStatus};
+use crate::reader::{Clearance, Contactless, Error, ReaderStatus};
 use crate::scenario::parse_hex;
 
 /// Serves MCP on the standard input and output until the input ends.
@@ -308,6 +309,8 @@ pub(crate) struct Card {
     pub(crate) proto: Proto,
     /// The protocol the card uses ("T1"), or "undefined".
     pub(crate) protocol: String,
+    /// What the reader told of the card as it found it, a phone's (`CardLink::contactless`).
+    pub(crate) contactless: Option<Contactless>,
 }
 
 /// The agent's session: this program's, or the window's, which lends it its connection for
@@ -633,7 +636,7 @@ impl Local {
         let link = system
             .connect(&name, share, proto)
             .map_err(|e| format!("{name}: {}", card::connect_error_text(&**system, &name, e)))?;
-        let (atr, protocol) = card_state(link.as_ref());
+        let (atr, protocol, contactless) = card_state(link.as_ref());
         self.decoding = Decoding::start(&self.base, &name, atr.as_deref());
         let mut text = format!("{}.", card::connection_text(&name, share, &protocol));
         if let Some(atr) = atr.as_deref().filter(|a| !a.is_empty()) {
@@ -643,6 +646,9 @@ impl Local {
                 decode::to_text(&decode::atr(atr), atr).trim_end()
             ));
         }
+        if let Some(c) = &contactless {
+            text.push_str(&format!("\n{}", contactless_text(c)));
+        }
         self.card = Some(Card {
             name,
             link,
@@ -650,6 +656,7 @@ impl Local {
             share,
             proto,
             protocol,
+            contactless,
         });
         Ok(text)
     }
@@ -705,7 +712,10 @@ impl Local {
         let stalls = look.stalls.clone();
         self.look = Some(look);
         let names = self.reader_names()?;
-        let states: Vec<ReaderStatus> = self.system()?.reader_states(&names).unwrap_or_default();
+        let system = self.system()?;
+        let states: Vec<ReaderStatus> = system.reader_states(&names).unwrap_or_default();
+        // What a phone told of the card on it: nothing is sent, no connection needed.
+        let facts: Vec<Option<Contactless>> = names.iter().map(|n| system.contactless(n)).collect();
         let connected = self.card.as_ref().map(|c| c.name.clone());
         let mut text = String::new();
         let mut list = Vec::new();
@@ -739,7 +749,15 @@ impl Local {
                 "{i}  {name}  ({card}{busy}){}\n",
                 if here { "  <- connected" } else { "" }
             ));
-            let mut reader = json!({ "number": i, "name": name, "card": present, "atr": atr, "connected": here, "busy": stalled.is_some() });
+            let contactless = facts[i].as_ref().filter(|_| present == Some(true));
+            if let Some(c) = contactless {
+                text.push_str(&format!(
+                    "   Contactless: {}; {}\n",
+                    card_info::line(c),
+                    contactless_values(c)
+                ));
+            }
+            let mut reader = json!({ "number": i, "name": name, "card": present, "atr": atr, "contactless": contactless.map(contactless_json), "connected": here, "busy": stalled.is_some() });
             if let Some(s) = stalled {
                 reader["unanswered"] = json!(s.what);
                 reader["sent_ago"] = json!(card::waited_text(s.since.elapsed()));
@@ -817,6 +835,7 @@ impl Local {
         if let Some(atr) = c.atr.as_deref().filter(|a| !a.is_empty()) {
             data["decoded"] = json!(decode::to_text(&decode::atr(atr), atr).trim_end());
         }
+        data["contactless"] = json!(c.contactless.as_ref().map(contactless_json));
         Ok(Reply {
             text,
             data: Some(data),
@@ -1226,15 +1245,21 @@ impl Local {
         match link {
             Some(link) => {
                 // A script may have connected again (reconnect()): the card says how it is now,
-                // unless it can't (its reader busy, say).
-                let (atr, protocol) = match card_state(link.as_ref()) {
-                    (Some(a), p) => (Some(a), p),
-                    (None, _) => (card.atr.clone(), card.protocol.clone()),
+                // unless it can't (its reader busy, say). Then the card's facts stay those read
+                // last, as its ATR does: both of the card the connection was last seen with.
+                let (atr, protocol, contactless) = match card_state(link.as_ref()) {
+                    (Some(a), p, c) => (Some(a), p, c),
+                    (None, ..) => (
+                        card.atr.clone(),
+                        card.protocol.clone(),
+                        card.contactless.clone(),
+                    ),
                 };
                 self.card = Some(Card {
                     link,
                     atr,
                     protocol,
+                    contactless,
                     ..card
                 })
             }
@@ -1293,7 +1318,7 @@ impl Local {
         let check = |o: &Outgoing, to: &mut dyn FnMut() -> Option<Destination>| {
             Self::allowed(&permit, &reading, o, to)
         };
-        let (link, conn, atr, protocol) = match self.card.take() {
+        let (link, conn, atr, protocol, contactless) = match self.card.take() {
             Some(c) => (
                 Some(c.link),
                 Conn {
@@ -1303,6 +1328,7 @@ impl Local {
                 },
                 c.atr,
                 c.protocol,
+                c.contactless,
             ),
             None => (
                 None,
@@ -1313,6 +1339,7 @@ impl Local {
                 },
                 None,
                 "undefined".into(),
+                None,
             ),
         };
         let system = self
@@ -1363,9 +1390,9 @@ impl Local {
         self.decoding = decoding;
         if let Some(link) = link {
             let name = others.name(None).unwrap_or_default();
-            let (atr, protocol) = match card_state(link.as_ref()) {
-                (Some(a), p) => (Some(a), p),
-                (None, _) => (atr, protocol),
+            let (atr, protocol, contactless) = match card_state(link.as_ref()) {
+                (Some(a), p, c) => (Some(a), p, c),
+                (None, ..) => (atr, protocol, contactless),
             };
             self.card = Some(Card {
                 name,
@@ -1374,6 +1401,7 @@ impl Local {
                 share: conn_share(&others),
                 proto: conn_proto(&others),
                 protocol,
+                contactless,
             });
         } else {
             self.decoding = None;
@@ -1804,10 +1832,118 @@ fn flag(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
 
 /// An object of values by name, as text (`params`, `readers`).
 /// The card's ATR and protocol ("T1", or "undefined"), as its link says now.
-fn card_state(link: &dyn CardLink) -> (Option<Vec<u8>>, String) {
+/// The card's ATR, its protocol and what the reader told of it, as the connection gives them
+/// now: no ATR when it can't (the card gone, the reader busy).
+fn card_state(link: &dyn CardLink) -> (Option<Vec<u8>>, String, Option<Contactless>) {
     let status = link.status().ok();
     let atr = status.as_ref().map(|s| s.atr.clone());
-    (atr, card::protocol_name(status.and_then(|s| s.protocol)))
+    let contactless = match &status {
+        Some(_) => link.contactless().ok().flatten(),
+        None => None,
+    };
+    (
+        atr,
+        card::protocol_name(status.and_then(|s| s.protocol)),
+        contactless,
+    )
+}
+
+/// What a reader told of a card, as `readers` and `connect` say it: a line, then its fields
+/// decoded, as Card info shows them.
+fn contactless_text(c: &Contactless) -> String {
+    let tree = card_info::tree(c);
+    let source = match &tree.value {
+        Some(decode::Value::Bytes(b)) => b.clone(),
+        _ => Vec::new(),
+    };
+    format!(
+        "Contactless: {}\n{}",
+        card_info::line(c),
+        decode::to_text(&tree.children, &source).trim_end()
+    )
+}
+
+/// What a reader told of a card, in a line of its values: "ATQA 04 00, SAK 20, historical bytes
+/// 41 50 44 55".
+fn contactless_values(c: &Contactless) -> String {
+    use crate::reader::phone::codec::Tech;
+    let t = &c.facts.tag;
+    let mut v = match &t.tech {
+        Tech::A { atqa, sak } => vec![format!("ATQA {}", hex(atqa)), format!("SAK {sak:02X}")],
+        Tech::B {
+            application_data,
+            protocol_info,
+        } => vec![
+            format!("application data {}", hex(application_data)),
+            format!("protocol info {}", hex(protocol_info)),
+        ],
+        Tech::F { pmm, system_code } => vec![
+            format!("PMm {}", hex(pmm)),
+            format!("system code {}", hex(system_code)),
+        ],
+        Tech::V {
+            dsfid,
+            response_flags,
+        } => vec![
+            format!("DSFID {dsfid:02X}"),
+            format!("response flags {response_flags:02X}"),
+        ],
+    };
+    if let Some(h) = &c.facts.historical {
+        v.push(format!("historical bytes {}", hex(h)));
+    }
+    if let Some(r) = &c.facts.hi_layer_response {
+        v.push(format!("higher-layer response {}", hex(r)));
+    }
+    if !t.storage_classes.is_empty() {
+        let names: Vec<&str> = t.storage_classes.iter().map(|s| s.name()).collect();
+        v.push(format!("Android's classes {}", names.join(", ")));
+    }
+    v.join(", ")
+}
+
+/// What a reader told of a card, for the structured part: the hex strings and numbers of
+/// `reader().contactless`.
+pub(crate) fn contactless_json(c: &Contactless) -> Value {
+    use crate::reader::phone::codec::Tech;
+    let t = &c.facts.tag;
+    let mut v = json!({
+        "tech": t.tech.name(),
+        "storage": c.storage,
+        "uid": hex(&t.uid),
+        "atqa": null, "sak": null,
+        "applicationData": null, "protocolInfo": null,
+        "pmm": null, "systemCode": null,
+        "dsfid": null, "responseFlags": null,
+        "historical": c.facts.historical.as_deref().map(hex),
+        "hiLayerResponse": c.facts.hi_layer_response.as_deref().map(hex),
+        "storageClasses": t.storage_classes.iter().map(|s| s.name()).collect::<Vec<_>>(),
+    });
+    match &t.tech {
+        Tech::A { atqa, sak } => {
+            v["atqa"] = json!(hex(atqa));
+            v["sak"] = json!(sak);
+        }
+        Tech::B {
+            application_data,
+            protocol_info,
+        } => {
+            v["applicationData"] = json!(hex(application_data));
+            v["protocolInfo"] = json!(hex(protocol_info));
+        }
+        Tech::F { pmm, system_code } => {
+            v["pmm"] = json!(hex(pmm));
+            v["systemCode"] = json!(hex(system_code));
+        }
+        Tech::V {
+            dsfid,
+            response_flags,
+        } => {
+            v["dsfid"] = json!(dsfid);
+            v["responseFlags"] = json!(response_flags);
+        }
+    }
+    v
 }
 
 fn strings(args: &Map<String, Value>, key: &str) -> Result<Vec<(String, String)>, String> {

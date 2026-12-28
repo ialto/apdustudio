@@ -65,6 +65,16 @@ major number.
   ATQA and SAK; a type B card's PUPI, application data and protocol information; an NFC-F or
   NFC-V card's own values; for a storage card, the longest command the phone takes for it and
   the longest frame it sends it. It sends nothing, and needs no connection. The log keeps it.
+- **What a phone told of the card, for scripts and agents.** `reader().contactless` gives what
+  the phone told of the connection's card as it found it: its technology (`NFC-A`, `NFC-B`,
+  `NFC-F`, `NFC-V`), whether it is a storage card, its identifier, and its technology's values
+  (the ATQA and SAK, a type B card's application data and protocol information, the PMm and
+  system code, the DSFID and response flags, the historical bytes or the higher-layer response,
+  the classes Android offers for it); `null` through a PC/SC reader. `decode.contactless`
+  decodes them as Card info does. An agent's `readers` tells them for each phone's card, with
+  no connection, and `connect` for the card it connects to. Nothing is sent to the card for
+  them, and nothing is asked. `examples/js/card-family.js` says what kind of card is on a phone
+  from them.
 - The approval of an agent's command names the reader it goes to, and what you allow for the
   session holds for that card in that reader: it ends once the card is taken out, or activated
   again on a phone.

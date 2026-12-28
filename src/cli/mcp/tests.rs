@@ -1423,6 +1423,109 @@ fn a_phone_reader_is_guarded_as_any_reader() {
     );
 }
 
+/// `readers` tells what each phone told of the card on it, a storage card's too, with no
+/// connection and nothing sent; a PC/SC reader tells none (null). `connect` tells the connected
+/// card's, decoded as Card info shows them. Once another card is laid, `readers` tells the new
+/// card's, and the connection's card is gone: reader().contactless fails, as reader().atr does.
+#[test]
+fn readers_and_connect_tell_what_a_phone_told_of_its_card() {
+    use crate::reader::phone::simulated::TypeA;
+    let phones = crate::reader::phone::Phones::default();
+    let sim = std::sync::Arc::new(crate::demo::phone());
+    let tag = std::sync::Arc::new(crate::demo::tag_phone());
+    phones.add_simulated(crate::demo::PHONE, sim.clone());
+    phones.add_simulated(crate::demo::TAG_PHONE, tag.clone());
+    let opener = crate::reader::phone::opener(crate::demo::system().raw_opener(), phones.clone());
+    let mut s = Local::new(RunArgs::new(PathBuf::new()), Permit::Reading, opener);
+    let type_a = json!({
+        "tech": "NFC-A", "storage": false, "uid": "08 A1 23 45", "atqa": "04 00", "sak": 32,
+        "applicationData": null, "protocolInfo": null, "pmm": null, "systemCode": null,
+        "dsfid": null, "responseFlags": null, "historical": "41 50 44 55",
+        "hiLayerResponse": null, "storageClasses": [],
+    });
+    let r = call(&mut s, "readers", json!({}));
+    assert!(!r.error, "{}", r.text);
+    let a_line = "   Contactless: a type A card that takes APDUs, UID 08 A1 23 45; ATQA 04 00, \
+                  SAK 20, historical bytes 41 50 44 55\n";
+    let v_line = "   Contactless: an NFC-V storage card, UID A1 23 45 67 89 AB 41 F0; DSFID 00, \
+                  response flags 00";
+    assert!(
+        r.text.contains(&format!(
+            "(NFC)  (card, ATR 3B 84 80 01 41 50 44 55 05)\n{a_line}"
+        )),
+        "{}",
+        r.text
+    );
+    assert!(r.text.ends_with(v_line), "{}", r.text);
+    assert_eq!(r.text.matches("Contactless").count(), 2, "{}", r.text);
+    let data = r.data.expect("structured");
+    let readers = data["readers"].as_array().expect("a list");
+    assert_eq!(readers[0]["contactless"], Value::Null);
+    assert_eq!(readers[2]["contactless"], type_a);
+    assert_eq!(readers[3]["contactless"]["tech"], "NFC-V");
+    assert_eq!(readers[3]["contactless"]["storage"], true);
+    assert_eq!(readers[3]["contactless"]["dsfid"], 0);
+    assert_eq!(readers[3]["contactless"]["atqa"], Value::Null);
+
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    assert!(
+        r.text
+            .contains("\nContactless: a type A card that takes APDUs, UID 08 A1 23 45\n"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("SAK"), "decoded: {}", r.text);
+    assert_eq!(r.data.expect("structured")["contactless"], type_a);
+    let r = call(
+        &mut s,
+        "eval",
+        json!({ "code": "reader().contactless.historical" }),
+    );
+    assert!(!r.error && r.text.contains("41 50 44 55"), "{}", r.text);
+    // A Direct connection is bound to no card: the one on the phone now.
+    let direct = json!({ "reader": crate::demo::PHONE_READER, "share": "direct" });
+    let r = call(&mut s, "connect", direct);
+    assert_eq!(r.data.expect("structured")["contactless"], type_a);
+    let r = call(&mut s, "connect", json!({ "reader": crate::demo::READER }));
+    // The ATR's decoding has a contactless card of its own: what PC/SC part 3 built it from.
+    assert!(
+        !r.error && !r.text.contains("\nContactless: "),
+        "{}",
+        r.text
+    );
+    assert_eq!(r.data.expect("structured")["contactless"], Value::Null);
+    let r = call(&mut s, "eval", json!({ "code": "reader().contactless" }));
+    assert!(!r.error && r.text.contains("null"), "{}", r.text);
+    assert!(sim.heard().is_empty() && tag.heard().is_empty());
+
+    // Another card: the new one's for readers, none for the connection.
+    let r = call(
+        &mut s,
+        "connect",
+        json!({ "reader": crate::demo::PHONE_READER }),
+    );
+    assert!(!r.error, "{}", r.text);
+    sim.lay_another(TypeA {
+        uid: vec![0x08, 0x67, 0x89, 0xAB],
+        historical: crate::demo::PHONE_HISTORICAL.to_vec(),
+    });
+    let r = call(&mut s, "readers", json!({}));
+    assert!(r.text.contains("UID 08 67 89 AB;"), "{}", r.text);
+    for code in ["reader().contactless", "reader().atr"] {
+        let r = call(&mut s, "eval", json!({ "code": code }));
+        assert!(
+            r.text.contains("Error: The card was taken out"),
+            "{}",
+            r.text
+        );
+    }
+}
+
 /// Phone link §9.5: each command of an agent's call tells its reader how the guard let it go,
 /// in `send`, `eval` and `run`: one a library declares and the person trusted reads; what
 /// `--allow` or `--dangerously-allow-all-commands` lets go isn't approved; one the person

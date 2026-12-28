@@ -254,7 +254,11 @@ impl ApduStudio {
                 self.waiting = Some((share, proto));
                 self.status = format!("Waiting for a card in {name}...");
             }
-            Ok(Connect::Connected { elapsed, status }) => {
+            Ok(Connect::Connected {
+                elapsed,
+                status,
+                contactless,
+            }) => {
                 self.card_removed = false;
                 self.phone_away = None;
                 self.forget_events();
@@ -275,6 +279,7 @@ impl ApduStudio {
                     proto,
                     protocol,
                     atr,
+                    contactless,
                 });
                 self.status = format!("Connected ({})", time_taken(elapsed));
                 let l = format!(

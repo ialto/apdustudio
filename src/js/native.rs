@@ -17,17 +17,21 @@ use super::session::hex;
 use super::tree;
 use crate::crypto::{self, Cipher, Hash, Mode};
 use crate::pk;
-use crate::reader::{Disp, Proto, Share};
+use crate::reader::phone::card_info;
+use crate::reader::phone::codec::{StorageClass, Tag, Tech};
+use crate::reader::phone::link::Facts;
+use crate::reader::{Contactless, Disp, Proto, Share};
 use crate::scenario::{self, Target};
 
 pub struct Native;
 
-const NAMES: [&str; 39] = [
+const NAMES: [&str; 40] = [
     "version",
     "api",
     "send",
     "decoded",
     "builtin",
+    "contactless",
     "amend",
     "reader",
     "readers",
@@ -87,6 +91,138 @@ pub(super) fn bytes_of(t: &TypedArray<'_, u8>) -> Vec<u8> {
 /// many are an error the script sees, not the end of the program.
 fn new_bytes<'js>(ctx: &Ctx<'js>, b: Vec<u8>) -> R<TypedArray<'js, u8>> {
     TypedArray::new_copy(ctx.clone(), b)
+}
+
+/// What a reader told of a card, as `reader().contactless` gives it: every field there, null
+/// where the card's technology gives none; null for a PC/SC reader.
+fn contactless_to_js<'js>(ctx: &Ctx<'js>, c: Option<Contactless>) -> R<Value<'js>> {
+    let Some(c) = c else {
+        return Ok(Value::new_null(ctx.clone()));
+    };
+    let o = Object::new(ctx.clone())?;
+    let Tag {
+        uid,
+        tech,
+        storage_classes,
+    } = c.facts.tag;
+    o.set("tech", tech.name())?;
+    o.set("storage", c.storage)?;
+    o.set("uid", new_bytes(ctx, uid)?)?;
+    // In this order whatever the technology: those of the others stay null.
+    for k in [
+        "atqa",
+        "sak",
+        "applicationData",
+        "protocolInfo",
+        "pmm",
+        "systemCode",
+        "dsfid",
+        "responseFlags",
+    ] {
+        o.set(k, Value::new_null(ctx.clone()))?;
+    }
+    match tech {
+        Tech::A { atqa, sak } => {
+            o.set("atqa", new_bytes(ctx, atqa.to_vec())?)?;
+            o.set("sak", u32::from(sak))?;
+        }
+        Tech::B {
+            application_data,
+            protocol_info,
+        } => {
+            o.set(
+                "applicationData",
+                new_bytes(ctx, application_data.to_vec())?,
+            )?;
+            o.set("protocolInfo", new_bytes(ctx, protocol_info)?)?;
+        }
+        Tech::F { pmm, system_code } => {
+            o.set("pmm", new_bytes(ctx, pmm.to_vec())?)?;
+            o.set("systemCode", new_bytes(ctx, system_code.to_vec())?)?;
+        }
+        Tech::V {
+            dsfid,
+            response_flags,
+        } => {
+            o.set("dsfid", u32::from(dsfid))?;
+            o.set("responseFlags", u32::from(response_flags))?;
+        }
+    }
+    let optional = |b: Option<Vec<u8>>| -> R<Value<'js>> {
+        match b {
+            Some(b) => Ok(new_bytes(ctx, b)?.into_value()),
+            None => Ok(Value::new_null(ctx.clone())),
+        }
+    };
+    o.set("historical", optional(c.facts.historical)?)?;
+    o.set("hiLayerResponse", optional(c.facts.hi_layer_response)?)?;
+    let classes = Array::new(ctx.clone())?;
+    for (i, s) in storage_classes.iter().enumerate() {
+        classes.set(i, s.name())?;
+    }
+    o.set("storageClasses", classes)?;
+    Ok(o.into_value())
+}
+
+/// `decode.contactless`'s object, which decode.js checked, as a reader tells it.
+fn contactless_from_js(ctx: &Ctx, o: &Object) -> R<Contactless> {
+    let bytes = |k: &str| -> R<Vec<u8>> { Ok(bytes_of(&o.get::<_, TypedArray<u8>>(k)?)) };
+    let optional = |k: &str| -> R<Option<Vec<u8>>> {
+        Ok(o.get::<_, Option<TypedArray<u8>>>(k)?
+            .as_ref()
+            .map(bytes_of))
+    };
+    let fixed = |k: &str, n: usize| -> R<Vec<u8>> {
+        let b = bytes(k)?;
+        if b.len() == n {
+            Ok(b)
+        } else {
+            Err(throw(ctx, format!("contactless: {k} is {n} bytes")))
+        }
+    };
+    let byte = |k: &str| -> R<u8> {
+        u8::try_from(o.get::<_, u32>(k)?)
+            .map_err(|_| throw(ctx, format!("contactless: {k} is a byte, from 0 to 255")))
+    };
+    let tech = match o.get::<_, String>("tech")?.as_str() {
+        "NFC-A" => Tech::A {
+            atqa: fixed("atqa", 2)?.try_into().expect("2 bytes"),
+            sak: byte("sak")?,
+        },
+        "NFC-B" => Tech::B {
+            application_data: fixed("applicationData", 4)?.try_into().expect("4 bytes"),
+            protocol_info: bytes("protocolInfo")?,
+        },
+        "NFC-F" => Tech::F {
+            pmm: fixed("pmm", 8)?.try_into().expect("8 bytes"),
+            system_code: fixed("systemCode", 2)?.try_into().expect("2 bytes"),
+        },
+        "NFC-V" => Tech::V {
+            dsfid: byte("dsfid")?,
+            response_flags: byte("responseFlags")?,
+        },
+        t => return Err(throw(ctx, format!("contactless: no technology {t}"))),
+    };
+    let storage_classes = o
+        .get::<_, Vec<String>>("storageClasses")?
+        .iter()
+        .map(|n| {
+            StorageClass::named(n)
+                .ok_or_else(|| throw(ctx, format!("contactless: no storage class {n}")))
+        })
+        .collect::<R<Vec<_>>>()?;
+    Ok(Contactless {
+        facts: Facts {
+            tag: Tag {
+                uid: bytes("uid")?,
+                tech,
+                storage_classes,
+            },
+            historical: optional("historical")?,
+            hi_layer_response: optional("hiLayerResponse")?,
+        },
+        storage: o.get("storage")?,
+    })
 }
 
 /// A file read whole: none larger than a run's memory, which couldn't hold it.
@@ -445,6 +581,12 @@ impl ModuleDef for Native {
                 None => Ok(Value::new_null(ctx.clone())),
             }
         });
+        export!("contactless", |ctx: Ctx<'js>,
+                                o: Object<'js>|
+         -> R<Object<'js>> {
+            let c = contactless_from_js(&ctx, &o)?;
+            tree::to_js(&ctx, &card_info::tree(&c))
+        });
         export!("amend", |ctx: Ctx<'js>,
                           number: u32,
                           expected: String|
@@ -469,6 +611,7 @@ impl ModuleDef for Native {
             let o = Object::new(ctx.clone())?;
             o.set("name", info.name)?;
             o.set("atr", new_bytes(&ctx, info.atr)?)?;
+            o.set("contactless", contactless_to_js(&ctx, info.contactless)?)?;
             Ok(o)
         });
         // The aliases once the script runs; null while it loads, when they aren't read yet.
@@ -497,6 +640,7 @@ impl ModuleDef for Native {
             let o = Object::new(ctx.clone())?;
             o.set("name", info.name)?;
             o.set("atr", new_bytes(&ctx, info.atr)?)?;
+            o.set("contactless", contactless_to_js(&ctx, info.contactless)?)?;
             Ok(o)
         });
         export!("disconnect", |ctx: Ctx<'js>,

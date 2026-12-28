@@ -1053,6 +1053,65 @@ export default function () {
     assert_eq!(r.end, End::Done, "{}", r.report);
 }
 
+/// reader().contactless is null for a PC/SC reader. decode.contactless decodes what a phone tells
+/// of a card of each technology as Card info shows it, in a tree that holds over its value; an
+/// object that isn't one is refused with what is wrong. The values are made up.
+#[test]
+fn contactless_facts_are_null_for_pc_sc_and_decode_as_card_info_shows_them() {
+    let dir = folder("contactless");
+    let r = run(
+        &card(),
+        &dir,
+        r#"
+import { reader, bytes, expect } from "apdustudio";
+import * as decode from "apdustudio/decode";
+const none = {
+  atqa: null, sak: null, applicationData: null, protocolInfo: null, pmm: null, systemCode: null,
+  dsfid: null, responseFlags: null, historical: null, hiLayerResponse: null, storageClasses: [],
+};
+const names = (t) => t.children.map((f) => f.name);
+export default function () {
+  expect(reader().contactless).toBe(null);
+
+  const a = { ...none, tech: "NFC-A", storage: false, uid: bytes("08 A1 23 45"), atqa: bytes("04 00"), sak: 0x20, historical: bytes("41 50 44 55") };
+  const t = decode.contactless(a);
+  expect(decode.checkTree(t, t.value).name).toBe("Contactless card");
+  expect(t.meaning).toBe("A type A card that takes APDUs, as the phone gives it (the SAK of the last cascade level)");
+  expect(t.value).toEqual(bytes("08 A1 23 45 04 00 20 41 50 44 55"));
+  expect(names(t)).toEqual(["UID", "ATQA", "SAK", "Historical bytes"]);
+  expect(t.children[2].bytes).toEqual([6, 1]);
+
+  const b = { ...none, tech: "NFC-B", storage: false, uid: "A1 23 45 67", applicationData: "00 00 00 00", protocolInfo: "00 81 71", hiLayerResponse: "F0 41" };
+  const tb = decode.contactless(b);
+  decode.checkTree(tb, tb.value);
+  expect(tb.meaning).toBe("A type B card that takes APDUs, as the phone gives it");
+  expect(names(tb).at(-1)).toBe("Higher-layer response");
+
+  const f = { ...none, tech: "NFC-F", storage: true, uid: "F0 41 50 44 55 01 A1 23", pmm: "00 00 00 00 00 00 00 00", systemCode: "A1 23" };
+  const tf = decode.contactless(f);
+  decode.checkTree(tf, tf.value);
+  expect(names(tf)).toEqual(["IDm", "PMm", "System code"]);
+
+  const v = { ...none, tech: "NFC-V", storage: true, uid: "A1 23 45 67 89 AB 41 F0", dsfid: 0, responseFlags: 0, storageClasses: ["MifareUltralight"] };
+  const tv = decode.contactless(v);
+  decode.checkTree(tv, tv.value);
+  expect(tv.meaning).toBe("An NFC-V storage card, as the phone gives it");
+  expect(names(tv)).toEqual(["UID", "DSFID", "Response flags", "Android's classes"]);
+
+  expect(() => decode.contactless(null)).toThrow("contactless: takes reader().contactless, not null");
+  expect(() => decode.contactless({ ...a, tech: "NFC-X" })).toThrow('tech is "NFC-A", "NFC-B", "NFC-F" or "NFC-V", not "NFC-X"');
+  expect(() => decode.contactless({ ...a, storage: 1 })).toThrow("storage is true or false, not 1");
+  expect(() => decode.contactless({ ...a, atqa: null })).toThrow("an NFC-A card's atqa is 2 bytes, not null");
+  expect(() => decode.contactless({ ...v, dsfid: undefined })).toThrow("an NFC-V card's dsfid is a byte, and it is missing");
+  expect(() => decode.contactless({ ...a, atqa: "04" })).toThrow("atqa is 2 bytes, not 1");
+  expect(() => decode.contactless({ ...a, sak: 300 })).toThrow("sak is a byte, from 0 to 255, not 300");
+  expect(() => decode.contactless({ ...v, storageClasses: ["Other"] })).toThrow('storageClasses: "Other" isn\'t one of MifareClassic, MifareUltralight');
+}
+"#,
+    );
+    assert_eq!(r.end, End::Done, "{}", r.report);
+}
+
 #[test]
 fn tag_dictionaries_name_and_read_tlv_objects() {
     let dir = folder("tags");

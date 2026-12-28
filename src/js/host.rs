@@ -127,6 +127,9 @@ pub struct Exchange {
 pub struct ReaderInfo {
     pub name: String,
     pub atr: Vec<u8>,
+    /// What the reader told of the card as it found it: a phone's reader tells it, a PC/SC
+    /// reader doesn't (None).
+    pub contactless: Option<crate::reader::Contactless>,
 }
 
 /// A command a script sends (`send`, `control`).

@@ -250,12 +250,48 @@ declare module "apdustudio" {
     readonly atr: Uint8Array;
     /** The reader's name. */
     readonly name: string;
+    /**
+     * What the reader told of the card as it found it, nothing sent: a phone's reader tells it,
+     * a PC/SC reader doesn't (null). The connection's card, as `atr`: once it left, reading it
+     * throws, until reconnect().
+     */
+    readonly contactless: Contactless | null;
     /** Its alias in meta.readers; undefined in a script without. */
     readonly alias: string | undefined;
     /** Connects again (SCardReconnect), the card reset first by default; a disconnected reader is connected anew. */
     reconnect(options?: ReconnectOptions): this;
     /** Disconnects, the card left as it is by default. */
     disconnect(disposition?: "leave" | "reset" | "unpower"): void;
+  }
+
+  /**
+   * What a phone told of a contactless card as it found it (Android's values). Each field a card's
+   * technology doesn't give is null.
+   */
+  export interface Contactless {
+    tech: "NFC-A" | "NFC-B" | "NFC-F" | "NFC-V";
+    /** A storage card: the phone carries out PC/SC's class FF commands for it. Else it takes APDUs (ISO/IEC 14443-4). */
+    storage: boolean;
+    /** Its identifier: a type A card's UID, a type B card's PUPI, an NFC-F card's IDm, an NFC-V card's UID. */
+    uid: Uint8Array;
+    /** NFC-A: the ATQA, in the order the card sends it, and the SAK (of the last cascade level). */
+    atqa: Uint8Array | null;
+    sak: number | null;
+    /** NFC-B: the ATQB's application data (4 bytes) and protocol information. */
+    applicationData: Uint8Array | null;
+    protocolInfo: Uint8Array | null;
+    /** NFC-F: the PMm (8 bytes) and the system code (2). */
+    pmm: Uint8Array | null;
+    systemCode: Uint8Array | null;
+    /** NFC-V: the DSFID and the response flags. */
+    dsfid: number | null;
+    responseFlags: number | null;
+    /** A type A card that takes APDUs: its historical bytes, all of them, from its ATS. */
+    historical: Uint8Array | null;
+    /** A type B card that takes APDUs: what it added to its answer to ATTRIB, when Android gives it. */
+    hiLayerResponse: Uint8Array | null;
+    /** The classes Android offers for the card's memory on this phone, those ApduStudio knows. */
+    storageClasses: ("MifareClassic" | "MifareUltralight")[];
   }
 
   /** reader(): the connected card (the first of meta.readers, if any); reader(alias): one of meta.readers. */
@@ -488,6 +524,13 @@ declare module "apdustudio/decode" {
    * tells what its data is when the data alone doesn't (the object GET DATA asked for).
    */
   export function response(b: BytesLike, command?: BytesLike): Field;
+  /**
+   * What a phone told of a contactless card (`reader().contactless`), as Card info shows it: a
+   * type A or B card's values by ISO/IEC 14443-3, an NFC-F or NFC-V card's as they are. The
+   * root's value holds the bytes its fields lie in, one after another:
+   * show(tree, { bytes: tree.value }).
+   */
+  export function contactless(c: import("apdustudio").Contactless): Field;
   /**
    * BER-TLV objects as a tree; throws if the bytes aren't BER-TLV. Each primitive object has its
    * value bytes as `value`; `options.tags` names the tags ISO/IEC 7816-4 doesn't.

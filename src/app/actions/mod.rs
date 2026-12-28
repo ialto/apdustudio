@@ -73,6 +73,8 @@ enum Connect {
     Connected {
         elapsed: Duration,
         status: Option<CardStatus>,
+        /// What the reader told of the card (`CardLink::contactless`), a phone's.
+        contactless: Option<reader::Contactless>,
     },
     /// The error, in words.
     Failed(String),
@@ -113,9 +115,14 @@ fn connect(d: &mut Devices, name: &str, share: Share, proto: Proto) -> Connect {
         Ok(c) => {
             let elapsed = t.elapsed();
             let status = c.status().ok();
+            let contactless = c.contactless().ok().flatten();
             d.card = Some(c);
             d.escape = None;
-            Connect::Connected { elapsed, status }
+            Connect::Connected {
+                elapsed,
+                status,
+                contactless,
+            }
         }
         Err(e) => Connect::Failed(match d.system.as_ref() {
             Some(s) => card::connect_error_text(s.as_ref(), name, e),

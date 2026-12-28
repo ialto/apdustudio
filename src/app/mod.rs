@@ -111,6 +111,8 @@ pub(super) struct CardInfo {
     pub(super) proto: Proto,
     pub(super) protocol: String,
     pub(super) atr: Vec<u8>,
+    /// What the reader told of the card as it found it, a phone's: `reader().contactless`.
+    pub(super) contactless: Option<crate::reader::Contactless>,
 }
 
 /// How a scenario command went the last time it was sent.

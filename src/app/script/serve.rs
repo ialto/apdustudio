@@ -98,6 +98,7 @@ impl ApduStudio {
                     (Some(c), true) => Ok(ReaderInfo {
                         name: self.reader_name(),
                         atr: c.atr.clone(),
+                        contactless: c.contactless.clone(),
                     }),
                     _ => Err(card::NO_CONNECTION.to_string()),
                 };
@@ -306,6 +307,7 @@ impl ApduStudio {
                                 proto: conn.proto,
                                 protocol,
                                 atr: info.atr.clone(),
+                                contactless: info.contactless.clone(),
                             });
                             if reset {
                                 app.transcript

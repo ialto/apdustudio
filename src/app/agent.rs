@@ -873,6 +873,7 @@ impl ApduStudio {
                         proto: i.proto,
                         protocol: i.protocol,
                         atr: Some(i.atr),
+                        contactless: i.contactless,
                     }),
                     (link, _) => {
                         d.card = link;
@@ -889,6 +890,7 @@ impl ApduStudio {
                         proto: c.proto,
                         protocol: c.protocol,
                         atr: c.atr.unwrap_or_default(),
+                        contactless: c.contactless,
                     };
                     d.card = Some(c.link);
                     (c.name, info)

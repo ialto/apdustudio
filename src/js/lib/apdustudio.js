@@ -760,6 +760,14 @@ class Reader {
   }
 
   /**
+   * What the reader told of the card as it found it, nothing sent: a phone's reader tells it,
+   * a PC/SC reader doesn't (null). The connection's card, as the ATR.
+   */
+  get contactless() {
+    return native.reader(aliasOf(this.#given)).contactless;
+  }
+
+  /**
    * Connects again: the card reset (by default), unpowered or left as it is first; share and
    * protocol default to the connection's. A disconnected reader is connected anew.
    */
