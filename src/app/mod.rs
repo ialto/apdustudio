@@ -79,16 +79,17 @@ pub const WINDOW_SIZE: [f32; 2] = [1180.0, 720.0];
 pub const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 540.0];
 const LOG_NAME: &str = "ApduStudio.log";
 
-/// Where Start log writes. On Windows, next to the program. Elsewhere the
-/// program usually sits in a folder people can't write to (`/usr/bin`, an app bundle), so the
-/// log goes to the folder ApduStudio was started from.
+/// Where Start log writes. On Windows, next to the program. Elsewhere the program usually sits
+/// in a folder people can't write to (`/usr/bin`, an app bundle), so the log goes to the folder
+/// ApduStudio was started from, or the home folder when that is `/` or read-only, as for an
+/// application opened from Finder (`settings::log_folder`).
 fn log_path() -> PathBuf {
     let folder = if cfg!(windows) {
         std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(PathBuf::from))
     } else {
-        std::env::current_dir().ok()
+        Some(crate::settings::log_folder())
     };
     folder
         .map(|d| d.join(LOG_NAME))

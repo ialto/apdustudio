@@ -361,13 +361,12 @@ function homeData() {
   const escaped = version.replace(/[.]/g, '\\.');
   const released = changelog.match(new RegExp(`^## \\[${escaped}\\] - (\\d{4}-\\d{2}-\\d{2})\\s*$`, 'm'))?.[1] ?? null;
 
-  // The window's archive for each system, as the README's Download section names them
+  // The window's file for each system, as the README's Download section names them (macOS's disk image before its
+  // archive)
   const download = section(readme, 'Download');
   const text = download ? readme.doc.slice(download.from, download.to).map((l) => l.line).join('\n') : '';
-  const files = {};
-  for (const [, name, system] of text.matchAll(/`?(ApduStudio-(windows|linux|macos)-[a-z0-9]+\.(?:zip|tar\.gz|exe))`?/g)) {
-    files[system] ??= name;
-  }
+  const names = [...text.matchAll(/`?(ApduStudio-(?:windows|linux|macos)-[a-z0-9]+\.(?:zip|tar\.gz|exe|dmg))`?/g)].map((m) => m[1]);
+  const files = Object.fromEntries(['windows', 'macos', 'linux'].map((system) => [system, windowFile(names, system)]));
   const downloads = ['windows', 'macos', 'linux'].map((system) => ({
     system,
     file: files[system] ?? null,
@@ -377,11 +376,20 @@ function homeData() {
   return { version, released, ref: REF, repo: REPO, downloads };
 }
 
+/**
+ * The window's file for a system among file names: on macOS the disk image (ApduStudio.app) when there is one, else
+ * the archive, as the releases before it had; null when there is neither.
+ */
+function windowFile(names, system) {
+  const of = (extensions) => names.find((f) => new RegExp(`^ApduStudio-${system}-[a-z0-9]+\\.(?:${extensions})$`).test(f));
+  return (system === 'macos' ? of('dmg') : undefined) ?? of('zip|tar\\.gz|exe') ?? null;
+}
+
 /** The home's data from a release: its version, its date, and the window's file for each system among its files. */
 function releaseData({ tag, date, files }) {
   const version = tag.replace(/^v/, '');
   const downloads = ['windows', 'macos', 'linux'].map((system) => {
-    const file = files.find((f) => new RegExp(`^ApduStudio-${system}-[a-z0-9]+\\.(?:zip|tar\\.gz|exe)$`).test(f)) ?? null;
+    const file = windowFile(files, system);
     if (!file) problems.push(`release ${tag}: no window's file for ${system}`);
     return {
       system,

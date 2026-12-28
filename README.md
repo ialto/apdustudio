@@ -26,9 +26,9 @@ With your reader and a card:
    ```
 
    Each reader is listed, with the card in it and the card's ATR.
-3. Start the window (`./ApduStudio`), choose the reader and press **Connect**. Click the
-   Connected note in the exchanges: the card's ATR is decoded byte by byte. For a contactless
-   card, **Card info** gives its UID, beside the ATR.
+3. Start the window (`./ApduStudio`, or ApduStudio in Applications on macOS), choose the reader
+   and press **Connect**. Click the Connected note in the exchanges: the card's ATR is decoded
+   byte by byte. For a contactless card, **Card info** gives its UID, beside the ATR.
 4. Send a command that only reads, the SELECT of the master file for one: type
    `00 A4 00 00 02 3F 00` in the command line, at the bottom, and press Enter. Click the
    exchange to see the command and the answer decoded. A command that writes, presents a PIN or
@@ -71,21 +71,41 @@ The latest release's files: [github.com/ialto/apdustudio/releases/latest](https:
 
 | Where | What | Kept |
 |---|---|---|
-| **Releases** (one per `vX.Y.Z` tag) | `ApduStudio-windows-x64.zip`, `ApduStudio-linux-x64.tar.gz`, `ApduStudio-macos-arm64.tar.gz`: both programs in each, `ApduStudio` and `apdustudio-cli`, with the licences (`LICENSE`, `NOTICE`, the crates' in `THIRD-PARTY-NOTICES.txt`); `SHA256SUMS.txt`, their SHA-256 | For good |
+| **Releases** (one per `vX.Y.Z` tag) | `ApduStudio-macos-arm64.dmg`: the window as a Mac application, `ApduStudio.app`, with the licences. `ApduStudio-windows-x64.zip`, `ApduStudio-linux-x64.tar.gz`, `ApduStudio-macos-arm64.tar.gz`: both programs in each, `ApduStudio` and `apdustudio-cli`, with the licences (`LICENSE`, `NOTICE`, the crates' in `THIRD-PARTY-NOTICES.txt`) and the examples. `SHA256SUMS.txt`, their SHA-256 | For good |
 | **Actions**, a Build (or CI with "build") run started by hand, Artifacts | The same files, in `ApduStudio-Windows`, `ApduStudio-Linux`, `ApduStudio-macOS` | 90 days |
 
 A release's `SHA256SUMS.txt` tells a file came whole: `sha256sum -c --ignore-missing
 SHA256SUMS.txt` on Linux, `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` on macOS,
-`Get-FileHash ApduStudio-windows-x64.zip` on Windows (compare with its line). None of the files
-is signed:
+`Get-FileHash ApduStudio-windows-x64.zip` on Windows (compare with its line). The releases after
+1.4.0 also attest each file: the attestation, signed through GitHub, says the file was built by
+this repository's Release workflow, and from which tag and commit. GitHub's CLI checks it:
+
+```sh
+gh attestation verify ApduStudio-macos-arm64.dmg --repo ialto/apdustudio
+```
+
+None of the files is signed with a certificate Windows or macOS knows, so each system asks
+before the first start:
 
 - **Windows:** unzip it in a folder, `C:\Tools\ApduStudio` say (add it to the `PATH` to type
   `apdustudio-cli` anywhere). SmartScreen may warn on the first start ("More info", then "Run
   anyway").
-- **macOS (Apple silicon):** unpack it (a double-click, or `tar -xzf
-  ApduStudio-macos-arm64.tar.gz`): the folder `ApduStudio-macos-arm64` holds the programs. Then
-  remove the download's quarantine: `xattr -dr com.apple.quarantine ApduStudio-macos-arm64`, or
-  Control-click `ApduStudio` and choose Open.
+- **macOS (Apple silicon):** open `ApduStudio-macos-arm64.dmg` and drag ApduStudio onto
+  Applications. The application isn't signed with an Apple Developer ID nor notarized by Apple:
+  it is signed ad hoc, which names no developer, so macOS can't tell who made it and stops its
+  first start after the download. Allow it once, either by removing the download's quarantine in
+  Terminal:
+
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/ApduStudio.app
+  ```
+
+  or by opening it once, then in System Settings, Privacy & Security, choosing Open Anyway beside
+  the message about ApduStudio (before macOS 15, Control-click it in Applications and choose
+  Open). It then starts like any application, without a terminal. For `apdustudio-cli` and the
+  examples, unpack the archive (a double-click, or `tar -xzf ApduStudio-macos-arm64.tar.gz`):
+  the folder `ApduStudio-macos-arm64` holds both programs; remove its quarantine as well,
+  `xattr -dr com.apple.quarantine ApduStudio-macos-arm64`.
 - **Linux (x64):** unpack it (`tar -xzf ApduStudio-linux-x64.tar.gz`): the folder
   `ApduStudio-linux-x64` holds the programs. It needs glibc 2.28 or later: Debian 10, Ubuntu 20.04, RHEL 8 and
   their successors, or any distribution as recent (`ldd --version` shows yours). A desktop
@@ -141,8 +161,9 @@ What changes from one system to another:
   - with Windows' own CCID driver, the reader's `EscapeCommandEnable` registry value (a DWORD) must
     be non-zero (a reader maker's driver may have its own setting);
   - with pcsc-lite, `ifdDriverOptions` in the CCID driver's `Info.plist` must include `0x0001`.
-- **Log file.** On Windows the log goes next to the program. Elsewhere it goes
-  to the folder ApduStudio was started from.
+- **Log file.** On Windows the log goes next to the program. Elsewhere it goes to the folder
+  ApduStudio was started from, or to your home folder when that is `/` or can't be written in, as
+  for the application opened from Finder.
 
 | Option | Effect |
 |---|---|
@@ -331,7 +352,10 @@ code then decides; every handshake is a full one: a phone forgotten since it lin
 resume its last session. A phone ApduStudio doesn't know reads why, the TLS alert
 `access_denied`, so the app can ask to pair again. On Windows, the first listening may bring
 the firewall's question: allow ApduStudio on **private networks** only; ApduStudio adds no rule
-itself. JavaScript scripts still have no network: a script sees a reader, never the link.
+itself. On macOS, ApduStudio only takes the phones' connections, which needs no Local Network
+permission; with the firewall on, macOS may ask whether ApduStudio may accept incoming
+connections: allow it. JavaScript scripts still have no network: a script sees a reader, never
+the link.
 
 ### The cards a phone serves
 
@@ -878,9 +902,10 @@ phone_timeout = 5000
 
 ## The log file
 
-**Start log** writes `ApduStudio.log` (next to the executable on Windows, in the folder ApduStudio was
-started from elsewhere), or the file chosen with **...** beside it, which the settings keep. Each command, its answer and its check are written as below, with the
-time taken unless `--no-times` is given; a run writes its report, laid out the same way, which
+**Start log** writes `ApduStudio.log` (next to the executable on Windows, in the folder ApduStudio
+was started from elsewhere, or your home folder when that is `/` or read-only), or the file chosen
+with **...** beside it, which the settings keep. Each command, its answer and its check are
+written as below, with the time taken unless `--no-times` is given; a run writes its report, laid out the same way, which
 is also what `apdustudio-cli` prints:
 
 ```text

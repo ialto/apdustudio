@@ -40,14 +40,15 @@ pub(super) struct JsConsole {
 
 impl ApduStudio {
     /// The folder the console's relative paths and imports start from: the open file's, else
-    /// the one ApduStudio was started from.
+    /// the one ApduStudio was started from, or the home folder when that is `/`
+    /// (`settings::start_folder`).
     fn console_folder(&self) -> PathBuf {
         self.file
             .as_ref()
             .and_then(|f| f.parent())
+            .filter(|d| !d.as_os_str().is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."))
+            .unwrap_or_else(crate::settings::start_folder)
     }
 
     /// Evaluates the console's entry (Enter).

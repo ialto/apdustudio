@@ -315,7 +315,7 @@ pub(in crate::app) const TOPICS: &[Topic] = &[
         title: "Log file",
         blocks: &[
             List(&[
-                "Start log writes ApduStudio.log: next to the program on Windows, in the folder ApduStudio was started from elsewhere, unless ... beside it chose another file (kept in the settings). Stop log closes it.",
+                "Start log writes ApduStudio.log: next to the program on Windows, in the folder ApduStudio was started from elsewhere (your home folder when that is / or read-only, as from Finder), unless ... beside it chose another file (kept in the settings). Stop log closes it.",
                 "If the file exists, ApduStudio asks: Yes adds to it, No starts it again.",
                 "Each command, its answer and its check are written as below; a run writes its report, laid out the same way. --no-times leaves out the durations.",
                 "Every line is written at once. If a write fails, the log is closed and ApduStudio says so.",

@@ -178,6 +178,55 @@ pub fn default_path() -> Option<PathBuf> {
     Some(folder.join(FILE_NAME))
 }
 
+/// The folder ApduStudio starts from for what has no folder of its own: the JavaScript consoles'
+/// relative paths and imports. The current folder, as a terminal gives it, unless it is a root
+/// (`/`, where macOS starts an application opened from Finder, and where some desktop launchers
+/// start a program); then the home folder, which Finder and file managers show at once. A folder
+/// that can't be written in stays: a console mostly reads there (a library, a share).
+pub fn start_folder() -> PathBuf {
+    folder_from_start(&|_| true)
+}
+
+/// The folder of the log outside Windows: `start_folder`, unless it can't be written in; then
+/// the home folder. Not `~/Documents`: macOS asks the person before an application writes there.
+pub fn log_folder() -> PathBuf {
+    folder_from_start(&writable)
+}
+
+fn folder_from_start(writable: &dyn Fn(&Path) -> bool) -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    start_folder_in(cwd.as_deref(), home.as_deref(), writable).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `start_folder`'s and `log_folder`'s rule: `cwd` unless it is a root or `writable` says no,
+/// then `home`, then `cwd` all the same when there is no home folder.
+pub fn start_folder_in(
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    writable: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let fits = |d: &&Path| d.parent().is_some() && writable(d);
+    cwd.filter(fits).or(home).or(cwd).map(Path::to_path_buf)
+}
+
+/// Whether a file can be made in `folder`: one is made and removed. The permission bits alone
+/// don't say it (the owner, the mount, a sandbox).
+fn writable(folder: &Path) -> bool {
+    let probe = folder.join(format!(".apdustudio-{}.tmp", std::process::id()));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    if made {
+        let _ = std::fs::remove_file(&probe);
+    }
+    made
+}
+
 fn theme_name(t: ThemePreference) -> &'static str {
     match t {
         ThemePreference::System => "system",
@@ -516,6 +565,46 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// The folder ApduStudio starts from: the current one from a terminal; the home folder when
+    /// it is a root, as for an application opened from Finder, and for the log (`log_folder`)
+    /// when it can't be written in, which a console (`start_folder`, every folder writable to
+    /// its rule) keeps; the current one all the same without a home folder.
+    #[test]
+    fn the_start_folder_is_the_current_one_unless_it_is_a_root_or_read_only() {
+        let (root, home) = if cfg!(windows) {
+            (Path::new("C:\\"), Path::new("C:\\Users\\someone"))
+        } else {
+            (Path::new("/"), Path::new("/home/someone"))
+        };
+        let here = home.join("cards");
+        let all = |_: &Path| true;
+        let none = |_: &Path| false;
+        let at = |cwd: Option<&Path>, home: Option<&Path>, w: &dyn Fn(&Path) -> bool| {
+            start_folder_in(cwd, home, w)
+        };
+        assert_eq!(at(Some(&here), Some(home), &all), Some(here.clone()));
+        assert_eq!(at(Some(root), Some(home), &all), Some(home.to_path_buf()));
+        assert_eq!(at(Some(&here), Some(home), &none), Some(home.to_path_buf()));
+        assert_eq!(at(None, Some(home), &all), Some(home.to_path_buf()));
+        assert_eq!(at(Some(root), None, &all), Some(root.to_path_buf()));
+        assert_eq!(at(None, None, &all), None);
+        // Only the current folder is asked whether it can be written in.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let note = |d: &Path| {
+            asked.borrow_mut().push(d.to_path_buf());
+            false
+        };
+        assert_eq!(at(Some(&here), Some(home), &note), Some(home.to_path_buf()));
+        assert_eq!(*asked.borrow(), vec![here.clone()]);
+        // The probe leaves nothing behind.
+        let dir = std::env::temp_dir();
+        assert!(writable(&dir));
+        assert!(!dir
+            .join(format!(".apdustudio-{}.tmp", std::process::id()))
+            .exists());
+        assert!(!writable(&dir.join("apdustudio-no-such-folder")));
+    }
 
     /// A file path of its own in the system's temporary folder, for one test.
     pub fn temp_file(name: &str) -> PathBuf {

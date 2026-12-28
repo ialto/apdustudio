@@ -1339,7 +1339,8 @@ impl Local {
         a.no_input = true;
         if self.console.as_ref().is_none_or(|c| !c.eval(&code)) {
             // None yet, or it ended: a new one.
-            let dir = std::env::current_dir().unwrap_or_default();
+            // An MCP client may start the server in `/`, as Finder starts the window.
+            let dir = crate::settings::start_folder();
             let console = engine::console(&dir, js_options(&a));
             if !console.eval(&code) {
                 return Err("the console's engine can't start".into());

@@ -11,7 +11,8 @@ major number.
 
 A phone with NFC becomes a contactless reader, for smart cards and storage cards alike, and
 scripts and agents read what it found of the card. **Run** connects again when the card changed,
-and a minimized window keeps serving the agents.
+and a minimized window keeps serving the agents. On macOS, the window comes as an application in
+a disk image.
 
 ### Added
 
@@ -53,6 +54,15 @@ and a minimized window keeps serving the agents.
   (`null` through a PC/SC reader); `decode.contactless` decodes them as Card info does. An
   agent's `readers` and `connect` tell them too. Nothing is sent to the card for them, and
   `examples/js/card-family.js` shows them.
+- **ApduStudio.app for macOS.** The window comes as a Mac application, with its own icon, in a
+  disk image, `ApduStudio-macos-arm64.dmg`: drag it to Applications, and it starts from Finder or
+  the Dock without opening a terminal. It isn't signed with an Apple Developer ID nor notarized,
+  so macOS asks once before its first start: the README's Download section says how to allow it.
+  Started from Finder, its log and its JavaScript console use your home folder.
+  `apdustudio-cli` and the examples stay in `ApduStudio-macos-arm64.tar.gz`, as before.
+- **Attested releases.** Each file of a release has a build provenance attestation, which says
+  the Release workflow built it, from which tag and commit:
+  `gh attestation verify <file> --repo ialto/apdustudio` checks it.
 
 ### Changed
 

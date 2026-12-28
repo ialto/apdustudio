@@ -34,11 +34,20 @@ go, and where the Android app stands. Rust's version is the one in `rust-toolcha
 
 The icon is "AP" over "DU", white and amber on a slate square, drawn with strokes rather than a
 font. Its source is `assets/icon.svg`, with `assets/icon-small.svg` (heavier strokes, less margin)
-for 16 to 32 pixels. `assets/icon-256.png` (the window, About, the help) and `assets/icon.ico`
-(16 to 32 px from the small drawing, 48 to 256 px from the other) are rendered from them, for
-example with [resvg](https://github.com/linebender/resvg); render them again when an SVG changes. On Windows,
+for 16 to 32 pixels. `assets/icon-256.png` (the window, About, the help), `assets/icon.ico`
+(16 to 32 px from the small drawing, 48 to 256 px from the other) and `assets/icon.icns` (the
+macOS application) are rendered from them, for example with
+[resvg](https://github.com/linebender/resvg); render them again when an SVG changes. On Windows,
 `build.rs` puts the `.ico` and the version details into the executable, which needs the Windows
 SDK's resource compiler (`rc.exe`, installed with Visual Studio's C++ tools).
+
+For the `.icns`, render the small drawing at 16 and 32 px and the other at 64, 128, 256, 512 and
+1024 px, name the files as macOS expects them in a folder `icon.iconset` (`icon_16x16.png`, 16
+px; `icon_16x16@2x.png` and `icon_32x32.png`, 32 px; `icon_32x32@2x.png`, 64 px;
+`icon_128x128.png`, 128 px; `icon_128x128@2x.png` and `icon_256x256.png`, 256 px;
+`icon_256x256@2x.png` and `icon_512x512.png`, 512 px; `icon_512x512@2x.png`, 1024 px), then on
+a Mac: `iconutil -c icns icon.iconset -o assets/icon.icns`. `.github/scripts/macos-app.sh` puts it
+in the application as `ApduStudio.icns`, which its `Info.plist` names.
 
 Ialto's logo, at the foot of About with the copyright and a link to ialto.com, is `assets/ialto-logo.svg`,
 rendered 160 px high as `assets/ialto-logo.png`. Its white letters have a black outline, so the
@@ -119,7 +128,7 @@ Nothing on GitHub runs by itself, neither for pull requests nor for pushes to `m
 
 | Workflow | When | What |
 |---|---|---|
-| `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes |
+| `release.yml` | A version tag `vX.Y.Z` | The checks on Windows, Linux and macOS (`ci.yml`), the three builds (`build.yml`), then the release, with the version's section of `CHANGELOG.md` as its notes and an attestation of each file |
 | `ci.yml` | By hand: Actions, CI, Run workflow | The checks on Windows and Linux; macOS and the builds if ticked |
 | `build.yml` | By hand: Actions, Build, Run workflow | The three builds, kept as the run's artifacts for 90 days |
 | `pages.yml` | By hand: Actions, Pages, Run workflow, with the branch, tag or commit to publish | The documentation site on GitHub Pages, from that ref's Markdown and `site/`; its home offers the latest release ([site/README.md](site/README.md)) |
@@ -149,7 +158,18 @@ the run's `screenshot-*` artifacts, kept for a week.
 4. Once the release is out, publish the site (Actions, Pages, Run workflow, `main`): its home
    then offers the new version.
 
-The release holds the three archives and `SHA256SUMS.txt`, their SHA-256.
+The release holds the three archives, the macOS disk image and `SHA256SUMS.txt`, their SHA-256.
+On macOS, `.github/scripts/package.sh` also makes `ApduStudio.app` (`.github/scripts/macos-app.sh`:
+the window, its `Info.plist` with the version from `Cargo.toml`, the licences), signs it ad hoc
+and puts it in `ApduStudio-macos-arm64.dmg`, with a link to Applications; `apdustudio-cli` stays
+in the archive, with its icon, `assets/icon.icns`. The application isn't signed with a Developer
+ID nor notarized, which needs an Apple Developer account: the README's Download section says how
+to allow its first start. To try it on a Mac, after `cargo build
+--release`: `.github/scripts/package.sh`, then open `dist/ApduStudio-macos-arm64.dmg`.
+
+The Release workflow attests every file `SHA256SUMS.txt` lists
+(`actions/attest-build-provenance`): the attestation ties the file's SHA-256 to the workflow,
+the tag and the commit, and `gh attestation verify <file> --repo ialto/apdustudio` checks it.
 
 To move to a newer Rust: set its version in `rust-toolchain.toml`, run `scripts/check.sh
 --cross`, and fix what its lints find, before a tag rather than on its day.
