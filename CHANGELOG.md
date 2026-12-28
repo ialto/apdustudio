@@ -122,6 +122,9 @@ a disk image.
   or command; `readers`, `exchanges`, `describe` and `reference` go meanwhile.
 - An agent's call took the late answer of a command you had stopped waiting for. The window tells
   you your command's answer now.
+- After Stop or Esc on a command the reader didn't answer, the window could say that ApduStudio
+  stopped waiting "when the agent's call was stopped", with no agent at work. It says "when Esc was
+  pressed" or "when the run was stopped" now.
 - A long answer's line hid its time and check past the pane's edge: a 256-byte answer that failed
   its check looked passed. They stay in view now, with the status word at the answer's end, the
   bytes before it giving way first.
